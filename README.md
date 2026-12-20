@@ -1,7 +1,7 @@
 # Job search assistant (local, human-in-the-loop)
 
 Nothing in this app sends an email, submits an application or touches LinkedIn. It prepares drafts; you approve and send.
-Status: **Stage 2 of 9 — tracker + database, fact bank.**
+Status: **Stage 3 of 9 — tracker + database, fact bank, CV Tailor.**
 
 ## Set up (once)
 ```bash
@@ -31,6 +31,20 @@ python -m jobsearch facts list --status pending
 python -m jobsearch facts add my-id --source "project: X" --text "Your own sentence." --use cv
 python -m jobsearch facts approve my-id         # refused while the text still contains TODO
 ```
+
+## Tailor: one-page CV per job (stage 3)
+Needs LibreOffice for the page check: `brew install --cask libreoffice`.
+Inputs (all gitignored): `CV/template.docx` (your template CV; every output paragraph is a copy of one
+of its paragraphs) and `data/cv_base.yaml` (candidate roles and bullets as fact ids, plus either/or groups).
+```bash
+python -m jobsearch tailor make eth-lab --job job.txt   # -> data/cvs/eth-lab.docx, .plan.yaml, .facts.json
+python -m jobsearch tailor render data/cvs/eth-lab.plan.yaml   # after editing the plan by hand
+python -m jobsearch tailor pages data/cvs/eth-lab.docx
+```
+- Text: approved `cv` facts only, copied verbatim. `.facts.json` lists every fact id used.
+- Bullets are ranked by keyword overlap with the posting; each role keeps its top `max`. Then the
+  CV is re-rendered, dropping the weakest bullet (then `optional` entries) until it is one page.
+- Either/or groups keep two versions of the same work out of one CV.
 
 ## Test
 ```bash

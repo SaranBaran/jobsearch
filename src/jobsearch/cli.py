@@ -35,9 +35,21 @@ def main(argv=None) -> int:
     p = fsub.add_parser("approve", help="mark a fact usable by agents"); p.add_argument("id")
     fsub.add_parser("check", help="validate facts.yaml and show what is still to do")
 
+    # Tailor (stage 3): one-page CV per job, approved facts only.
+    tp = sub.add_parser("tailor", help="make a one-page CV for a job from approved facts")
+    tsub = tp.add_subparsers(dest="tailor_cmd", required=True)
+    p = tsub.add_parser("make", help="pick bullets for a job, render, fit to one page")
+    p.add_argument("name", help="short name for the files, e.g. eth-cv-lab")
+    p.add_argument("--job", required=True, help="text file with the job posting")
+    p = tsub.add_parser("render", help="render an edited plan file (fits to one page)")
+    p.add_argument("plan"); p.add_argument("--out", help="default: next to the plan, .docx")
+    p = tsub.add_parser("pages", help="count pages of a .docx with LibreOffice"); p.add_argument("docx")
+
     a = ap.parse_args(argv)
     if a.cmd == "facts":                     # no database needed
         return _facts(a)
+    if a.cmd == "tailor":
+        return _tailor(a)
     conn = db.connect(a.db)
     applied = db.migrate(conn)
 
@@ -110,6 +122,47 @@ def _facts(a) -> int:
             for n in notes:
                 print("  to do:", n)
     except facts.FactBankError as e:
+        print("ERROR:", e)
+        return 1
+    return 0
+
+
+def _tailor(a) -> int:
+    from pathlib import Path
+    from .agents import pagecheck, tailor
+    from .config import ROOT, settings
+    cfg = settings.get("tailor", {})
+    try:
+        if a.tailor_cmd == "pages":
+            n = pagecheck.page_count(Path(a.docx))
+            print(f"{n} page(s)" if n is not None else "soffice not found: install LibreOffice to check pages")
+            return 0
+        if a.tailor_cmd == "make":
+            base = tailor.load_plan(ROOT / cfg.get("base", "data/cv_base.yaml"))
+            plan = tailor.select(base, Path(a.job).read_text(encoding="utf-8"))
+            out = ROOT / cfg.get("out_dir", "data/cvs") / f"{a.name}.docx"
+        else:
+            plan = tailor.load_plan(Path(a.plan))
+            out = Path(a.out) if a.out else Path(a.plan).with_suffix(".docx")
+        r = tailor.fit(plan, out)
+        if a.tailor_cmd == "make":
+            # Save the plan as it was rendered, so you can edit it and run `tailor render`.
+            tailor.save_plan(r.pop("final_plan"), out.with_suffix(".plan.yaml"))
+            print("Plan:", out.with_suffix(".plan.yaml"))
+        else:
+            r.pop("final_plan")
+        print("CV:  ", out)
+        print("Facts cited:", len(r["facts"]), "->", out.with_suffix(".facts.json"))
+        for d in r["dropped"]:
+            print("  dropped to fit:", d)
+        if r["pages"] is None:
+            print("PAGES NOT CHECKED: soffice not found. Install LibreOffice, then: python -m jobsearch tailor pages", out)
+        elif r["pages"] > 1:
+            print(f"STILL {r['pages']} PAGES: nothing left to drop. Edit the plan (remove entries) and run tailor render.")
+            return 1
+        else:
+            print("1 page.")
+    except (tailor.TailorError, facts.FactBankError) as e:
         print("ERROR:", e)
         return 1
     return 0

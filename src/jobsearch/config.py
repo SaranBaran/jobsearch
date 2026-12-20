@@ -14,6 +14,8 @@ _DEFAULTS = {
         "warm_sheets": ["Warm Leads"],
         "org_sheets": ["Organizations"],
     },
+    "tailor": {"template": "CV/template.docx", "base": "data/cv_base.yaml", "out_dir": "data/cvs",
+               "soffice": "", "headings": []},
 }
 
 
