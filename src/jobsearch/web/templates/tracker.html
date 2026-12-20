@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Job search tracker</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin: 1.5rem 0 .4rem; }
+  .digest { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: .7rem 1rem; background: #fafafa; }
+  .card ul { margin: .3rem 0 0; padding-left: 1.1rem; } .muted { color: #777; }
+  table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; }
+  .status { padding: 1px 8px; border-radius: 10px; background: #eef; font-size: .85em; }
+  .warm { color: #b45309; font-weight: 600; } form.inline { display: inline; }
+  button { cursor: pointer; } input { padding: .25rem; }
+</style></head><body>
+<h1>Daily digest</h1>
+<div class="digest">
+  <div class="card"><b>Follow-ups due</b><ul>
+    {% for f in followups %}<li>{{ f.due_at }} · {{ f.person }} <span class="muted">({{ f.org or '-' }})</span></li>
+    {% else %}<li class="muted">None</li>{% endfor %}</ul></div>
+  <div class="card"><b>Deadlines, next 14 days</b><ul>
+    {% for d in deadlines %}<li>{{ d.deadline }} · {{ d.title }} <span class="muted">({{ d.org or '-' }})</span></li>
+    {% else %}<li class="muted">None</li>{% endfor %}</ul></div>
+  <div class="card"><b>Not messaged yet</b><ul>
+    {% for c in unmessaged %}<li>{% if c.warm %}<span class="warm">warm</span> {% endif %}{{ c.name }} <span class="muted">({{ c.org or '-' }})</span></li>
+    {% else %}<li class="muted">None</li>{% endfor %}</ul></div>
+</div>
+
+<h2>Tracker ({{ people|length }})</h2>
+<table>
+  <tr><th>Person</th><th>Org</th><th>Status</th><th>Last contacted</th><th>Follow-up</th><th>Mark</th></tr>
+  {% for p in people %}
+  <tr>
+    <td>{% if p.warm %}<span class="warm">★</span> {% endif %}{% if p.profile_url %}<a href="{{ p.profile_url }}" target="_blank" rel="noopener noreferrer">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}
+        <span class="muted">{{ p.role or '' }}</span></td>
+    <td>{{ p.org or '-' }}</td>
+    <td><span class="status">{{ p.status }}</span></td>
+    <td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td>
+    <td><form class="inline" method="post" action="/people/{{ p.id }}/event">
+      <select name="etype">{% for e in events %}<option>{{ e }}</option>{% endfor %}</select>
+      <button>Set</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>Add person</h2>
+<form method="post" action="/people">
+  <input name="name" placeholder="Name" required> <input name="org" placeholder="Organization">
+  <input name="role" placeholder="Role"> <input name="profile_url" placeholder="Profile URL (stored only)">
+  <label><input type="checkbox" name="warm" value="true"> warm lead</label> <button>Add</button>
+</form>
+</body></html>

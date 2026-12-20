@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jobsearch"
+version = "0.1.0"
+description = "Local, human-in-the-loop, multi-agent job-search assistant"
+requires-python = ">=3.11"
+# Stage 1-4 dependencies, approved. Later stages (pypdf, beautifulsoup4,
+# google-api-python-client) will be asked about before being added.
+dependencies = [
+  "fastapi",
+  "uvicorn",
+  "jinja2",
+  "python-multipart",
+  "pydantic",
+  "httpx",
+  "python-docx",
+  "openpyxl",
+  "pyyaml",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"jobsearch.web" = ["templates/*.html"]

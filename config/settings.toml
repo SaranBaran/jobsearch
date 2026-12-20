@@ -1,0 +1,21 @@
+# Non-secret settings. Secrets (API keys, OAuth tokens) live in data/ or env vars, never here.
+
+[paths]
+db = "data/app.db"
+
+[pacing]
+# Don't draft a new message to anyone at an org if we sent something there
+# within this many days (your "wait 1-2 weeks between messages at the same org").
+org_cooldown_days = 14
+# After a message is marked "sent", remind me to follow up after this many days.
+followup_days = 10
+
+[digest]
+deadline_window_days = 14
+
+[xlsx]
+# Tab names (case-insensitive) the importer treats as people / warm leads / organizations.
+# Add your own tab names here if they differ.
+people_sheets = ["Networking Tracker", "Application Tracker"]
+warm_sheets = ["Warm Leads"]
+org_sheets = ["Organizations"]
