@@ -40,7 +40,8 @@ PERSON_DATE_FIELDS = {"last_contacted", "follow_up"}
 # Free-text status -> canonical status
 _STATUS_WORDS = {
     "new": {"new", "", "not contacted", "to contact", "todo", "to do", "lead", "not started", "idea"},
-    "drafted": {"drafted", "draft", "draft ready"},
+    # "In Progress" in your tracker marks an application still being prepared (not yet submitted).
+    "drafted": {"drafted", "draft", "draft ready", "in progress", "preparing"},
     "sent": {"sent", "pending", "awaiting response", "not yet responded", "contacted", "messaged", "emailed", "reached out", "message sent", "email sent",
              "dm sent", "connection sent", "requested", "no response", "awaiting reply", "waiting"},
     "replied": {"replied", "responded", "response", "got reply", "reply", "reply received", "connected",
@@ -51,7 +52,11 @@ _STATUS_WORDS = {
     "rejected": {"rejected", "declined", "closed", "no", "passed"},
     "offer": {"offer", "offered", "accepted"},
 }
-_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y", "%m/%d/%Y")
+# Order matters: the first format that parses wins.
+# Slash dates are read MONTH-first (US style): your real tracker is a US university template and
+# contains "11/29/2026", which can only be month-first. Day-first is still the fallback, so
+# "29/11/2026" also works. Dot dates (29.11.2026) are always day-first (European style).
+_DATE_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y", "%d.%m.%Y", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y")
 
 
 def norm(h) -> str:
@@ -71,7 +76,7 @@ def build_header_map(headers: list, aliases: dict[str, set]) -> dict:
 
 def parse_date(v):
     """Return (iso_string | None, ok). Excel dates arrive as datetime; text is tried against common formats.
-    Ambiguous 03/04/2026 is read day-first (Turkey/Europe). Change order in _DATE_FORMATS if wrong."""
+    Ambiguous 03/04/2026 is read month-first (March 4). Change order in _DATE_FORMATS if wrong."""
     if v is None or str(v).strip() == "":
         return None, True
     if isinstance(v, datetime):

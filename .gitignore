@@ -20,3 +20,7 @@ CLAUDE.local.md
 .DS_Store
 .vscode/
 .idea/
+
+# Your own source documents (papers, CVs, PDFs) stay local
+external/
+CV/

@@ -58,13 +58,15 @@ def export_xlsx(conn, path) -> dict:
             extra = json.loads(p["extra_json"] or "{}")
             status_text = p["status"]
             # Keep the user's own wording unless the app has changed the status since import.
-            if extra.get("_original_status") and extra.get("_imported_status") == p["status"]:
+            if "_original_status" in extra and extra.get("_imported_status") == p["status"]:
                 status_text = extra["_original_status"]
             canon = {"name": p["name"], "org": p["org_name"], "role": p["role"],
                      "relationship": p["relationship"], "profile_url": p["profile_url"], "email": p["email"],
                      "status": status_text,
                      "last_contacted": _d(p["last_contacted"]) or extra.get("_unparsed_last_contacted"),
-                     "follow_up": _d(p["follow_up"]) or extra.get("_unparsed_follow_up"),
+                     # open app follow-up first, else the date that was in your sheet
+                     "follow_up": _d(p["follow_up"]) or _d(extra.get("_sheet_follow_up"))
+                                  or extra.get("_unparsed_follow_up"),
                      "notes": p["notes"]}
             ws.append([canon.get(hmap.get(h)) if hmap.get(h) else extra.get(h) for h in headers])
             for i, h in enumerate(headers, start=1):

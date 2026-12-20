@@ -3,7 +3,7 @@ import argparse
 import sys
 from datetime import date
 
-from . import db, tracker
+from . import db, facts, tracker
 from .io.xlsx_export import export_xlsx
 from .io.xlsx_import import import_xlsx
 
@@ -24,7 +24,20 @@ def main(argv=None) -> int:
     p.add_argument("org_id", type=int); p.add_argument("--person", type=int)
     p = sub.add_parser("serve", help="run the local web UI"); p.add_argument("--port", type=int, default=8000)
 
+    # Fact bank (stage 2). New facts always start pending; only approved ones reach agents.
+    fp = sub.add_parser("facts", help="fact bank: list, add, approve, check")
+    fsub = fp.add_subparsers(dest="facts_cmd", required=True)
+    p = fsub.add_parser("list", help="list facts")
+    p.add_argument("--status", choices=["pending", "approved"]); p.add_argument("--use", choices=["cv", "outreach"])
+    p = fsub.add_parser("add", help="add a pending fact (text written by you)")
+    p.add_argument("id"); p.add_argument("--text", required=True); p.add_argument("--source", required=True)
+    p.add_argument("--use", action="append", choices=["cv", "outreach"], help="repeat for both; default both")
+    p = fsub.add_parser("approve", help="mark a fact usable by agents"); p.add_argument("id")
+    fsub.add_parser("check", help="validate facts.yaml and show what is still to do")
+
     a = ap.parse_args(argv)
+    if a.cmd == "facts":                     # no database needed
+        return _facts(a)
     conn = db.connect(a.db)
     applied = db.migrate(conn)
 
@@ -73,6 +86,32 @@ def main(argv=None) -> int:
         from .web.app import create_app
         # Bound to localhost only: this app holds personal data and has no login.
         uvicorn.run(create_app(a.db), host="127.0.0.1", port=a.port)
+    return 0
+
+
+def _facts(a) -> int:
+    try:
+        if a.facts_cmd == "list":
+            for f in facts.load().facts:
+                if (a.status and f.status != a.status) or (a.use and a.use not in f.allowed_uses):
+                    continue
+                print(f"{f.status:<9} {f.id:<28} [{', '.join(f.allowed_uses)}]  {f.source}")
+                print(f"          {f.text}")
+        elif a.facts_cmd == "add":
+            f = facts.add(a.id, a.text, a.source, a.use or ["cv", "outreach"])
+            print(f"Added {f.id} as pending. Approve with: python -m jobsearch facts approve {f.id}")
+        elif a.facts_cmd == "approve":
+            print(f"Approved {facts.approve(a.id).id}. Agents may now use it.")
+        elif a.facts_cmd == "check":
+            notes = facts.check()
+            bank = facts.load()
+            n_ok = sum(1 for f in bank.facts if f.status == "approved")
+            print(f"facts.yaml is valid: {len(bank.facts)} facts, {n_ok} approved.")
+            for n in notes:
+                print("  to do:", n)
+    except facts.FactBankError as e:
+        print("ERROR:", e)
+        return 1
     return 0
 
 

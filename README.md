@@ -1,7 +1,7 @@
 # Job search assistant (local, human-in-the-loop)
 
 Nothing in this app sends an email, submits an application or touches LinkedIn. It prepares drafts; you approve and send.
-Status: **Stage 1 of 9 — tracker + database.**
+Status: **Stage 2 of 9 — tracker + database, fact bank.**
 
 ## Set up (once)
 ```bash
@@ -23,6 +23,15 @@ python -m jobsearch export-xlsx data/networking_tracker_out.xlsx
 python -m jobsearch serve                      # http://127.0.0.1:8000  (localhost only)
 ```
 
+## Fact bank (`data/facts.yaml`, gitignored)
+The only source of claims about you. Agents use **approved** facts only, copy the text verbatim and cite the id.
+```bash
+python -m jobsearch facts check                 # validate + list what is still TODO
+python -m jobsearch facts list --status pending
+python -m jobsearch facts add my-id --source "project: X" --text "Your own sentence." --use cv
+python -m jobsearch facts approve my-id         # refused while the text still contains TODO
+```
+
 ## Test
 ```bash
 python -m unittest discover -s tests -v
@@ -31,6 +40,6 @@ Tests use a made-up spreadsheet. **They have not seen your real file**, so your 
 
 ## Behaviors worth knowing
 - Re-importing is safe (no duplicates) and never moves a status backwards.
-- Dates like 03/04/2026 are read day-first. Change `_DATE_FORMATS` in `src/jobsearch/io/xlsx_map.py` if wrong.
+- Slash dates like 03/04/2026 are read month-first (US template). 29.11.2026 (dots) is day-first. Change `_DATE_FORMATS` in `src/jobsearch/io/xlsx_map.py` if wrong.
 - Unmapped columns are kept and written back on export. Export writes a new workbook: values and header order, not your cell styling.
 - "Sent" creates a follow-up reminder after 10 days. Pacing blocks a second message at the same org for 14 days. Both in `config/settings.toml`.

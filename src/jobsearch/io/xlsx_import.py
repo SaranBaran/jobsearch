@@ -103,8 +103,12 @@ def import_xlsx(conn, path, today: date | None = None) -> dict:
             status, recognized = m.normalize_status(raw_status)
             sent_on, ok1 = m.parse_date(r.get(inv.get("last_contacted", "")))
             follow_on, ok2 = m.parse_date(r.get(inv.get("follow_up", "")))
-            if raw_status:
-                extra["_original_status"] = raw_status      # so export can write your wording back
+            # Keep your wording (even a blank cell) so export can write it back unchanged.
+            extra["_original_status"] = raw_status or ""
+            # Keep the sheet's follow-up date too. The app only tracks follow-ups for people still
+            # waiting on a reply, so without this a 'Connected' row would lose its date on export.
+            if follow_on:
+                extra["_sheet_follow_up"] = follow_on
             if not recognized:
                 report["warnings"].append(f"{sheet} row {n}: status {raw_status!r} not recognized.")
             # A contact date means a message went out, even if the status text is blank or unfamiliar.

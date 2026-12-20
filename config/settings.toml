@@ -2,6 +2,8 @@
 
 [paths]
 db = "data/app.db"
+# Fact bank: the only source of CV bullets and outreach claims. In data/, so it never goes to git.
+facts = "data/facts.yaml"
 
 [pacing]
 # Don't draft a new message to anyone at an org if we sent something there

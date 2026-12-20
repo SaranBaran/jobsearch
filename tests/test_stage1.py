@@ -25,7 +25,7 @@ def make_fixture(path):
     ws.append(["Networking Tracker 2026"])  # title row above the header, like many hand-made sheets
     ws.append(["Name", "Company", "Title", "LinkedIn URL", "Status", "Date Sent", "Follow-up", "Notes", "Priority"])
     ws.append(["Ada Example", "Example Lab", "PI", "https://example.org/ada", "Messaged", datetime(2026, 12, 1), datetime(2026, 12, 10), "met at talk", "high"])
-    ws.append(["Bo Sample", "Sample Org", "Engineer", None, "call scheduled", "03/12/2026", None, None, "low"])
+    ws.append(["Bo Sample", "Sample Org", "Engineer", None, "call scheduled", "12/03/2026", None, None, "low"])
     ws.append(["Cy Weird", "Sample Org", None, None, "pondering", "not a date", None, None, None])
     ws.append([None, None, None, None, None, None, None, None, None])
     wl = wb.create_sheet("Warm Leads")
@@ -107,7 +107,7 @@ class XlsxRoundTrip(unittest.TestCase):
     def test_values(self):
         g = lambda n: self.c.execute("SELECT * FROM people WHERE name=?", (n,)).fetchone()
         self.assertEqual((g("Ada Example")["status"], g("Ada Example")["last_contacted"]), ("sent", "2026-12-01"))
-        self.assertEqual((g("Bo Sample")["status"], g("Bo Sample")["last_contacted"]), ("call booked", "2026-12-03"))  # day-first
+        self.assertEqual((g("Bo Sample")["status"], g("Bo Sample")["last_contacted"]), ("call booked", "2026-12-03"))  # month-first
         self.assertEqual(g("Cy Weird")["status"], "new")
         self.assertEqual(g("Dee Warm")["warm"], 1)
         self.assertTrue(any("not recognized" in w for w in self.report["warnings"]))

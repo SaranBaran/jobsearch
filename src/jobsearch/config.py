@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("JOBSEARCH_HOME") or Path(__file__).resolve().parents[2])
 
 _DEFAULTS = {
-    "paths": {"db": "data/app.db"},
+    "paths": {"db": "data/app.db", "facts": "data/facts.yaml"},
     "pacing": {"org_cooldown_days": 14, "followup_days": 10},
     "digest": {"deadline_window_days": 14},
     "xlsx": {
@@ -32,3 +32,7 @@ settings = load_settings()
 
 def db_path() -> Path:
     return ROOT / settings["paths"]["db"]
+
+
+def facts_path() -> Path:
+    return ROOT / settings["paths"]["facts"]

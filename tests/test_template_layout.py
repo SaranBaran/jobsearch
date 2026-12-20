@@ -85,5 +85,63 @@ class TemplateLayout(unittest.TestCase):
         c2.close()
 
 
+class RealTrackerWording(unittest.TestCase):
+    """Same status words and text-date style as the real tracker, with made-up people (no real data)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        src = Path(self.tmp.name) / "w.xlsx"
+        wb = openpyxl.Workbook()
+        ws = wb.active; ws.title = "Application Tracker"
+        ws.append(["Instructions paragraph"]); ws.append([]); ws.append(HEADERS)
+        rows = [  # (name, status, initial contact, follow-up, method)
+            ("A Await", "Awaiting Response", "11/29/2026", None, "Email"),       # text date, only month-first works
+            ("B Conn", "Connected", datetime(2026, 7, 24), datetime(2026, 7, 29), "LinkedIn"),
+            ("C NotC", "Not Contacted", None, None, None),
+            ("D Draft", "Draft Ready", None, None, "Email"),
+            ("E Prog", "In Progress", None, "12/4/2026", "Application"),       # ambiguous: must be Dec 4
+            ("F NotS", "Not Started", None, None, None),
+            ("G Blank", None, datetime(2026, 8, 1), None, "Email"),           # blank status + date => sent
+        ]
+        for name, status, first, follow, method in rows:
+            ws.append([name, "Example Org", None, None, None, None, first, method, status, follow,
+                       None, None, None, None])
+        wb.save(src)
+        self.c = db.connect(":memory:"); db.migrate(self.c)
+        self.r = import_xlsx(self.c, src)
+        self.src = src
+
+    def tearDown(self):
+        self.c.close(); self.tmp.cleanup()
+
+    def status(self, n):
+        return self.c.execute("SELECT status FROM people WHERE name=?", (n,)).fetchone()[0]
+
+    def test_all_status_words_recognized(self):
+        self.assertFalse([w for w in self.r["warnings"] if "not recognized" in w])
+        got = {n: self.status(n) for n in ("A Await", "B Conn", "C NotC", "D Draft", "E Prog", "F NotS")}
+        self.assertEqual(got, {"A Await": "sent", "B Conn": "replied", "C NotC": "new",
+                               "D Draft": "drafted", "E Prog": "drafted", "F NotS": "new"})
+
+    def test_text_dates_are_month_first(self):
+        a = self.c.execute("SELECT last_contacted FROM people WHERE name='A Await'").fetchone()[0]
+        self.assertEqual(a, "2026-11-29")
+        due = [r[0] for r in self.c.execute("SELECT due_at FROM follow_ups")]
+        self.assertEqual(due, ["2026-12-04"])   # was wrongly 2026-04-12 when read day-first
+
+    def test_export_keeps_original_wording(self):
+        out = Path(self.tmp.name) / "o.xlsx"
+        export_xlsx(self.c, out)
+        rows = list(openpyxl.load_workbook(out)["Application Tracker"].iter_rows(values_only=True))
+        words = {r[0]: r[8] for r in rows[3:] if r[0]}
+        self.assertEqual(words["E Prog"], "In Progress")
+        self.assertEqual(words["A Await"], "Awaiting Response")
+        self.assertEqual({r[0]: r[7] for r in rows[3:] if r[0]}["E Prog"], "Application")  # extra column kept
+        self.assertIsNone(words["G Blank"])            # blank stays blank, not "sent"
+        follow = {r[0]: r[9] for r in rows[3:] if r[0]}
+        self.assertEqual(follow["B Conn"].date(), date(2026, 7, 29))   # replied row keeps its sheet date
+        self.assertEqual(follow["E Prog"].date(), date(2026, 12, 4))
+
+
 if __name__ == "__main__":
     unittest.main()
