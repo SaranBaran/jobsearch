@@ -45,6 +45,37 @@ def main(argv=None) -> int:
     p.add_argument("plan"); p.add_argument("--out", help="default: next to the plan, .docx")
     p = tsub.add_parser("pages", help="count pages of a .docx with LibreOffice"); p.add_argument("docx")
 
+    # Outreach (stage 4): drafts only. Nothing is ever sent.
+    op = sub.add_parser("outreach", help="draft a message to someone in the tracker (never sent)")
+    osub = op.add_subparsers(dest="outreach_cmd", required=True)
+    p = osub.add_parser("draft", help="write a draft to data/drafts/")
+    p.add_argument("person_id", type=int, nargs="?", help="from `list`; or use --org")
+    p.add_argument("--org", type=int, help="org id: inquiry addressed to '<Org> Team'")
+    p.add_argument("--kind", choices=["inquiry", "informational", "followup", "thank-you"],
+                   help="default: by tracker status and person")
+    p.add_argument("--channel", choices=["email", "linkedin"], help="default: linkedin if no email is known")
+    p.add_argument("--why", help="why them, one sentence from your own notes")
+    p.add_argument("--point", help="thank-you: one specific point from the call")
+    p.add_argument("--when", help="thank-you: e.g. 'today' or 'on Tuesday'")
+    p.add_argument("--suggestions", help="thank-you: e.g. 'and reach out to Dr. Chen'")
+    p.add_argument("--fact", action="append", help="credibility fact id to use (repeat); default: best match")
+    p.add_argument("--salutation", help="what follows 'Dear', e.g. 'Professor Lopez' (saved for this person)")
+    p.add_argument("--tone", choices=["formal", "warm"], help="saved for this person")
+
+    # Cover letters (stage 4): Brown format, one page, approved CV facts only.
+    cp = sub.add_parser("cover", help="make a one-page cover letter for a job")
+    csub = cp.add_subparsers(dest="cover_cmd", required=True)
+    p = csub.add_parser("make", help="write data/covers/<name>.docx")
+    p.add_argument("name", help="short name for the file, e.g. eth-cv-lab")
+    p.add_argument("--job", required=True, help="text file with the job posting")
+    p.add_argument("--org", required=True, help="organization name as it should appear")
+    p.add_argument("--position", required=True, help="e.g. 'Summer Research Intern position'")
+    p.add_argument("--why", help="why this job and org: your own specific sentence(s)")
+    p.add_argument("--to", help="recipient, e.g. 'Dr. Ada Lopez' (default: Hiring Committee)")
+    p.add_argument("--salutation", help="what follows 'Dear' if not --to")
+    p.add_argument("--role", action="append", help="role fact id for paragraph 2, then 3 (default: best match)")
+    p.add_argument("--relate", action="append", help="your sentence tying paragraph 2 (then 3) to the job")
+
     a = ap.parse_args(argv)
     if a.cmd == "facts":                     # no database needed
         return _facts(a)
@@ -93,6 +124,10 @@ def main(argv=None) -> int:
         print("OK to draft" if r.ok else "NOT OK")
         for x in r.reasons: print("  blocked:", x)
         for x in r.warnings: print("  check:", x)
+    elif a.cmd == "outreach":
+        return _outreach(conn, a)
+    elif a.cmd == "cover":
+        return _cover(conn, a)
     elif a.cmd == "serve":
         import uvicorn
         from .web.app import create_app
@@ -165,6 +200,47 @@ def _tailor(a) -> int:
     except (tailor.TailorError, facts.FactBankError) as e:
         print("ERROR:", e)
         return 1
+    return 0
+
+
+def _cover(conn, a) -> int:
+    from pathlib import Path
+    from .agents import coverletter, tailor
+    from .config import ROOT, settings
+    out = ROOT / settings["cover"].get("out_dir", "data/covers") / f"{a.name}.docx"
+    try:
+        r = coverletter.make(Path(a.job).read_text(encoding="utf-8"), out, org=a.org, position=a.position,
+                             why=a.why, to=a.to, salutation=a.salutation, roles=a.role, relate=a.relate,
+                             conn=conn)
+    except (coverletter.CoverError, tailor.TailorError, facts.FactBankError) as e:
+        print("ERROR:", e)
+        return 1
+    print("Cover letter:", r.path, f"({r.pages} page)" if r.pages == 1 else f"(pages: {r.pages})")
+    print("Facts cited:", ", ".join(r.facts))
+    for x in r.warnings: print("  check:", x)
+    for x in r.problems: print("  fix:", x)
+    return 0
+
+
+def _outreach(conn, a) -> int:
+    from .agents import outreach
+    try:
+        r = outreach.draft(conn, a.person_id, a.org, kind=a.kind, channel=a.channel, why=a.why,
+                           point=a.point, when=a.when, suggestions=a.suggestions, fact_ids=a.fact,
+                           salutation=a.salutation, tone=a.tone)
+    except (outreach.OutreachError, facts.FactBankError) as e:
+        print("ERROR:", e)
+        return 1
+    if r.blocked:
+        print("NOT DRAFTED (pacing):")
+        for x in r.blocked: print("  blocked:", x)
+        return 1
+    print(f"Draft ({r.kind}, {r.channel}): {r.path}")
+    print("Facts cited:", ", ".join(r.facts))
+    for x in r.warnings: print("  check:", x)
+    for x in r.problems: print("  fix:", x)
+    for x in r.notes: print("  note:", x)
+    print("Nothing was sent. After you send it yourself: python -m jobsearch mark", a.person_id or "<person>", "sent")
     return 0
 
 

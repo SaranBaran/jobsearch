@@ -1,0 +1,8 @@
+# Cover letter glue text, from Brown's "Writing a Cover Letter" (resources/). Edit freely.
+# Paragraphs 2 and 3 are your experience (approved CV facts), built by the code between these two.
+# Placeholders: $position $org $why (typed by you, --why) $email $phone (from your CV contact fact).
+[opening]
+I am writing to apply for the $position at $org. $why
+
+[closing]
+I would be glad to bring this experience to the $position at $org, and I am available to discuss my qualifications in an interview at your convenience. Thank you for your consideration. I look forward to hearing from you, and I can be reached at $email or $phone.

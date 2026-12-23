@@ -1,7 +1,7 @@
 """Tailor tests. Made-up facts only, written to a temp file (never data/facts.yaml).
 
-Render tests need the real template (CV/template.docx, gitignored), so they skip where it is
-missing, e.g. a fresh clone. The rule tests (validation, selection, fitting) always run.
+Render tests use the template named in config/settings.toml (Brown's resume template in resources/)
+and skip if it is missing. The rule tests (validation, selection, fitting) always run.
 """
 import json
 import tempfile
@@ -143,7 +143,7 @@ class TailorRules(unittest.TestCase):
         self.assertEqual(count_pdf_pages(b"<</Type/Page>> <</Type /Page>> <</Type/Pages>>"), 2)
 
 
-@unittest.skipUnless(tailor.template_path().exists(), "private template CV/template.docx not present")
+@unittest.skipUnless(tailor.template_path().exists(), "template from [tailor] template not present")
 class TailorRender(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -161,14 +161,23 @@ class TailorRender(unittest.TestCase):
     def texts(self):
         return [p.text for p in self.doc.paragraphs]
 
+    def header(self):
+        return [p.text for p in self.doc.sections[0].header.paragraphs]
+
     def test_text_is_verbatim_facts(self):
         t = self.texts()
-        self.assertEqual(t[0], "Pat Example")
+        self.assertEqual(self.header()[:2], ["Pat Example",
+                                             "(000) 000-0000 | pat@example.org | https://github.com/example"])
+        self.assertEqual(t[0], "EDUCATION")
         self.assertIn("Designing an NLP pipeline to link documents about the same case.", t)
         self.assertIn("Language: English, basic German", t)
+        self.assertIn("SKILLS & INTERESTS", t)                  # headings in capitals, as in Brown's
+        self.assertIn("Relevant Courses: Deep Learning, Computer Vision", t)
         self.assertIn("Film A, Film B", t)                      # subline on its own italic line
         role = next(x for x in t if x.startswith("Example Vision Lab"))
         self.assertRegex(role, r"^Example Vision Lab, Research Assistant {2,}Exampletown, EX \| Feb 2026 – Present$")
+        edu = next(x for x in t if x.startswith("Example University"))
+        self.assertRegex(edu, r"^Example University, B\.S\. in Computer Science {2,}Exampletown \| 2024–2028$")
 
     def test_formatting_comes_from_template(self):
         # Same page setup, and every paragraph's properties equal some template paragraph's.
@@ -178,12 +187,17 @@ class TailorRender(unittest.TestCase):
         for p in self.doc.paragraphs:
             self.assertIn(str(p._p.pPr.xml) if p._p.pPr is not None else "", tpl_ppr, p.text[:40])
 
-    def test_bullets_and_links(self):
+    def test_instruction_page_and_placeholders_gone(self):
+        self.assertFalse(self.doc.sections[0].different_first_page_header_footer)
+        everything = " ".join(self.texts() + self.header())
+        for leftover in ("Lorum", "lorem", "Employer/Company", "Resume Template", "Tisch Center"):
+            self.assertNotIn(leftover, everything)
+        parts = {str(p.partname) for p in self.doc.part.package.iter_parts()}
+        self.assertEqual(sum("header" in x for x in parts), 1)   # instruction header dropped
+
+    def test_bullets(self):
         bullets = [p.text for p in self.doc.paragraphs if p._p.pPr is not None and p._p.pPr.numPr is not None]
         self.assertEqual(len(bullets), 3)   # 2 lab bullets (max) + 1 project bullet
-        links = self.doc.paragraphs[1]._p.findall(qn("w:hyperlink"))
-        targets = {self.doc.part.rels[l.get(qn("r:id"))].target_ref for l in links}
-        self.assertEqual(targets, {"mailto:pat@example.org", "https://github.com/example"})
 
     def test_citation_file(self):
         rec = json.loads(self.out.with_suffix(".facts.json").read_text())

@@ -1,0 +1,3 @@
+Dear $salutation,
+
+My name is $name. $intro $why I would love to hear about your work at $org. Would you be open to a $call_minutes min chat sometime? I am available $availability.

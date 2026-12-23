@@ -32,7 +32,6 @@ from typing import Callable
 
 import docx
 import yaml
-from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml.ns import qn
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -261,48 +260,65 @@ def select(base: Plan, job_text: str, facts_path: Path | None = None) -> Plan:
 # ---------------------------------------------------------------- template
 
 
-# Template paragraph indexes (CV/template.docx, your template CV). _load_template checks each one
-# looks like what we expect, so a different template fails loudly instead of rendering garbage.
-_PROTO = {
-    "name": 0, "contact": 1, "gap_small": 2, "heading": 3, "edu": 4, "detail": 5, "gap": 7,
-    "role": 20, "role_org": 16, "role_title": 17, "bullet": 21, "subline": 32, "line": 37,
-}
+# Template paragraph indexes in the Brown resume template (resources/, page 2 of the docx: page 1
+# is Brown's instruction page and is never copied). _load_template checks each one looks like what
+# we expect, so a different template fails loudly instead of rendering garbage.
+#   heading: "EDUCATION" (Heading 2, rule under it)     edu: "Brown University, B.A. ... | Expected ..."
+#   detail:  "Relevant Courses: ..."                    gap: empty line between sections
+#   role:    "Employer, Role <tab> City, State | Dates"  bullet: 10pt bullet
+#   line:    "Technical Skills: ..."
+# Name and contact are not body paragraphs: the template keeps them in the page header.
+_PROTO = {"heading": 3, "edu": 4, "detail": 5, "gap": 8, "role": 10, "bullet": 11, "line": 44}
 _USABLE_WIDTH_SAFETY_PT = 6.0   # leave ~2 spaces so Word/LibreOffice never wraps the dates line
 
 
 def template_path() -> Path:
-    return ROOT / settings.get("tailor", {}).get("template", "CV/template.docx")
+    return ROOT / settings.get("tailor", {}).get("template", "resources/Brown Fillable Resume Template -- MAKE A COPY!(1).docx")
 
 
 def _load_template(path: Path):
     doc = docx.Document(str(path))
     ps = doc.paragraphs
     protos = {k: copy.deepcopy(ps[i]._p) for k, i in _PROTO.items()}
-
-    def runs(el):
-        return el.findall(qn("w:r"))
+    header = doc.sections[0].header        # the default header: name + contact lines
 
     checks = {
         "heading": ps[_PROTO["heading"]].style.name.lower().startswith("heading"),
         "bullet": ps[_PROTO["bullet"]]._p.pPr is not None and ps[_PROTO["bullet"]]._p.pPr.numPr is not None,
-        "role": len(runs(protos["role"])) >= 4,
-        "edu": len(runs(protos["edu"])) >= 3,
-        "contact": protos["contact"].find(qn("w:hyperlink")) is not None,
-        "line": len(runs(protos["line"])) >= 2,
+        "role": len(_text_runs(protos["role"])) >= 5,
+        "edu": len(_text_runs(protos["edu"])) >= 5,
+        "detail": len(_text_runs(protos["detail"])) >= 3,
+        "line": len(_text_runs(protos["line"])) >= 2,
+        "header": len(header.paragraphs) >= 2 and all(_text_runs(p._p) for p in header.paragraphs[:2]),
     }
     bad = [k for k, ok in checks.items() if not ok]
     if bad:
         raise TailorError(f"{path}: template paragraphs not as expected for: {', '.join(bad)}")
 
-    # Bookmarks would be duplicated by cloning; they carry no formatting.
+    # Bookmarks would be duplicated by cloning; tabs are replaced by measured spaces (see pad()).
+    # Neither carries formatting.
     for el in protos.values():
-        for tag in ("w:bookmarkStart", "w:bookmarkEnd"):
-            for b in el.findall(qn(tag)):
-                el.remove(b)
+        for tag in ("w:bookmarkStart", "w:bookmarkEnd", "w:tab"):
+            for x in list(el.iter(qn(tag))):
+                x.getparent().remove(x)
 
     sec = doc.sections[0]
     width_pt = (sec.page_width - sec.left_margin - sec.right_margin) / 12700   # EMU -> pt
     return doc, protos, width_pt
+
+
+def _drop_instruction_page(doc) -> None:
+    """The template shows Brown's instructions on page 1 (a separate first-page header) and the
+    resume on page 2. Turn that off so the resume header (name, contact) is on page 1, and drop the
+    instruction header/footer parts so their text is not left inside the file."""
+    sect = doc.element.body.sectPr
+    for tag in ("w:headerReference", "w:footerReference"):
+        for ref in sect.findall(qn(tag)):
+            if ref.get(qn("w:type")) == "first":
+                sect.remove(ref)
+                doc.part.drop_rel(ref.get(qn("r:id")))
+    for t in sect.findall(qn("w:titlePg")):
+        sect.remove(t)
 
 
 def _doc_default_size(doc) -> float:
@@ -326,6 +342,8 @@ def _run_font(run, default_size: float) -> tuple[float, bool, bool]:
 
 def _set_text(run, text: str) -> None:
     t = run.find(qn("w:t"))
+    for extra in run.findall(qn("w:t"))[1:]:     # a run can hold several text pieces (split by tabs)
+        run.remove(extra)
     if t is None:
         t = run.makeelement(qn("w:t"), {})
         run.append(t)
@@ -387,6 +405,8 @@ class _Builder:
         for child in list(self.body):                    # keep only the section settings (margins)
             if child.tag != qn("w:sectPr"):
                 self.body.remove(child)
+        _drop_instruction_page(self.doc)
+        self.header = self.doc.sections[0].header.paragraphs
         self.rendered: list[tuple[str, str]] = []      # (fact text, paragraph text) for the self-check
 
     def add(self, kind: str):
@@ -399,7 +419,8 @@ class _Builder:
         return text_width(text, size, bold, italic)
 
     def pad(self, used_pt: float, space_run) -> str | None:
-        """Spaces that push the right-hand text to the margin; None if it doesn't fit on one line."""
+        """Spaces that push the right-hand text to the margin; None if it doesn't fit on one line.
+        (The template uses a tab plus spaces; a right tab stop would be new formatting.)"""
         space = self.width_of(space_run, " ")
         gap = self.width - used_pt - _USABLE_WIDTH_SAFETY_PT
         if gap < 2 * space:
@@ -410,122 +431,94 @@ class _Builder:
     def _para_text(el) -> str:
         return "".join(t.text or "" for t in el.iter(qn("w:t")))
 
+    @staticmethod
+    def _fill(el, texts: list[str]) -> list:
+        """Put texts into the paragraph's text runs in order; leftover runs become empty."""
+        runs = _text_runs(el)
+        for i, r in enumerate(runs):
+            _set_text(r, texts[i] if i < len(texts) else "")
+        return runs
+
     # --- each paragraph kind
 
     def name(self, text):
-        el = self.add("name")
-        _set_text(_text_runs(el)[0], text)
+        el = self.header[0]._p
+        self._fill(el, [text])
         self.rendered.append((text, self._para_text(el)))
 
     def contact(self, text):
-        el = self.add("contact")
-        link_proto = copy.deepcopy(el.find(qn("w:hyperlink")))
-        plain_proto = copy.deepcopy(_text_runs(el)[0])
-        for child in list(el):
-            if child.tag != qn("w:pPr"):
-                el.remove(child)
-        parts = [p.strip() for p in text.split("|")]
-        for i, part in enumerate(parts):
-            url = _url_for(part)
-            if url:
-                link = copy.deepcopy(link_proto)
-                link.set(qn("r:id"), self.doc.part.relate_to(url, RT.HYPERLINK, is_external=True))
-                _set_text(link.find(qn("w:r")), part)
-                el.append(link)
-            else:
-                run = copy.deepcopy(plain_proto)
-                _set_text(run, part)
-                el.append(run)
-            if i < len(parts) - 1:
-                sep = copy.deepcopy(plain_proto)
-                _set_text(sep, " | ")
-                el.append(sep)
+        el = self.header[1]._p
+        self._fill(el, [text])                           # plain text, as in the template
         self.rendered.append((text, self._para_text(el)))
 
     def heading(self, text):
-        el = self.add("heading")
-        _set_text(_text_runs(el)[0], text)
+        # Brown's template writes every section heading in capitals ("SKILLS & INTERESTS").
+        self._fill(self.add("heading"), [text.upper()])
 
-    def gap(self, kind="gap"):
-        self.add(kind)
+    def gap(self):
+        self.add("gap")
 
     def edu(self, text):
+        # Template: "School" (bold 11) ", " (bold) "Degree" (italic) "<pad>City, State | " "Dates" (bold)
         p = parse_edu(text)
+        right = p["right"]
+        if " | " in right:
+            place, dates = right.rsplit(" | ", 1)
+            place += " | "
+        else:                                            # "Istanbul, Turkey, 2019-2024": split off the year
+            m = re.search(r"^(.*, )(\S*\d{4}\S*)$", right)
+            place, dates = (m.group(1), m.group(2)) if m else ("", right)
+        comma = ", " if p["degree"] else ""
         el = self.add("edu")
-        school, degree, right = _text_runs(el)[:3]
-        _set_text(school, p["school"])
-        _set_text(right, p["right"])
-        mid = (", " + p["degree"]) if p["degree"] else ""
-        used = self.width_of(school, p["school"]) + self.width_of(degree, mid) + self.width_of(right, p["right"])
-        _set_text(degree, mid + (self.pad(used, degree) or " "))
+        runs = self._fill(el, [p["school"], comma, p["degree"], place, dates])
+        used = sum(self.width_of(r, t) for r, t in zip(runs, [p["school"], comma, p["degree"], place, dates]))
+        _set_text(runs[3], (self.pad(used, runs[3]) or " ") + place)
         self.rendered.append((text, self._para_text(el)))
 
     def detail(self, text):
+        label, rest = text.split(":", 1) if ":" in text else ("", text)
         el = self.add("detail")
-        _set_text(_text_runs(el)[0], text)
+        self._fill(el, [label, ":" if label else "", rest])
         self.rendered.append((text, self._para_text(el)))
 
     def role(self, text):
+        # Template: "Org" (bold 11) "," (bold) " Role" (italic) "<pad>" (bold) "City, State | Dates"
         p = parse_role(text)
         right = " | ".join(x for x in (p["loc"], p["dates"]) if x)
+        comma = "," if p["title"] else ""
+        title = (" " + p["title"]) if p["title"] else ""
         el = self.add("role")
-        org, comma, title, loc, *rest = _text_runs(el)
-        for r in rest:
-            _set_text(r, "")                             # template's trailing spaces: not needed
-        _set_text(org, p["org"])
-        _set_text(comma, "," if p["title"] else "")
-        title_text = (" " + p["title"]) if p["title"] else ""
-        _set_text(loc, right)
-        used = sum(self.width_of(r, t) for r, t in ((org, p["org"]), (comma, "," if p["title"] else ""),
-                                                    (title, title_text), (loc, right)))
-        spaces = self.pad(used, title)
+        runs = self._fill(el, [p["org"], comma, title, "", right])
+        used = sum(self.width_of(r, t) for r, t in zip(runs, [p["org"], comma, title, "", right]))
+        spaces = self.pad(used, runs[3])
         if spaces is not None:
-            _set_text(title, title_text + spaces)
+            _set_text(runs[3], spaces)
             shown = self._para_text(el)
         else:
-            # Too long for one line: the template's two-line form (org line, then title + dates).
-            self.body.remove(el)
-            first = self.add("role_org")
-            o, c = _text_runs(first)[:2]
-            _set_text(o, p["org"])
-            _set_text(c, "," if p["title"] else "")
-            second = self.add("role_title")
-            t, l, *rest = _text_runs(second)
-            for r in rest:
-                _set_text(r, "")
-            _set_text(l, right)
-            used = self.width_of(t, p["title"]) + self.width_of(l, right)
-            _set_text(t, p["title"] + (self.pad(used, t) or " "))
-            shown = self._para_text(first) + " " + self._para_text(second)
-        if p["sub"]:
-            sub = self.add("subline")
-            _set_text(_text_runs(sub)[0], p["sub"])
+            # Too long for one line: two copies of the role paragraph, "Org," then "Role <pad> dates".
+            self._fill(el, [p["org"], comma])
+            second = self.add("role")
+            runs = self._fill(second, ["", "", p["title"], "", right])
+            used = self.width_of(runs[2], p["title"]) + self.width_of(runs[4], right)
+            _set_text(runs[3], self.pad(used, runs[3]) or " ")
+            shown = self._para_text(el) + " " + self._para_text(second)
+        if p["sub"]:                                     # e.g. film titles: italic line, role's own run
+            sub = self.add("role")
+            self._fill(sub, ["", "", p["sub"]])
             shown += " " + self._para_text(sub)
         self.rendered.append((text, shown))
 
     def bullet(self, text):
         el = self.add("bullet")
-        _set_text(_text_runs(el)[0], text)
+        self._fill(el, [text])
         self.rendered.append((text, self._para_text(el)))
 
     def line(self, text, extra: list[str]):
         full = ", ".join([text, *extra])
         label, rest = full.split(":", 1) if ":" in full else ("", full)
         el = self.add("line")
-        a, b = _text_runs(el)[:2]
-        _set_text(a, label + ":" if label else "")
-        _set_text(b, rest)
+        self._fill(el, [label + ":" if label else "", rest])
         self.rendered.append((full, self._para_text(el)))
-
-
-def _url_for(part: str) -> str | None:
-    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]+", part, re.I):
-        return "mailto:" + part
-    if re.match(r"https?://", part):
-        return part
-    if re.match(r"www\.", part):
-        return "http://" + part
-    return None
 
 
 def render(plan: Plan, out_path: Path, facts_path: Path | None = None, template: Path | None = None) -> dict:
@@ -534,7 +527,6 @@ def render(plan: Plan, out_path: Path, facts_path: Path | None = None, template:
     b = _Builder(Path(template or template_path()))
     b.name(text[plan.name])
     b.contact(text[plan.contact])
-    b.gap("gap_small")
     for i, s in enumerate(plan.sections):
         b.heading(s.heading)
         for e in s.entries:

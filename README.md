@@ -34,8 +34,9 @@ python -m jobsearch facts approve my-id         # refused while the text still c
 
 ## Tailor: one-page CV per job (stage 3)
 Needs LibreOffice for the page check: `brew install --cask libreoffice`.
-Inputs (all gitignored): `CV/template.docx` (your template CV; every output paragraph is a copy of one
-of its paragraphs) and `data/cv_base.yaml` (candidate roles and bullets as fact ids, plus either/or groups).
+Template: Brown's resume template in `resources/` (`[tailor] template`); every output paragraph is a
+copy of one of its paragraphs, its instruction page is dropped. Personal input (gitignored):
+`data/cv_base.yaml` (candidate roles and bullets as fact ids, plus either/or groups).
 ```bash
 python -m jobsearch tailor make eth-lab --job job.txt   # -> data/cvs/eth-lab.docx, .plan.yaml, .facts.json
 python -m jobsearch tailor render data/cvs/eth-lab.plan.yaml   # after editing the plan by hand
@@ -57,3 +58,26 @@ Tests use a made-up spreadsheet. **They have not seen your real file**, so your 
 - Slash dates like 03/04/2026 are read month-first (US template). 29.11.2026 (dots) is day-first. Change `_DATE_FORMATS` in `src/jobsearch/io/xlsx_map.py` if wrong.
 - Unmapped columns are kept and written back on export. Export writes a new workbook: values and header order, not your cell styling.
 - "Sent" creates a follow-up reminder after 10 days. Pacing blocks a second message at the same org for 14 days. Both in `config/settings.toml`.
+
+## Outreach: message drafts (stage 4)
+Drafts only; nothing is sent. Templates (glue text) in `prompts/outreach/`, written from `resources/`.
+Your intro/signature fact ids and availability go in `data/outreach.yaml` (copy `config/outreach.example.yaml`).
+```bash
+python -m jobsearch outreach draft 12 --why "I read your lab's paper on ..."   # kind picked from tracker
+python -m jobsearch outreach draft --org 3 --why "..."                          # "Dear <Org> Team"
+python -m jobsearch outreach draft 12 --kind thank-you --point "I especially enjoyed hearing about ..."
+```
+Kinds: inquiry (Laidlaw cold email), informational (Brown alumni email), followup (when the tracker's
+follow-up is due), thank-you; LinkedIn version when no email is known. Each draft lands in
+`data/drafts/` with a `.facts.json` listing the fact ids used. `can_contact()` runs first.
+
+## Cover letters (stage 4)
+One page in Brown's format ("Writing a Cover Letter" in `resources/`): 12pt Times New Roman, 1" margins,
+justified, same heading as the CV. Formatting lives in `templates/cover_letter.docx`
+(built by `scripts/make_cover_template.py`); glue text in `prompts/cover/letter.txt`.
+```bash
+python -m jobsearch cover make eth-lab --job job.txt --org "ETH Example Lab" \
+  --position "Summer Research Intern position" --why "Your lab's work on ... is ..."
+```
+Paragraph 1 is your `--why`; paragraphs 2-3 are your two best-matching roles from `data/cv_base.yaml`
+(approved CV facts, verbatim); `--role` picks them yourself, `--relate` adds your own linking sentence.

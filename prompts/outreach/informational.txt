@@ -1,0 +1,5 @@
+Subject: Career Inquiry from a Brown Student
+
+Dear $salutation,
+
+My name is $name. $intro $why I would love to learn more about your work at $org. Would you be available for a $call_minutes min chat to talk about your path and any advice you have for a student entering the field? I am available $availability. I look forward to hearing from you.

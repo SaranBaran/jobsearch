@@ -1,0 +1,11 @@
+# Copy to data/outreach.yaml (gitignored) and put your own fact ids in.
+# Every id must be an APPROVED fact with "outreach" in allowed_uses (data/facts.yaml).
+name: profile-name                 # "Sarah Example"
+intro: outreach-intro              # one full sentence: year, school, concentrations
+laidlaw: outreach-laidlaw          # optional full sentence about Laidlaw funding (inquiry only); "" to skip
+signature: [profile-name, outreach-signature-school, outreach-signature-laidlaw]   # one line each
+# Times you can talk. Logistics, not a claim, so plain text here.
+availability: "Monday–Friday, 9 a.m.–5 p.m. ET"
+# Facts that may be used as credibility lines (globs). Default all approved outreach facts.
+credibility: ["*"]
+exclude: ["edu-*", "skills-*", "awards-*", "profile-*", "outreach-*"]

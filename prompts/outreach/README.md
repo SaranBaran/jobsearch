@@ -1,0 +1,17 @@
+# Outreach templates (glue text)
+
+Fixed sentences around your facts. Written from `resources/` (Laidlaw cold email guide, Brown
+"Networking and Informational Interviewing"). Edit freely; the drafter never rewrites them.
+
+Format: an optional first line `Subject: ...`, a blank line, then the body. The closing
+("Best regards," / "Warm regards," by tone) and the signature are added by the code.
+
+Placeholders (`$name`):
+- `$salutation`  what follows "Dear" (stored per person, or default from their role)
+- `$name`, `$intro`, `$laidlaw`  your facts (ids set in data/outreach.yaml), copied verbatim
+- `$credibility`  1-2 approved outreach facts that match the recipient, framed as
+  "As a <title> at <org>, I <fact>." (the role line too must be an outreach fact, else "I <fact>.")
+- `$why`  why them: text you pass with `--why`, from your own notes. Never generated.
+- `$org`, `$season`, `$call_minutes`, `$availability`  from the tracker / config
+- `$subject_who`  "Laidlaw Scholar at Brown University" if the Laidlaw fact is set, else "Brown University Student"
+- follow-up: `$sent_date`, `$topic`, `$original_subject`; thank-you: `$when`, `$point`, `$suggestions`

@@ -1,0 +1,7 @@
+Subject: Re: $original_subject
+
+Dear $salutation,
+
+I hope you are doing well. I wanted to follow up on my message from $sent_date about $topic. I would still be glad to find a time for a $call_minutes min chat, and I am happy to work around your schedule.
+
+Thank you again for your time.

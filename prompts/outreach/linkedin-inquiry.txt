@@ -1,0 +1,5 @@
+Dear $salutation,
+
+My name is $name. $intro $credibility $why Would you be open to a brief $call_minutes min chat about research or internship opportunities at $org for $season? I am available $availability.
+
+Thank you for your time.

@@ -1,0 +1,482 @@
+"""Outreach (stage 4): draft messages to people in the tracker. Drafts only: nothing is ever sent.
+
+    r = draft(conn, person_id=12, why="I read your lab's paper on ...")
+    -> data/drafts/2026-12-23-ada-lopez-inquiry.txt  (+ .facts.json with the fact ids used)
+
+Message kinds (templates in prompts/outreach/, written from resources/):
+    inquiry          Laidlaw cold email: labs, PIs, NGOs. Intro + 1-2 credibility facts + clear ask.
+    informational    Brown alumni email: a 15-20 min call about their work. Never asks about hiring.
+    followup         short nudge in the same thread when the tracker's follow-up date has come.
+    thank-you        4-6 sentences after a call, with one point from the call that you type.
+  Any of these goes out as a LinkedIn message (no subject, shorter) when no email is known.
+
+Rules this module enforces:
+  * tracker.can_contact() runs first. Blocked -> no file, reasons returned. Warnings (work
+    authorization) go at the top of the draft.
+  * Claims about you are approved facts with "outreach" in allowed_uses, copied verbatim (only the
+    first letter may be lowercased to follow "I"). Which facts form your intro and signature is
+    set in data/outreach.yaml. Everything else is fixed template text or text you typed (--why,
+    --point). There is no LLM in this stage.
+  * Checks: word limit per kind, thank-you sentence count, banned phrases ("are you hiring"),
+    flowery words, and any [PLACEHOLDER] still to fill. Problems are listed at the top of the draft.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+import string
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from .. import facts as factbank
+from .. import tracker
+from ..config import ROOT, settings
+from .tailor import parse_role, rarity_weights, score, _stems
+
+KINDS = ("inquiry", "informational", "followup", "thank-you")
+CHANNELS = ("email", "linkedin")
+
+
+class OutreachError(Exception):
+    """Something you need to fix first (missing fact, bad profile file). The message says what."""
+
+
+# ---------------------------------------------------------------- your profile (data/outreach.yaml)
+
+
+class Profile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    intro: str
+    laidlaw: str = ""
+    signature: list[str] = []
+    availability: str = ""
+    credibility: list[str] = ["*"]
+    exclude: list[str] = []
+
+    def slot_ids(self) -> list[str]:
+        return [x for x in (self.name, self.intro, self.laidlaw, *self.signature) if x]
+
+
+def _cfg() -> dict:
+    return settings.get("outreach", {})
+
+
+def load_profile(path: Path | None = None) -> Profile:
+    path = Path(path or ROOT / _cfg().get("profile", "data/outreach.yaml"))
+    if not path.exists():
+        raise OutreachError(f"{path} not found. Copy config/outreach.example.yaml there and put your fact ids in.")
+    try:
+        return Profile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+    except ValidationError as e:
+        raise OutreachError(f"{path}: {factbank._pretty(e)}") from e
+
+
+def _usable_facts(profile: Profile, facts_path: Path | None) -> dict[str, str]:
+    """{id: text} of approved outreach facts. Raises if a profile slot points at anything else."""
+    usable = {f.id: f.text for f in factbank.approved_facts("outreach", facts_path)}
+    every = {f.id: f for f in factbank.load(facts_path).facts}
+    problems = []
+    for fid in profile.slot_ids():
+        if fid in usable:
+            continue
+        if fid not in every:
+            problems.append(f"{fid}: no such fact. Add it: python -m jobsearch facts add {fid} --text '...' "
+                            f"--source '...' --use outreach")
+        elif every[fid].status != "approved":
+            problems.append(f"{fid}: not approved yet. Run: python -m jobsearch facts approve {fid}")
+        else:
+            problems.append(f"{fid}: not allowed for outreach. Add 'outreach' to its allowed_uses in data/facts.yaml")
+    if problems:
+        raise OutreachError("data/outreach.yaml uses facts that outreach may not use yet:\n  " + "\n  ".join(problems))
+    return usable
+
+
+# ---------------------------------------------------------------- recipient
+
+
+@dataclass
+class Recipient:
+    person_id: int | None
+    org_id: int | None
+    name: str                 # person name, or "" for an org-only inquiry
+    org: str
+    role: str = ""
+    relationship: str = ""
+    email: str = ""
+    profile_url: str = ""
+    status: str = "new"
+    salutation: str = ""
+    tone: str = ""
+    context: str = ""         # their role, your pasted notes, org notes: used to pick facts
+
+
+def load_recipient(conn, person_id: int | None = None, org_id: int | None = None) -> Recipient:
+    if person_id:
+        p = conn.execute(
+            """SELECT p.*, o.name AS org, o.notes AS org_notes, o.type AS org_type FROM people p
+               LEFT JOIN organizations o ON o.id = p.org_id WHERE p.id = ?""", (person_id,)).fetchone()
+        if not p:
+            raise OutreachError(f"no person with id {person_id} (see: python -m jobsearch list)")
+        ctx = " ".join(x or "" for x in (p["role"], p["pasted_text"], p["notes"], p["org_type"], p["org_notes"]))
+        return Recipient(person_id, p["org_id"], p["name"], p["org"] or "", p["role"] or "",
+                         p["relationship"] or "", p["email"] or "", p["profile_url"] or "", p["status"],
+                         p["salutation"] or "", p["tone"] or "", ctx)
+    if org_id:
+        o = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not o:
+            raise OutreachError(f"no organization with id {org_id}")
+        return Recipient(None, org_id, "", o["name"], context=" ".join(x or "" for x in (o["type"], o["notes"])),
+                         tone="formal")
+    raise OutreachError("give a person id, or --org for an inquiry addressed to an organization")
+
+
+_FORMAL = re.compile(r"\b(professor|prof\.?|dr\.?|ph\.?d|phd|principal investigator|pi|faculty|lecturer|"
+                     r"postdoc|lab|laboratory|institute|university)\b", re.I)
+
+
+def default_tone(r: Recipient) -> str:
+    """Formal for professors and labs, warm for practitioners and alumni."""
+    if "alum" in r.relationship.lower():
+        return "warm"
+    return "formal" if _FORMAL.search(f"{r.role} {r.name}") else "warm"
+
+
+def default_salutation(r: Recipient) -> str:
+    """What follows "Dear". Uses titles from their role only; never guesses Mr./Ms. from a name."""
+    if not r.name:
+        return f"{r.org} Team"
+    parts = r.name.split()
+    has_dr = parts[0].rstrip(".").lower() == "dr"
+    bare = parts[1:] if has_dr and len(parts) > 1 else parts
+    last = bare[-1]
+    if re.search(r"\bprof(essor|\.)?\b", r.role, re.I):
+        return f"Professor {last}"
+    if has_dr or re.search(r"\b(dr\.?|ph\.?d|phd)\b", r.role, re.I):
+        return f"Dr. {last}"
+    return " ".join(bare)
+
+
+def choose_kind(r: Recipient, tone: str) -> str:
+    """By tracker status first (thank-you after a call, nudge after a sent message), then by person."""
+    if r.status == "call booked":
+        return "thank-you"
+    if r.status == "sent":
+        return "followup"
+    if "alum" in r.relationship.lower() or tone == "warm":
+        return "informational"
+    return "inquiry"
+
+
+def choose_channel(r: Recipient) -> str:
+    return "linkedin" if not r.email and "linkedin.com" in r.profile_url.lower() else "email"
+
+
+# ---------------------------------------------------------------- facts as sentences
+
+
+# Base forms and irregular past forms that can follow "I". Anything ending in -ed also passes.
+_VERBS = set("""build built design conduct deploy adapt facilitate help mentor support serve contribute
+develop lead led manage architect debug set co-lead co-led run ran provide assist coordinate organize
+collect translate partner analyze write wrote co-write co-wrote create teach taught guide introduce
+implement configure maintain produce edit compile launch plan found made make hold held interned
+evaluate train curate model research""".split())
+
+
+def sentence_ready(text: str) -> bool:
+    """A CV bullet can follow "I " only if it starts with a verb: "Built ..." yes, "Developer on ..."
+    or "Designing ..." no (and "-ing" keeps planned work from reading as done)."""
+    m = re.match(r"([A-Za-z]+(?:-[A-Za-z]+)?)\s+(\S+)", text)
+    if not m:
+        return False
+    w, nxt = m.group(1).lower(), m.group(2).lower()
+    if w.endswith("ing") or nxt == "by":           # "Organized by ..." is passive
+        return False
+    return w in _VERBS or w.endswith("ed")
+
+
+def _lcfirst(text: str) -> str:
+    # Keep acronyms ("GPT-based") and names as they are.
+    return text if len(text) > 1 and text[1].isupper() else text[:1].lower() + text[1:]
+
+
+def _end(text: str) -> str:
+    text = text.strip()
+    return text if not text or text[-1] in ".!?" else text + "."
+
+
+def _article(word: str) -> str:
+    return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+def frame(fact_id: str, text: str, usable: dict[str, str]) -> str:
+    """'As a <title> at <org>, I <fact>.' when the role line is an outreach fact, else 'I <fact>.'"""
+    roles = [f[: -len("-role")] for f in usable if f.endswith("-role")]
+    fam = max((f for f in roles if fact_id.startswith(f + "-")), key=len, default=None)
+    body = _end(_lcfirst(text))
+    if fam:
+        r = parse_role(usable[fam + "-role"])
+        if r["title"]:
+            return f"As {_article(r['title'])} {r['title']} at {r['org']}, I {body}"
+        return f"At {r['org']}, I {body}"
+    return f"I {body}"
+
+
+def pick_credibility(profile: Profile, usable: dict[str, str], context: str, n: int) -> list[str]:
+    """Top-n facts by keyword overlap with what you know about the recipient (same scoring as the
+    Tailor). Only facts that read as a sentence after "I" are candidates."""
+    skip = set(profile.slot_ids())
+    cands = [fid for fid in usable
+             if fid not in skip and not fid.endswith("-role")
+             and any(fnmatch.fnmatchcase(fid, p) for p in profile.credibility)
+             and not any(fnmatch.fnmatchcase(fid, p) for p in profile.exclude)
+             and sentence_ready(usable[fid])]
+    weights = rarity_weights([usable[f] for f in cands])
+    stems = _stems(context)
+    ranked = sorted(cands, key=lambda f: -score(usable[f], stems, weights))   # stable: ties keep file order
+    return ranked[:n]
+
+
+# ---------------------------------------------------------------- templates and checks
+
+
+PLACEHOLDER = re.compile(r"\[[A-Z]{2}[^\]]*\]")     # "[WHY THEM: ...]", "[YOUR TIMES ...]"
+
+
+def _template(key: str, tdir: Path) -> tuple[str, str]:
+    """(subject template, body template)."""
+    path = tdir / f"{key}.txt"
+    if not path.exists():
+        raise OutreachError(f"template {path} missing")
+    raw = path.read_text(encoding="utf-8").strip("\n")
+    subject = ""
+    if raw.startswith("Subject:"):
+        first, _, raw = raw.partition("\n")
+        subject = first[len("Subject:"):].strip()
+    return subject, raw.strip("\n")
+
+
+def _fill(tpl: str, values: dict) -> str:
+    out = string.Template(tpl).safe_substitute(values)
+    left = re.findall(r"\$[a-z_]+", out)
+    if left:
+        raise OutreachError(f"template uses unknown placeholders: {', '.join(sorted(set(left)))}")
+    # An empty slot (no Laidlaw line, no credibility fact) must not leave double spaces behind.
+    lines = [re.sub(r"\s+([.,?])", r"\1", re.sub(r"[ \t]+", " ", ln)).strip() for ln in out.split("\n")]
+    return "\n".join(lines)
+
+
+def _words(text: str) -> int:
+    return len(re.findall(r"\S+", text))
+
+
+def _sentences(text: str) -> int:
+    return len([s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()])
+
+
+def check(key: str, body: str, glue_and_typed: str) -> list[str]:
+    """Problems to fix before sending. `body` is greeting to last line; `glue_and_typed` is the text
+    that is not a fact (only that is checked for flowery words: your facts are already approved)."""
+    cfg = _cfg()
+    problems = []
+    limit = cfg.get("max_words", {}).get(key)
+    text = body.split("\n", 1)[1] if body.startswith("Dear") else body
+    if limit and _words(text) > limit:
+        problems.append(f"{_words(text)} words; limit for {key} is {limit}. Shorten --why or use one fact (--fact).")
+    if key == "thank-you" and not 4 <= _sentences(text) <= 6:
+        problems.append(f"thank-you note has {_sentences(text)} sentences; Brown's guide says 4-6.")
+    low = body.lower()
+    for b in cfg.get("banned", []):
+        if b.lower() in low:
+            problems.append(f"banned phrase {b!r}: never ask a contact about hiring.")
+    flowery = [w for w in cfg.get("flowery", []) if re.search(r"\b" + re.escape(w.lower()) + r"\b", glue_and_typed.lower())]
+    if flowery:
+        problems.append(f"flowery words (Brown: be clear, not boastful): {', '.join(flowery)}")
+    for ph in PLACEHOLDER.findall(body):
+        problems.append(f"fill in {ph}")
+    return problems
+
+
+def _verbatim_ok(fact: str, out: str) -> bool:
+    core = fact.strip().rstrip(".")
+    return core in out or _lcfirst(core) in out
+
+
+# ---------------------------------------------------------------- the drafter
+
+
+@dataclass
+class Draft:
+    kind: str = ""
+    channel: str = ""
+    path: Path | None = None
+    blocked: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    facts: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)       # e.g. "salutation guessed from role"
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "draft"
+
+
+def _previous_draft(out_dir: Path, person_id: int | None) -> dict | None:
+    """Most recent first-contact draft for this person (its subject and kind feed the follow-up)."""
+    if not person_id or not out_dir.exists():
+        return None
+    best = None
+    for f in sorted(out_dir.glob("*.facts.json")):
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if rec.get("person_id") == person_id and rec.get("kind") in ("inquiry", "informational"):
+            best = rec
+    return best
+
+
+def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind: str | None = None,
+          channel: str | None = None, why: str | None = None, point: str | None = None,
+          when: str | None = None, suggestions: str | None = None, fact_ids: list[str] | None = None,
+          salutation: str | None = None, tone: str | None = None, today: date | None = None,
+          facts_path: Path | None = None, profile_path: Path | None = None,
+          templates: Path | None = None, out_dir: Path | None = None) -> Draft:
+    """Write one draft and its citation file. Returns what happened; nothing is sent."""
+    cfg = _cfg()
+    today = today or date.today()
+    tdir = Path(templates or ROOT / cfg.get("templates", "prompts/outreach"))
+    out_dir = Path(out_dir or ROOT / cfg.get("out_dir", "data/drafts"))
+    r = load_recipient(conn, person_id, org_id)
+    res = Draft()
+
+    # Remember how to address this person when you tell us (stored per person).
+    if r.person_id and (salutation or tone):
+        tracker.upsert_person(conn, r.name, r.org_id, salutation=salutation, tone=tone)
+        conn.commit()
+    tone = tone or r.tone or default_tone(r)
+    sal = salutation or r.salutation or default_salutation(r)
+    if not (salutation or r.salutation) and r.name:
+        res.notes.append(f"salutation '{sal}' is a default from their role; set it with --salutation")
+
+    res.kind = kind or choose_kind(r, tone)
+    if res.kind not in KINDS:
+        raise OutreachError(f"unknown kind {res.kind!r}; expected one of {', '.join(KINDS)}")
+    res.channel = channel or choose_channel(r)
+    if res.kind in ("followup", "thank-you") and not r.person_id:
+        raise OutreachError(f"a {res.kind} goes to a person: give a person id")
+
+    # Pacing first (hard rule): blocked means no file at all.
+    chk = tracker.can_contact(conn, r.org_id, r.person_id, today, thread=res.kind in ("followup", "thank-you"))
+    res.warnings = list(chk.warnings)
+    if not chk.ok:
+        res.blocked = list(chk.reasons)
+        return res
+
+    profile = load_profile(profile_path)
+    usable = _usable_facts(profile, facts_path)
+    key = f"linkedin-{res.kind}" if res.channel == "linkedin" and res.kind in ("inquiry", "informational") else res.kind
+    subject_tpl, body_tpl = _template(key, tdir)
+
+    # Credibility facts: yours to choose with --fact, else best match to the recipient.
+    cred_ids: list[str] = []
+    if "$credibility" in body_tpl:
+        if fact_ids:
+            bad = [f for f in fact_ids if f not in usable]
+            if bad:
+                raise OutreachError(f"--fact not an approved outreach fact: {', '.join(bad)}")
+            cred_ids = list(fact_ids)
+        else:
+            n = 1 if key.startswith("linkedin") else 2
+            cred_ids = pick_credibility(profile, usable, f"{why or ''} {r.context}", n)
+
+    prev = _previous_draft(out_dir, r.person_id)
+    last_sent = conn.execute("SELECT max(at) AS at FROM events WHERE person_id=? AND type='sent'",
+                             (r.person_id,)).fetchone()["at"] if r.person_id else None
+    prev_kind = (prev or {}).get("kind") or ("informational" if tone == "warm" else "inquiry")
+    topic = (f"your work at {r.org}" if prev_kind == "informational"
+             else f"research and internship opportunities at {r.org} for {cfg.get('season', '')}")
+
+    typed = {
+        "why": _end(why) if why else "[WHY THEM: one sentence from your own notes about their work]",
+        "point": _end(point) if point else "[ONE SPECIFIC POINT FROM THE CALL, e.g. I especially enjoyed hearing about ...]",
+        "when": f" {when.strip()}" if when else "",
+        "suggestions": f" {suggestions.strip()}" if suggestions else "",
+    }
+    values = {
+        **typed,
+        "salutation": sal, "org": r.org or "[ORGANIZATION]",
+        "name": usable[profile.name], "intro": _end(usable[profile.intro]),
+        "laidlaw": _end(usable[profile.laidlaw]) if profile.laidlaw else "",
+        "subject_who": "Laidlaw Scholar at Brown University" if profile.laidlaw else "Brown University Student",
+        "credibility": " ".join(frame(f, usable[f], usable) for f in cred_ids),
+        "season": cfg.get("season", ""), "call_minutes": cfg.get("call_minutes", "15-20"),
+        "availability": profile.availability or "[YOUR TIMES, e.g. Tuesdays and Thursdays after 3 p.m. ET]",
+        "sent_date": last_sent or "[DATE OF YOUR FIRST MESSAGE]",
+        "topic": topic,
+        "original_subject": (prev or {}).get("subject") or "[SUBJECT OF YOUR FIRST MESSAGE]",
+    }
+
+    # Drop the second credibility fact if the message is over its word limit.
+    limit = cfg.get("max_words", {}).get(key)
+    body = _fill(body_tpl, values)
+    while limit and not fact_ids and len(cred_ids) > 1 and _words(body.split("\n", 1)[1]) > limit:
+        cred_ids.pop()
+        values["credibility"] = " ".join(frame(f, usable[f], usable) for f in cred_ids)
+        body = _fill(body_tpl, values)
+    subject = _fill(subject_tpl, values) if subject_tpl and res.channel == "email" else ""
+
+    closing = "Warm regards," if tone == "warm" else "Best regards,"
+    short_sig = key.startswith("linkedin") or res.kind in ("followup", "thank-you")
+    sig_ids = [profile.name] if short_sig or not profile.signature else profile.signature
+    signature = "\n".join(usable[f] for f in sig_ids)
+
+    # Self-check: every fact used is in the text, verbatim.
+    slots = {"$name": profile.name, "$intro": profile.intro, "$laidlaw": profile.laidlaw}
+    used = [fid for ph, fid in slots.items() if fid and ph in body_tpl]
+    used += cred_ids + [f for f in sig_ids if f not in used]
+    full = f"{subject}\n{body}\n{signature}"
+    missing = [f for f in used if not _verbatim_ok(usable[f], full)]
+    if missing:
+        raise OutreachError(f"internal check failed: facts not verbatim in draft: {', '.join(missing)}")
+
+    # Text that is not one of your facts (template + what you typed): checked for flowery words.
+    glue = body
+    for f in used:
+        glue = glue.replace(usable[f].rstrip("."), "").replace(_lcfirst(usable[f].rstrip(".")), "")
+    res.problems = check(key, body, f"{subject}\n{glue}")
+    res.facts = list(dict.fromkeys(used))
+
+    # Write the draft and its citation file.
+    who = r.name or r.org
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{today.isoformat()}-{_slug(who)}-{key}"
+    path, i = out_dir / f"{stem}.txt", 2
+    while path.exists():
+        path, i = out_dir / f"{stem}-{i}.txt", i + 1
+    to = r.email if res.channel == "email" else r.profile_url
+    head = ["=== DRAFT: not sent. Read it, then copy it into your mail client or LinkedIn yourself. ==="]
+    head += [f"CHECK FIRST: {w}" for w in res.warnings]
+    head += [f"FIX BEFORE SENDING: {p}" for p in res.problems]
+    head += [f"NOTE: {n}" for n in res.notes]
+    head.append(f"To: {to or '[NO ' + ('EMAIL' if res.channel == 'email' else 'PROFILE URL') + ' IN TRACKER]'}"
+                + ("  (LinkedIn: open it yourself; the app never visits it)" if res.channel == "linkedin" else ""))
+    if subject:
+        head.append(f"Subject: {subject}")
+    text = "\n".join(head) + "\n" + "-" * 60 + "\n" + f"{body}\n\n{closing}\n{signature}\n"
+    path.write_text(text, encoding="utf-8")
+    rec = {"kind": res.kind, "template": key, "channel": res.channel, "person_id": r.person_id,
+           "org_id": r.org_id, "to": to, "subject": subject, "facts": res.facts, "tone": tone,
+           "salutation": sal, "warnings": res.warnings, "problems": res.problems,
+           "typed": {k: v for k, v in (("why", why), ("point", point)) if v}}
+    path.with_suffix(".facts.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    res.path = path
+
+    tracker.record_event(conn, "drafted", person_id=r.person_id, org_id=r.org_id, at=today,
+                         notes=f"{key} draft: {path.name}")
+    return res

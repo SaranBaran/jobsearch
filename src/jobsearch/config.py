@@ -14,8 +14,13 @@ _DEFAULTS = {
         "warm_sheets": ["Warm Leads"],
         "org_sheets": ["Organizations"],
     },
-    "tailor": {"template": "CV/template.docx", "base": "data/cv_base.yaml", "out_dir": "data/cvs",
+    "tailor": {"template": "resources/Brown Fillable Resume Template -- MAKE A COPY!(1).docx", "base": "data/cv_base.yaml", "out_dir": "data/cvs",
                "soffice": "", "headings": []},
+    "outreach": {"profile": "data/outreach.yaml", "templates": "prompts/outreach", "out_dir": "data/drafts",
+                 "season": "Summer 2027", "call_minutes": "15-20", "max_words": {}, "banned": [],
+                 "flowery": []},
+    "cover": {"template": "templates/cover_letter.docx", "glue": "prompts/cover/letter.txt",
+              "out_dir": "data/covers", "bullets_per_role": 2, "max_words": 400},
 }
 
 

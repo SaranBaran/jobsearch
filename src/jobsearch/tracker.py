@@ -23,7 +23,7 @@ ENDS_FOLLOWUP = {"replied", "call booked", "applied", "rejected", "offer"}
 
 ORG_FIELDS = {"type", "country", "url", "notes", "hires_international", "sponsorship_notes", "extra_json"}
 PERSON_FIELDS = {"org_id", "role", "relationship", "profile_url", "email", "pasted_text", "warm",
-                 "status", "last_contacted", "source_sheet", "notes", "extra_json"}
+                 "status", "last_contacted", "source_sheet", "notes", "extra_json", "salutation", "tone"}
 OPP_FIELDS = {"org_id", "title", "level", "location", "deadline", "url", "track", "fit_score",
               "notes", "status"}
 
@@ -136,16 +136,24 @@ class ContactCheck:
     warnings: list[str] = field(default_factory=list)   # ok, but look first
 
 
-def can_contact(conn, org_id: int | None, person_id: int | None = None, today: date | None = None) -> ContactCheck:
-    """Agents must call this before drafting outreach. Blocks saturation; warns on work-auth risk."""
+def can_contact(conn, org_id: int | None, person_id: int | None = None, today: date | None = None,
+                thread: bool = False) -> ContactCheck:
+    """Agents must call this before drafting outreach. Blocks saturation; warns on work-auth risk.
+
+    thread=True is for a reply in an existing conversation with this person (follow-up nudge,
+    thank-you note): the org pacing rule is about NEW people at an org, so it is skipped, but only
+    when the last message sent at the org went to this same person."""
     today = today or date.today()
     res = ContactCheck(ok=True)
     cooldown = settings["pacing"]["org_cooldown_days"]
 
     if org_id:
-        last = conn.execute(
-            "SELECT max(at) AS at FROM events WHERE org_id=? AND type='sent'", (org_id,)).fetchone()["at"]
-        if last:
+        row = conn.execute(
+            "SELECT at, person_id FROM events WHERE org_id=? AND type='sent' ORDER BY at DESC, id DESC LIMIT 1",
+            (org_id,)).fetchone()
+        last = row["at"] if row else None
+        same_thread = thread and person_id and row and row["person_id"] == person_id
+        if last and not same_thread:
             next_ok = date.fromisoformat(last) + timedelta(days=cooldown)
             if today < next_ok:
                 res.ok = False
