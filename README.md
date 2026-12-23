@@ -81,3 +81,29 @@ python -m jobsearch cover make eth-lab --job job.txt --org "ETH Example Lab" \
 ```
 Paragraph 1 is your `--why`; paragraphs 2-3 are your two best-matching roles from `data/cv_base.yaml`
 (approved CV facts, verbatim); `--role` picks them yourself, `--relate` adds your own linking sentence.
+
+## Scout: find and rank postings (stage 5)
+Finds and ranks; never applies, fills forms or submits. Two lists: **Summer** (this summer only) and
+**Long-term** (paid, possibly after graduation); an internship that can turn full-time shows in both (`->FT`).
+Your goals (visa status, location tiers, weights, priorities) go in `data/scout.yaml`, which is gitignored
+(copy `config/scout.example.yaml`). Keyword, screen and place lists are in `config/settings.toml [scout]`.
+```bash
+python -m jobsearch scout add https://boards.greenhouse.io/<board>/jobs/<id>   # Greenhouse/Lever/Ashby/Workday
+python -m jobsearch scout add --text job.txt --org "Example Lab" --title "Research Intern" --url https://...
+python -m jobsearch scout lists --dry-run          # public GitHub lists: counts + sample, saves nothing
+python -m jobsearch scout lists --days 30          # import (posting text for up to 40 per run)
+python -m jobsearch scout watch --add https://lab.example.org/opportunities --name "Example lab"
+python -m jobsearch scout watch                    # what changed on watched pages since last time
+python -m jobsearch scout h1b-update --file ~/Downloads/Employer_Information.csv   # USCIS Employer Data Hub
+python -m jobsearch scout rank                     # both lists; --list summer|long, --all, --limit N
+python -m jobsearch scout rank --llm               # optional local LLM re-score of the top 20 + 'check' rows
+python -m jobsearch scout show 12                  # every signal behind a score
+python -m jobsearch scout set 12 --list both       # fix a list by hand
+```
+- Screen: `ok` / `check` / `skip`, always with the sentence that caused it. Skipped rows show with `--all`.
+- Duplicates: same link or same ATS job id is never stored twice; same org + title + location is stored
+  and marked `dupe?`.
+- LinkedIn is never fetched (refused in code). robots.txt is obeyed, one request per second per host.
+- Each saved posting is also written to `data/postings/<id>.txt` for `tailor make --job` and `cover make --job`.
+- uscis.gov blocks automated downloads, so download the Employer Data Hub CSV in a browser and use `--file`.
+- Web: `python -m jobsearch serve`, then open `/scout` (Summer / Long-term tabs).

@@ -24,3 +24,9 @@ CLAUDE.local.md
 # Your own source documents (papers, CVs, PDFs) stay local
 external/
 CV/
+
+# Design specs and plans hold personal goals (priorities, visa status): local only
+docs/superpowers/
+
+# Plan-execution scratch (ledger, briefs)
+.superpowers/

@@ -76,6 +76,32 @@ def main(argv=None) -> int:
     p.add_argument("--role", action="append", help="role fact id for paragraph 2, then 3 (default: best match)")
     p.add_argument("--relate", action="append", help="your sentence tying paragraph 2 (then 3) to the job")
 
+    # Scout (stage 5): finds and ranks postings. Never applies or submits anything.
+    sp = sub.add_parser("scout", help="find, screen and rank job postings (summer / long-term lists)")
+    ssub = sp.add_subparsers(dest="scout_cmd", required=True)
+    p = ssub.add_parser("add", help="add a posting from a link or a text file")
+    p.add_argument("url", nargs="?", help="posting link (Greenhouse/Lever/Ashby/Workday or any page)")
+    p.add_argument("--text", help="text file with the posting (instead of fetching)")
+    p.add_argument("--url", dest="url_opt", help="the posting's link, stored with --text")
+    p.add_argument("--org"); p.add_argument("--title"); p.add_argument("--location")
+    p.add_argument("--list", choices=["summer", "long", "both"], help="default: decided from the text")
+    p = ssub.add_parser("lists", help="import from the public GitHub job lists")
+    p.add_argument("--days", type=int, default=30, help="only rows posted in the last N days (0 = all)")
+    p.add_argument("--dry-run", action="store_true", help="show counts and a sample, save nothing")
+    p = ssub.add_parser("watch", help="check watched program pages for changes")
+    p.add_argument("--add", metavar="URL", help="add a page to data/watch.yaml"); p.add_argument("--name")
+    p = ssub.add_parser("h1b-update", help="load USCIS H-1B Employer Data Hub counts")
+    p.add_argument("--file", action="append", help="CSV downloaded from the USCIS Employer Data Hub (repeat)")
+    p = ssub.add_parser("set", help="choose a posting's list by hand")
+    p.add_argument("id", type=int); p.add_argument("--list", required=True, choices=["summer", "long", "both"])
+    p = ssub.add_parser("rank", help="ranked lists")
+    p.add_argument("--list", choices=["summer", "long"], help="default: both lists")
+    p.add_argument("--llm", action="store_true", help="re-score the top N and 'check' rows with the local LLM")
+    p.add_argument("--top-n", type=int, help="LLM: how many top rows (default from settings)")
+    p.add_argument("--all", action="store_true", help="include 'skip' rows")
+    p.add_argument("--limit", type=int)
+    p = ssub.add_parser("show", help="everything about one posting"); p.add_argument("id", type=int)
+
     a = ap.parse_args(argv)
     if a.cmd == "facts":                     # no database needed
         return _facts(a)
@@ -128,6 +154,8 @@ def main(argv=None) -> int:
         return _outreach(conn, a)
     elif a.cmd == "cover":
         return _cover(conn, a)
+    elif a.cmd == "scout":
+        return _scout(conn, a)
     elif a.cmd == "serve":
         import uvicorn
         from .web.app import create_app
@@ -246,3 +274,187 @@ def _outreach(conn, a) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---------- Scout (stage 5) ----------
+
+_LIST_TITLE = {"summer": "SUMMER 2027", "long": "LONG-TERM"}
+
+
+def _scout_paths():
+    from .config import ROOT, settings
+    sc = settings.get("scout", {})
+    return ROOT / sc.get("postings_dir", "data/postings"), ROOT / sc.get("watch", "data/watch.yaml")
+
+
+def _print_ranked(rows, lst):
+    print(_LIST_TITLE[lst])
+    if not rows:
+        print("  (nothing yet)")
+        return
+    print(f"{'id':>4}  {'score':<11} {'track':<10} {'screen':<6} {'org':<22} {'title':<36} {'loc':<18} notes")
+    short = {"ai_for_good": "ai4good", "cv_robotics_research": "cv_robot", "investigative": "investig", "other": "other"}
+    for r in rows:
+        score = f"{r.final:.1f}" + (f" (r {r.rule_score:.1f})" if r.llm_score is not None and r.llm_score != r.rule_score else "")
+        notes = list(r.notes)
+        if r.screen != "ok" and r.screen_why:
+            notes.append(f'"{r.screen_why[:70]}"')
+        if r.converts:
+            notes.append("->FT")
+        if r.dupe_of:
+            notes.append(f"dupe? #{r.dupe_of}")
+        if r.no_text:
+            notes.append("no text")
+        if r.h1b_note:
+            notes.append(r.h1b_note[:60])
+        if r.llm_track and r.llm_track != r.track:
+            notes.append(f"llm track: {short.get(r.llm_track, r.llm_track)}")
+        print(f"{r.id:>4}  {score:<11} {short.get(r.track, r.track):<10} {r.screen:<6} {(r.org or '-')[:22]:<22} "
+              f"{r.title[:36]:<36} {(r.location or '-')[:18]:<18} {' / '.join(notes)}")
+
+
+def _scout(conn, a) -> int:
+    import json as _json
+    import re
+    from pathlib import Path
+    from .config import settings
+    from .agents import h1b, scout, scout_fetch, scout_sources, scout_watch
+    from .agents.scout_profile import load_profile
+    cfg = settings.get("scout", {})
+    postings_dir, watch_path = _scout_paths()
+
+    if a.scout_cmd == "add":
+        url = a.url or a.url_opt
+        try:
+            if a.text:
+                try:
+                    text = Path(a.text).read_text(errors="replace")
+                except OSError as e:
+                    print(f"Could not read {a.text}: {e.strerror or e}")
+                    return 1
+                if re.search(r"<[a-zA-Z/][^>]*>", text):     # pasted HTML: keep the words only
+                    text = scout_fetch.html_to_text(text)
+                p = scout_fetch.Posting(org=a.org or "", title=a.title or "", location=a.location or "",
+                                        text=text, url=url or "", source="paste")
+            elif url:
+                p = scout_fetch.fetch_posting(url, scout_fetch.Fetcher())
+                p.org, p.title = a.org or p.org, a.title or p.title
+                p.location = a.location or p.location
+            else:
+                print("Give a link or --text FILE.")
+                return 1
+        except scout_fetch.FetchError as e:
+            print(f"Could not get the posting: {e}")
+            return 1
+        if not p.org or not p.title:
+            print(f"Missing {'org' if not p.org else 'title'}: add --org/--title.")
+            return 1
+        r = scout.save_posting(conn, p, lists=a.list, postings_dir=postings_dir, cfg=cfg)
+        row = conn.execute("SELECT lists FROM opportunities WHERE id = ?", (r.id,)).fetchone()
+        if r.status == "duplicate":
+            print(f"already have #{r.id}")
+        elif r.status == "filled_text":
+            print(f"already have #{r.id}; added its posting text")
+        elif r.status == "possible_duplicate":
+            print(f"possible duplicate of #{r.existing_id} -> added #{r.id} ({row['lists']})")
+        else:
+            print(f"added #{r.id} ({row['lists']})")
+        return 0
+
+    if a.scout_cmd == "lists":
+        rep = scout_sources.import_lists(conn, scout_fetch.Fetcher(), cfg.get("list_sources", []), cfg,
+                                         days=a.days or None, dry_run=a.dry_run, postings_dir=postings_dir)
+        for name, st in rep["per_source"].items():
+            extra = f"  FAILED: {st['error']}" if "error" in st else ""
+            print(f"{name:<30} rows {st['rows']:>5}  kept {st['kept']:>4}  added {st['added']:>4}  "
+                  f"already had {st['dupes']:>4}{extra}")
+        if a.dry_run:
+            print("Dry run, nothing saved. Sample:")
+            for p in rep["sample"]:
+                print(f"  {p.org[:24]:<24} {p.title[:44]:<44} {p.location[:24]}")
+        return 0
+
+    if a.scout_cmd == "watch":
+        if a.add:
+            try:
+                scout_watch.add_watch(watch_path, a.add, a.name)
+            except ValueError as e:
+                print(e)
+                return 1
+            print(f"Watching {a.add}")
+            return 0
+        pages = scout_watch.load_watch(watch_path)
+        if not pages:
+            print(f"No pages watched yet. Add one: scout watch --add URL --name NAME  ({watch_path})")
+            return 0
+        kw = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
+        kw += list((cfg.get("signals") or {}).get("research", [])) + list((cfg.get("signals") or {}).get("summer_words", []))
+        for r in scout_watch.check_pages(conn, scout_fetch.Fetcher(), pages, kw):
+            if r.error:
+                print(f"{r.name}: error: {r.error}")
+            elif r.first_run:
+                print(f"{r.name}: baseline saved")
+            elif not r.changed:
+                print(f"{r.name}: no change")
+            else:
+                print(f"{r.name}: CHANGED  {r.url}")
+                for ln in r.added_lines:
+                    print(f"   + {ln[:120]}")
+                for u, t in r.new_links:
+                    print(f"   new link: {t}  {u}")
+        return 0
+
+    if a.scout_cmd == "h1b-update":
+        rep = h1b.update(conn, scout_fetch.Fetcher(), cfg.get("h1b_urls") or [], a.file)
+        for fy, n in rep["loaded"].items():
+            print(f"Loaded FY{fy}: {n} employers")
+        for src, msg in rep["failed"]:
+            print(f"Failed {src}: {msg}")
+        if not rep["loaded"] and not a.file:
+            print("uscis.gov blocks automated downloads. Download the CSV from the USCIS H-1B Employer Data Hub "
+                  "in your browser, then: scout h1b-update --file <path>")
+        return 0
+
+    if a.scout_cmd == "set":
+        try:
+            scout.set_lists(conn, a.id, a.list)
+        except KeyError:
+            print(f"No posting #{a.id}")
+            return 1
+        print(f"#{a.id} -> {scout.norm_lists(a.list)}")
+        return 0
+
+    profile = load_profile()
+    if a.scout_cmd == "rank":
+        lists = [a.list] if a.list else ["summer", "long"]
+        for lst in lists:
+            if a.llm:
+                rep = scout.llm_pass(conn, lst, profile, cfg, top_n=a.top_n or int(cfg.get("llm_top_n", 20)))
+                if rep["unavailable"]:
+                    print(f"LLM not reachable at {settings.get('llm', {}).get('base_url')}; showing rule scores.")
+                elif rep["failed"]:
+                    print(f"LLM: {rep['failed']} postings got no valid answer; rule scores kept for them.")
+            _print_ranked(scout.rank(conn, lst, profile, cfg, include_skipped=a.all, limit=a.limit), lst)
+            print()
+        return 0
+
+    if a.scout_cmd == "show":
+        r = conn.execute("SELECT o.*, g.name AS org FROM opportunities o LEFT JOIN organizations g ON g.id = o.org_id "
+                         "WHERE o.id = ?", (a.id,)).fetchone()
+        if r is None:
+            print(f"No posting #{a.id}")
+            return 1
+        for lst in (r["lists"] or "summer").split(","):
+            scout.rank(conn, lst, profile, cfg, include_skipped=True)
+        r = conn.execute("SELECT o.*, g.name AS org FROM opportunities o LEFT JOIN organizations g ON g.id = o.org_id "
+                         "WHERE o.id = ?", (a.id,)).fetchone()
+        for k in ("id", "org", "title", "location", "url", "lists", "converts", "paid", "source", "ats",
+                  "external_id", "deadline", "status", "screen", "screen_why", "rule_score", "fit_score", "dupe_of"):
+            print(f"{k:<12} {r[k] if r[k] is not None else '-'}")
+        print("score parts:")
+        print(_json.dumps(_json.loads(r["score_parts"] or "{}"), indent=2, ensure_ascii=False))
+        for l in conn.execute("SELECT * FROM llm_scores WHERE opportunity_id = ?", (a.id,)):
+            print(f"LLM {l['list']}: {l['score']} ({l['track']}) {l['why']}  [{l['model']} {l['at']}]")
+        print(f"text: {(r['posting_text'] or '(none)')[:300]}")
+        return 0
+    return 0

@@ -64,3 +64,156 @@ out_dir = "data/covers"
 # Bullets per experience paragraph to start with; fewer are used if the letter runs past 1 page.
 bullets_per_role = 2
 max_words = 400
+
+[scout]
+# Your goals (visa status, location tiers, weights, priorities) are in this gitignored file.
+profile = "data/scout.yaml"
+watch = "data/watch.yaml"
+postings_dir = "data/postings"
+llm_top_n = 20
+
+[scout.tracks]
+# Keywords per track. Whole-word match; short all-caps words (ROS, NGO) match case-sensitively.
+# Only specific phrases: generic words ("AI", "education", "vision", "control", "accessibility") appear in
+# degree headings, EEO text and company values of most postings and would pick the track by accident.
+ai_for_good = ["AI for good", "social good", "social impact", "public interest", "humanitarian", "climate change",
+               "climate tech", "climate science", "global health", "digital accessibility", "human rights",
+               "civic tech", "nonprofit", "responsible AI", "AI safety", "AI fairness", "algorithmic fairness",
+               "AI policy", "education technology", "edtech", "public health", "crisis", "refugee", "refugees",
+               "poverty", "international development", "AI ethics"]
+cv_robotics_research = ["computer vision", "machine vision", "vision-language", "perception", "robotics", "robot",
+                        "robots", "manipulation", "SLAM", "ROS", "autonomy", "autonomous", "3D", "point cloud",
+                        "segmentation", "image processing", "image segmentation", "imaging", "video understanding",
+                        "embodied", "reinforcement learning", "control systems", "robot control", "sensor fusion"]
+investigative = ["OSINT", "open source intelligence", "open-source intelligence", "investigative", "investigation",
+                 "investigations", "forensic", "fact-checking", "geolocation", "satellite imagery", "journalism",
+                 "disinformation", "human rights documentation", "accountability"]
+
+[scout.signals]
+research = ["research", "researcher", "lab", "labs", "laboratory", "paper", "papers", "publication", "publications",
+            "PI", "fellowship", "thesis", "research assistant", "scientist", "academic"]
+ngo = ["nonprofit", "non-profit", "NGO", "NGOs", "humanitarian", "human rights", "charity",
+       "public interest", "civil society", "United Nations", "UN"]
+converts = ["return offer", "conversion to full-time", "full-time conversion", "intern-to-hire", "full-time opportunity", "full-time opportunities", "path to full-time",
+            "new grad offer", "convert to full-time", "full-time employment upon graduation"]
+h1b_yes = ["H-1B", "H1B", "visa sponsorship available", "will sponsor", "sponsorship is available",
+           "we sponsor visas", "offers sponsorship"]
+paid_no = ["unpaid", "no compensation", "volunteer position", "not paid"]
+paid_yes = ["stipend", "salary", "paid internship", "compensation", "per hour", "hourly", "pay range", "base pay",
+            "EUR", "USD", "GBP", "CHF", "competitive pay"]
+summer_words = ["summer 2027", "summer", "intern", "internship", "research assistant", "fellowship",
+                "summer program", "co-op"]
+long_words = ["full-time", "full time", "new grad", "new graduate", "graduate program", "2028 start",
+              "permanent", "entry level", "entry-level", "early career"]
+
+[scout.screen]
+skip = ["must be a U.S. citizen", "must be a US citizen", "U.S. citizenship is required", "US citizenship required",
+        "U.S. persons only", "US persons only", "active security clearance", "security clearance is required",
+        "security clearance required", "must hold a security clearance", "must have a security clearance",
+        "green card holders only",
+        "permanent residents only", "U.S. citizens only", "US citizens only", "citizenship is required"]
+check = ["authorized to work in", "sponsorship", "Master's students", "master's degree required", "security clearance"]
+us_no_sponsor = ["will not sponsor", "does not sponsor", "do not sponsor", "won't sponsor", "not provide sponsorship",
+                 "no sponsorship", "not offer visa sponsorship", "unable to sponsor", "no visa sponsorship",
+                 "not able to sponsor", "does not offer sponsorship", "cannot sponsor",
+                 "not eligible for H-1B sponsorship", "not eligible for visa sponsorship", "sponsorship is not available",
+                 "sponsorship is unavailable", "not eligible for sponsorship"]
+us_must_be_authorized = ["must be authorized to work in the United States", "must be authorized to work in the US",
+                         "legally authorized to work in the United States"]
+abroad_right_to_work = ["right to work in the UK", "right to work in the EU", "eligible to work in the UK",
+                        "eligible to work in the EU", "valid work permit", "work permit required",
+                        "right to work in"]
+grad_only = ["PhD students only", "graduate students only", "PhD candidates only", "currently enrolled in a PhD",
+             "must be a PhD student", "Grad Intern", "PhD Intern"]
+other_term_summer = ["Fall 2027", "Spring 2027", "Winter 2027", "Fall 2026", "Spring 2026", "Summer 2026",
+                     "Winter 2026", "Spring 2028", "Summer 2028", "Fall 2028"]
+other_term_long = ["start in 2027", "starting 2027", "January 2027", "Spring 2027", "Summer 2027 start",
+                   "Fall 2027 start", "2026 graduates", "2027 graduates", "class of 2027"]
+
+[scout.geo]
+# Generic place lists (lowercase). A location matches a region if any of these words appear in it.
+# "north_america" in a profile means united_states + canada.
+united_states = ["united states", "usa", "u.s.", "us", "remote - us", "remote (us)", "new york", "nyc", "boston",
+                 "cambridge, ma", "san francisco", "sf", "bay area", "seattle", "chicago", "austin", "los angeles",
+                 "pittsburgh", "washington, dc", "dc", "providence", "palo alto", "mountain view", "menlo park",
+                 "redmond", "atlanta", "denver", "philadelphia", "princeton", "new haven", "ann arbor"]
+# Two-letter codes match only in "City, XX" form (upper case, at the end), so "on site" or "Milano, MI, Italy"
+# don't count.
+united_states_codes = ["AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS",
+                       "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY",
+                       "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
+                       "WI", "WY", "DC"]
+canada = ["canada", "toronto", "montreal", "montréal", "vancouver", "waterloo", "ottawa", "calgary", "edmonton",
+          "quebec", "british columbia", "ontario", "alberta"]
+canada_codes = ["ON", "QC", "BC", "AB", "MB", "SK", "NS", "NB", "NL", "PE"]
+western_europe = ["germany", "berlin", "munich", "hamburg", "united kingdom", "uk", "london", "cambridge, uk",
+                  "oxford", "edinburgh", "switzerland", "zurich", "zürich", "geneva", "lausanne", "france", "paris",
+                  "netherlands", "amsterdam", "delft", "belgium", "brussels", "austria", "vienna", "ireland",
+                  "dublin", "denmark", "copenhagen", "sweden", "stockholm", "norway", "oslo", "finland", "helsinki",
+                  "luxembourg", "spain", "madrid", "barcelona", "portugal", "lisbon", "italy", "milan", "rome",
+                  "tübingen", "tubingen", "saarbrücken", "darmstadt"]
+europe = ["poland", "warsaw", "czech", "prague", "hungary", "budapest", "greece", "athens", "romania",
+          "bulgaria", "estonia", "tallinn", "latvia", "lithuania", "slovenia", "croatia", "serbia", "slovakia",
+          "europe", "eu"]
+
+# Public job lists (`scout lists`). format: simplify_json | markdown_table. lists: summer | long.
+[[scout.list_sources]]
+name = "simplify-summer-2027"
+url = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
+format = "simplify_json"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "simplify-new-grad"
+url = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
+format = "simplify_json"
+lists = "long"
+
+[[scout.list_sources]]
+name = "vanshb03-summer-2027"
+url = "https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json"
+format = "simplify_json"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "vanshb03-new-grad-2027"
+url = "https://raw.githubusercontent.com/vanshb03/New-Grad-2027/dev/.github/scripts/listings.json"
+format = "simplify_json"
+lists = "long"
+
+[[scout.list_sources]]
+name = "speedyapply-swe-us"
+url = "https://raw.githubusercontent.com/speedyapply/2027-SWE-College-Jobs/main/README.md"
+format = "markdown_table"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "speedyapply-ai-us"
+url = "https://raw.githubusercontent.com/speedyapply/2027-AI-College-Jobs/main/README.md"
+format = "markdown_table"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "speedyapply-ai-intl"
+url = "https://raw.githubusercontent.com/speedyapply/2027-AI-College-Jobs/main/INTERN_INTL.md"
+format = "markdown_table"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "speedyapply-swe-intl"
+url = "https://raw.githubusercontent.com/speedyapply/2027-SWE-College-Jobs/main/INTERN_INTL.md"
+format = "markdown_table"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "speedyapply-ai-newgrad-intl"
+url = "https://raw.githubusercontent.com/speedyapply/2027-AI-College-Jobs/main/NEW_GRAD_INTL.md"
+format = "markdown_table"
+lists = "long"
+
+[llm]
+# Any OpenAI-compatible server (Ollama, LM Studio). Optional: the Scout works without it.
+base_url = "http://localhost:11434/v1"
+model = "qwen2.5:14b"
+strong_model = ""
+api_key_env = "JOBSEARCH_LLM_KEY"

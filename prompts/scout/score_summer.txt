@@ -1,0 +1,15 @@
+You rate one job posting for a student's SUMMER list. Use only the posting text below; do not guess facts
+that are not in it.
+
+What the student wants for this list:
+{priorities}
+
+Posting
+Title: {title}
+Organization: {org}
+Location: {location}
+Text:
+{text}
+
+Answer with only one JSON object, nothing else:
+{{"track": "ai_for_good" | "cv_robotics_research" | "investigative" | "other", "score": <number 0-10>, "why": "<one sentence>"}}

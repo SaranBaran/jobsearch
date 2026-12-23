@@ -1,0 +1,20 @@
+# Example Scout profile. Copy to data/scout.yaml (gitignored) and put your own values there.
+# These neutral values only show the format.
+us_status: none          # f1 | citizen | none  (none = US rules about CPT/OPT never fire)
+work_authorized: []      # countries/regions where you need no sponsorship, e.g. [france]
+# Location tiers per list, best first. A name is a city/country or a region from [scout.geo].
+location_tiers:
+  summer: [[paris], [europe]]
+  long: [[europe]]
+# Weight of each signal per list (any non-negative numbers; they are normalized).
+weights:
+  summer: {research: 1.0, ngo: 1.0, track: 1.0, location: 1.0, converts: 1.0, h1b: 1.0}
+  long: {research: 1.0, ngo: 1.0, track: 1.0, location: 1.0, converts: 1.0, h1b: 1.0}
+# Long-term US jobs that say they won't sponsor are multiplied by this when us_status is f1.
+long_no_sponsor_factor: 0.5
+# Track order, most wanted first.
+track_order: [ai_for_good, cv_robotics_research, investigative, other]
+# Plain-words priorities given to the optional LLM pass, per list.
+priorities:
+  summer: "Example: research internships in any field."
+  long: "Example: paid full-time roles in any field."

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Scout</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 1200px; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.4rem; } .muted { color: #777; } .tabs a { margin-right: 1rem; }
+  .tabs a.on { font-weight: 700; text-decoration: none; color: #1a1a1a; }
+  table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
+  .ok { color: #166534; } .check { color: #b45309; } .skip { color: #991b1b; }
+  .why { font-size: .85em; color: #555; } tr.skipped td { opacity: .55; }
+</style></head><body>
+<p><a href="/">← Tracker</a></p>
+<h1>Scout</h1>
+<p class="tabs">
+  <a href="/scout?list=summer" class="{{ 'on' if lst == 'summer' }}">Summer 2027</a>
+  <a href="/scout?list=long" class="{{ 'on' if lst == 'long' }}">Long-term</a>
+</p>
+<table>
+  <tr><th>#</th><th>Score</th><th>Track</th><th>Screen</th><th>Org</th><th>Title</th><th>Location</th><th>Notes</th></tr>
+  {% for r in rows %}
+  <tr class="{{ 'skipped' if r.screen == 'skip' }}">
+    <td>{{ r.id }}</td>
+    <td>{{ '%.1f'|format(r.final) }}{% if r.llm_score is not none %} <span class="muted">(rule {{ '%.1f'|format(r.rule_score) }})</span>{% endif %}</td>
+    <td>{{ r.track }}{% if r.llm_track and r.llm_track != r.track %} <span class="muted">/ llm: {{ r.llm_track }}</span>{% endif %}</td>
+    <td class="{{ r.screen }}">{{ r.screen }}</td>
+    <td>{{ r.org or '-' }}</td>
+    <td>{{ r.title }}{% if r.llm_why %}<div class="why">LLM: {{ r.llm_why }}</div>{% endif %}</td>
+    <td>{{ r.location or '-' }}</td>
+    <td>{% for n in r.notes %}{{ n }}<br>{% endfor %}
+        {% if r.screen != 'ok' and r.screen_why %}<div class="why">“{{ r.screen_why }}”</div>{% endif %}
+        {% if r.converts %}→FT<br>{% endif %}{% if r.dupe_of %}dupe? #{{ r.dupe_of }}<br>{% endif %}
+        {% if r.no_text %}<span class="muted">no text</span><br>{% endif %}
+        {% if r.h1b_note %}{{ r.h1b_note }}{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="8" class="muted">Nothing yet. Add postings with <code>scout add</code> or <code>scout lists</code>.</td></tr>
+  {% endfor %}
+</table>
+</body></html>

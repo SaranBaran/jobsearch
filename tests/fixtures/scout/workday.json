@@ -1,0 +1,17 @@
+{
+ "_note": "Hand-made in the shape of Workday's public /wday/cxs/{tenant}/{site}/job/{path} JSON (live calls returned 429 while saving fixtures). Example values only.",
+ "jobPostingInfo": {
+  "id": "abc123",
+  "title": "Robotics Research Intern - Summer 2027",
+  "jobDescription": "<p><b>About the team</b></p><p>Our perception group works on robot manipulation and computer vision research.</p><ul><li>Publish papers</li><li>Build models</li></ul>",
+  "location": "Boston, MA",
+  "additionalLocations": ["Toronto, ON"],
+  "postedOn": "Posted 3 Days Ago",
+  "startDate": "2026-12-20",
+  "timeType": "Full time",
+  "externalUrl": "https://example.wd5.myworkdayjobs.com/External/job/Boston-MA/Robotics-Research-Intern_R12345",
+  "jobReqId": "R12345",
+  "country": {"descriptor": "United States of America"}
+ },
+ "hiringOrganization": {"name": "Example Robotics Inc."}
+}

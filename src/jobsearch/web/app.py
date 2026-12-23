@@ -36,6 +36,21 @@ def create_app(db_path=None) -> FastAPI:
             c.close()
         return TEMPLATES.TemplateResponse(request, "tracker.html", ctx)
 
+    @app.get("/scout")
+    def scout_page(request: Request, list: str = "summer"):
+        # Read-only ranked lists (stage 5). Same scoring as `scout rank`.
+        from ..agents import scout
+        from ..agents.scout_profile import load_profile
+        from ..config import settings
+        lst = list if list in ("summer", "long") else "summer"
+        c = conn()
+        try:
+            rows = scout.rank(c, lst, load_profile(), settings.get("scout", {}), include_skipped=True,
+                              write=False)
+        finally:
+            c.close()
+        return TEMPLATES.TemplateResponse(request, "scout.html", {"rows": rows, "lst": lst})
+
     @app.post("/people/{person_id}/event")
     def mark(person_id: int, etype: str = Form(...)):
         c = conn()

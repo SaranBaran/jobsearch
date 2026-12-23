@@ -1,0 +1,117 @@
+[
+ {
+  "source": "Simplify",
+  "category": "AI/ML/Data",
+  "company_name": "Vision Lab Co",
+  "id": "s1",
+  "title": "Computer Vision Research Intern",
+  "active": true,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_posted": 1798058278,
+  "url": "https://jobs.example.com/cv-1",
+  "locations": [
+   "Zurich, Switzerland"
+  ],
+  "is_visible": true,
+  "sponsorship": "Offers Sponsorship",
+  "degrees": []
+ },
+ {
+  "source": "Simplify",
+  "category": "Software",
+  "company_name": "Ads Inc",
+  "id": "s2",
+  "title": "Software Engineer Intern",
+  "active": true,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_posted": 1798058278,
+  "url": "https://jobs.example.com/swe-2",
+  "locations": [
+   "New York, NY",
+   "Remote"
+  ],
+  "is_visible": true,
+  "sponsorship": "Other",
+  "degrees": []
+ },
+ {
+  "source": "Simplify",
+  "category": "AI/ML/Data",
+  "company_name": "Closed Co",
+  "id": "s3",
+  "title": "Robotics Intern",
+  "active": false,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_posted": 1798058278,
+  "url": "https://jobs.example.com/closed-3",
+  "locations": [
+   "Boston, MA"
+  ],
+  "is_visible": true,
+  "sponsorship": "Other",
+  "degrees": []
+ },
+ {
+  "source": "Simplify",
+  "category": "Hardware",
+  "company_name": "Defense Co",
+  "id": "s4",
+  "title": "Robotics Research Intern",
+  "active": true,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_posted": 1798058278,
+  "url": "https://jobs.example.com/def-4",
+  "locations": [
+   "Austin, TX"
+  ],
+  "is_visible": true,
+  "sponsorship": "U.S. Citizenship is Required",
+  "degrees": []
+ },
+ {
+  "source": "Simplify",
+  "category": "AI/ML/Data",
+  "company_name": "Hidden Co",
+  "id": "s5",
+  "title": "Research Intern",
+  "active": true,
+  "terms": [
+   "Summer 2027"
+  ],
+  "date_posted": 1798058278,
+  "url": "https://jobs.example.com/hid-5",
+  "locations": [
+   "Berlin"
+  ],
+  "is_visible": false,
+  "sponsorship": "Other",
+  "degrees": []
+ },
+ {
+  "source": "Simplify",
+  "category": "AI/ML/Data",
+  "company_name": "Fall Co",
+  "id": "s6",
+  "title": "Research Intern",
+  "active": true,
+  "terms": [
+   "Fall 2026"
+  ],
+  "date_posted": 1798058278,
+  "url": "https://jobs.example.com/fall-6",
+  "locations": [
+   "London, UK"
+  ],
+  "is_visible": true,
+  "sponsorship": "Other",
+  "degrees": []
+ }
+]

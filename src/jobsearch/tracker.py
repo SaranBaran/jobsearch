@@ -25,7 +25,11 @@ ORG_FIELDS = {"type", "country", "url", "notes", "hires_international", "sponsor
 PERSON_FIELDS = {"org_id", "role", "relationship", "profile_url", "email", "pasted_text", "warm",
                  "status", "last_contacted", "source_sheet", "notes", "extra_json", "salutation", "tone"}
 OPP_FIELDS = {"org_id", "title", "level", "location", "deadline", "url", "track", "fit_score",
-              "notes", "status"}
+              "notes", "status",
+              # stage 5 (Scout)
+              "lists", "lists_manual", "converts", "paid", "source", "source_url", "ats", "external_id",
+              "posting_text", "term", "screen", "screen_why", "rule_score", "score_parts", "dupe_of",
+              "dedupe_key", "fetch_failed_at"}
 
 
 def iso(d) -> str | None:
@@ -219,3 +223,24 @@ def list_people(conn) -> list[sqlite3.Row]:
 
 def dumps(d: dict) -> str:
     return json.dumps(d, ensure_ascii=False)
+
+
+# ---------- stage 5: Scout duplicate lookup ----------
+
+def find_opportunity_dupes(conn, source_url: str | None, ats: str | None, external_id: str | None,
+                           dedupe_key: str | None) -> dict:
+    """{'hard': row or None, 'possible': row or None}.
+    hard = same normalized URL or same (ats, job id): the same posting.
+    possible = same org|title|location: maybe another team's identical title, so it is kept but flagged."""
+    hard = None
+    if ats and external_id:
+        hard = conn.execute("SELECT * FROM opportunities WHERE ats = ? AND external_id = ?",
+                            (ats, external_id)).fetchone()
+    if hard is None and source_url:
+        hard = conn.execute("SELECT * FROM opportunities WHERE source_url = ? ORDER BY id LIMIT 1",
+                            (source_url,)).fetchone()
+    possible = None
+    if hard is None and dedupe_key:
+        possible = conn.execute("SELECT * FROM opportunities WHERE dedupe_key = ? ORDER BY id LIMIT 1",
+                                (dedupe_key,)).fetchone()
+    return {"hard": hard, "possible": possible}

@@ -21,6 +21,11 @@ _DEFAULTS = {
                  "flowery": []},
     "cover": {"template": "templates/cover_letter.docx", "glue": "prompts/cover/letter.txt",
               "out_dir": "data/covers", "bullets_per_role": 2, "max_words": 400},
+    "scout": {"profile": "data/scout.yaml", "watch": "data/watch.yaml", "postings_dir": "data/postings",
+              "llm_top_n": 20, "tracks": {}, "signals": {}, "screen": {}, "geo": {}, "list_sources": [],
+              "h1b_urls": []},
+    "llm": {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:14b", "strong_model": "",
+            "api_key_env": "JOBSEARCH_LLM_KEY"},
 }
 
 
