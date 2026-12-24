@@ -412,3 +412,23 @@ class OrgCountryBackfill(LocationAndExclusions):
         rep = people.backfill_countries(self.conn, inst_fetcher([KAIST]), LOC_CFG,
                                         scout_profile=TIER_PROFILE, scout_cfg=GEO)
         self.assertEqual((rep["filled"], rep["unknown"]), (0, ["Kyoto Lab"]))
+
+
+# ---------------------------------------------------------------- marking a pool person you contacted yourself
+
+from tests.test_people_pool import PeopleCli  # noqa: E402
+
+
+class MarkClaimsPoolPerson(PeopleCli):
+    def test_mark_sent_moves_lead_into_tracker(self):
+        self.run_cli("init")
+        conn = db.connect(self.db)
+        org = tracker.get_or_create_org(conn, "Hidden Lab", in_tracker=0)
+        pid = tracker.upsert_person(conn, "Lea Lead", org, pool="lead", in_tracker=0)
+        conn.commit(); conn.close()
+        self.run_cli("mark", str(pid), "sent", "--date", "2026-12-01")
+        conn = db.connect(self.db)
+        row = conn.execute("SELECT pool, in_tracker, status FROM people WHERE id=?", (pid,)).fetchone()
+        self.assertEqual((row["pool"], row["in_tracker"], row["status"]), (None, 1, "sent"))
+        self.assertIn("Lea Lead", [r["name"] for r in tracker.list_people(conn)])
+        conn.close()

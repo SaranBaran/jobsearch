@@ -167,6 +167,10 @@ def main(argv=None) -> int:
         for c in tracker.unmessaged_contacts(conn, 10):
             print(f"  {'warm ' if c['warm'] else '     '}{c['name']} ({c['org']})")
     elif a.cmd == "mark":
+        # You contacted a found person yourself: they become an ordinary tracker contact (leave the pool).
+        row = conn.execute("SELECT pool FROM people WHERE id = ?", (a.person_id,)).fetchone()
+        if row and row["pool"] is not None:
+            tracker.claim_person(conn, a.person_id)
         tracker.record_event(conn, a.event, person_id=a.person_id, at=a.date)
         print(f"Recorded '{a.event}' for person {a.person_id}.")
     elif a.cmd == "can-contact":
