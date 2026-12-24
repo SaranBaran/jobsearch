@@ -6,10 +6,12 @@ orgs:
   - {name: "Example Vision Lab", team_pages: ["https://example.org/people"], openalex_name: "Example University"}
 weights: {role: 1.0, fit: 1.0}
 warm_cap: 2.5
+warm_min_fit: 0.3          # warm links count only for people whose work fits your topics this much (0-1)
 warm:
   alma_mater: {weight: 1.5, keywords: ["Example High School"]}
-  home_country: {weight: 1.2, countries: ["XX"], keywords: ["Example University of XX"]}
+  home_country: {weight: 1.2, countries: ["XX"], keywords: ["Example University of XX"], abroad_only: true}  # only people working outside XX
   heritage: {weight: 1.5, manual_only: true}        # only via `people tag`
   university: {weight: 0.6, keywords: ["Example University"]}
   contact: {weight: 0.5}                           # given automatically to existing tracker contacts
 topic_words: ["human rights", "OSINT"]
+exclude_orgs: []           # orgs you can't work at (e.g. need citizenship or a clearance): never picked

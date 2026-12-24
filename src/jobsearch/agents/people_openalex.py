@@ -15,6 +15,22 @@ from urllib.parse import urlencode
 from .scout_fetch import Fetcher
 
 API = "https://api.openalex.org"
+# ISO country codes (OpenAlex) -> names the Scout's place lists know. A code missing here is outside Europe and
+# North America, so it matches no location tier.
+COUNTRY_NAMES = {
+    "US": "United States", "CA": "Canada", "GB": "United Kingdom", "DE": "Germany", "FR": "France",
+    "CH": "Switzerland", "NL": "Netherlands", "BE": "Belgium", "AT": "Austria", "IE": "Ireland", "DK": "Denmark",
+    "SE": "Sweden", "NO": "Norway", "FI": "Finland", "LU": "Luxembourg", "ES": "Spain", "PT": "Portugal",
+    "IT": "Italy", "PL": "Poland", "CZ": "Czech Republic", "HU": "Hungary", "GR": "Greece", "RO": "Romania",
+    "BG": "Bulgaria", "EE": "Estonia", "LV": "Latvia", "LT": "Lithuania", "SI": "Slovenia", "HR": "Croatia",
+    "RS": "Serbia", "SK": "Slovakia",
+}
+
+
+def country_name(code: str) -> str:
+    code = (code or "").upper()
+    # Not a bare code: "IN" (India) would read as Indiana in the Scout's "City, XX" US-state rule.
+    return COUNTRY_NAMES.get(code) or (f"Other country ({code})" if code else "")
 WORK_FIELDS = "id,title,doi,publication_year,authorships"
 
 
@@ -34,6 +50,8 @@ class Candidate:
     paper_url: str = ""
     paper_year: int | None = None
     current_orgs: list[str] = field(default_factory=list)   # OpenAlex last known institutions
+    current_countries: list[str] = field(default_factory=list)   # their country codes
+    org_country: str = ""         # country code of the org they were found at (OpenAlex)
 
 
 def clean_title(title: str) -> str:
@@ -82,7 +100,8 @@ def _candidates(works: list[dict], only_institution: str | None = None) -> list[
                 role="Last author (likely PI)" if last else "Author", bio=title, found_via="openalex",
                 found_url=f"https://openalex.org/{aid}", openalex_id=aid,
                 countries=[i["country_code"] for i in insts if i.get("country_code")],
-                paper_title=title, paper_url=paper_url, paper_year=w.get("publication_year"))
+                paper_title=title, paper_url=paper_url, paper_year=w.get("publication_year"),
+                org_country=(insts[0].get("country_code") or "").upper())
     return list(out.values())
 
 
@@ -114,8 +133,23 @@ def author_info(fetcher: Fetcher, openalex_id: str) -> dict:
         code = ((a.get("institution") or {}).get("country_code") or "").upper()
         if code and code not in countries:
             countries.append(code)
-    current = [i.get("display_name", "") for i in d.get("last_known_institutions") or [] if i.get("display_name")]
-    return {"countries": countries, "current": current}
+    last = d.get("last_known_institutions") or []
+    current = [i.get("display_name", "") for i in last if i.get("display_name")]
+    cur_codes = list(dict.fromkeys((i.get("country_code") or "").upper() for i in last if i.get("country_code")))
+    return {"countries": countries, "current": current, "current_countries": cur_codes}
+
+
+def institution_country(fetcher: Fetcher, name: str) -> str:
+    """Country code of the OpenAlex institution named `name`, or '' when no result's name, acronym or
+    alternative name matches it (a loose search hit is never trusted)."""
+    from .people import org_matches          # local import: people imports this module
+    d = fetcher.get_json(f"{API}/institutions?{urlencode({'search': name, 'per-page': 5})}") or {}
+    for r in d.get("results") or []:
+        names = [r.get("display_name") or ""] + list(r.get("display_name_acronyms") or []) \
+            + list(r.get("display_name_alternatives") or [])
+        if r.get("country_code") and any(org_matches(name, n) for n in names if n):
+            return r["country_code"].upper()
+    return ""
 
 
 def affiliation_countries(fetcher: Fetcher, openalex_id: str) -> list[str]:

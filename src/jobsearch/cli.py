@@ -109,6 +109,7 @@ def main(argv=None) -> int:
     p.add_argument("--source", action="append", choices=["seed", "openalex", "teams", "contacts"],
                    help="repeatable; default all (seed = data/seed_chat.txt, stored as unconfirmed leads)")
     p.add_argument("--limit", type=int, help="OpenAlex: affiliation lookups for the top N authors (default 40)")
+    psub.add_parser("countries", help="look up missing org countries on OpenAlex (so the location filter applies)")
     psub.add_parser("leads", help="found people not confirmed on a real page yet")
     p = psub.add_parser("confirm", help="you checked a lead: mark it ready")
     p.add_argument("id", type=int); p.add_argument("--url", required=True, help="page that shows them at the org")
@@ -491,7 +492,8 @@ def _tags(row) -> str:
     tags = [parts.get("role_tier", "")] if parts.get("role_tier") not in (None, "", "other") else []
     tags += list((parts.get("warm_signals") or {}).keys())
     # Evidence not scored yet still shows (e.g. right after a tag or an import).
-    tags += [e.get("signal") for e in json.loads(row["evidence_json"] or "[]") if e.get("signal") != "paper"]
+    tags += [e.get("signal") for e in json.loads(row["evidence_json"] or "[]")
+             if e.get("signal") not in ("paper", "current_country")]
     return ", ".join(dict.fromkeys(t for t in tags if t))
 
 
@@ -506,6 +508,15 @@ def _people(conn, a) -> int:
         print(f"Added {r['added']}, updated {r['updated']}, leads confirmed {r['leads_confirmed']}.")
         for src, what, msg in r["failed"]:
             print(f"  failed ({src}): {what}: {msg}")
+        return 0
+    if a.people_cmd == "countries":
+        from .agents.scout_fetch import Fetcher
+        r = people.backfill_countries(conn, Fetcher(), cfg)
+        print(f"Countries filled for {r['filled']} orgs.")
+        if r["unknown"]:
+            print("  no OpenAlex match (left as is): " + ", ".join(r["unknown"]))
+        for name, msg in r["failed"]:
+            print(f"  failed: {name}: {msg}")
         return 0
     if a.people_cmd == "leads":
         rows = conn.execute("""SELECT p.id, p.name, p.role, p.pasted_text, o.name AS org FROM people p
@@ -553,6 +564,7 @@ def _people(conn, a) -> int:
     elif a.people_cmd == "top":
         rows = conn.execute("""SELECT p.*, o.name AS org FROM people p LEFT JOIN organizations o ON o.id = p.org_id
                                WHERE (p.pool = 'ready' OR (p.pool IS NULL AND p.status = 'new'))
+                                 AND coalesce(p.pick_parts, '') NOT LIKE '%"excluded"%'
                                ORDER BY coalesce(p.pick_score, 0) DESC, p.id LIMIT ?""", (a.limit,)).fetchall()
         if not rows:
             print("Pool is empty. Run: python -m jobsearch people discover")

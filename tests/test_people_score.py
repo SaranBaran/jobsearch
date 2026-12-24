@@ -101,9 +101,45 @@ class Config(unittest.TestCase):
         cfg = people.load_config(ROOT / "config" / "people.example.yaml")
         self.assertIn("weights", cfg)
         for sig in cfg["warm"].values():
-            self.assertEqual(set(sig), {"weight", "keywords", "countries", "manual_only"})
+            self.assertEqual(set(sig), {"weight", "keywords", "countries", "manual_only", "abroad_only"})
         self.assertTrue(cfg["warm"]["heritage"]["manual_only"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WarmRules(unittest.TestCase):
+    """2026-12-24: warm links only for relevant people; an abroad_only signal only for people outside its countries."""
+    CFG2 = {**CFG, "warm_min_fit": 0.3,
+            "warm": {**CFG["warm"], "home_country": {**CFG["warm"]["home_country"], "abroad_only": True}}}
+
+    def test_warm_needs_min_fit(self):
+        low, parts = people.pick_score(1.0, 0.1, {"alma_mater": 1.5}, self.CFG2)
+        self.assertAlmostEqual(parts["warm"], 0.0)
+        ok, parts = people.pick_score(1.0, 0.3, {"alma_mater": 1.5}, self.CFG2)
+        self.assertAlmostEqual(parts["warm"], 1.5)
+
+    def test_abroad_only_skips_people_working_there(self):
+        home = [{"signal": "home_country", "quote": "affiliation in XX", "url": None, "source": "openalex"}]
+        there = home + [{"signal": "current_country", "quote": "XX", "url": None, "source": "openalex"}]
+        abroad = home + [{"signal": "current_country", "quote": "US", "url": None, "source": "openalex"}]
+        self.assertEqual(people.warm_signals(there, self.CFG2), {})
+        self.assertEqual(people.warm_signals(abroad, self.CFG2), {"home_country": 1.2})
+        self.assertEqual(people.warm_signals(home, self.CFG2), {"home_country": 1.2})       # location unknown: counts
+
+    def test_latest_current_country_wins(self):
+        ev = [{"signal": "home_country", "quote": "affiliation in XX", "url": None, "source": "openalex"},
+              {"signal": "current_country", "quote": "US", "url": None, "source": "openalex"},
+              {"signal": "current_country", "quote": "XX", "url": None, "source": "openalex"}]
+        self.assertEqual(people.warm_signals(ev, self.CFG2), {})
+
+    def test_config_reads_new_keys(self):
+        import tempfile, yaml
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "p.yaml"
+            p.write_text(yaml.safe_dump({"warm_min_fit": 0.4, "warm": {"x": {"weight": 1, "abroad_only": True}}}))
+            cfg = people.load_config(p)
+        self.assertEqual(cfg["warm_min_fit"], 0.4)
+        self.assertTrue(cfg["warm"]["x"]["abroad_only"])

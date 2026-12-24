@@ -48,7 +48,9 @@ def load_config(path: Path | None = None) -> dict:
         warm[str(name)] = {"weight": float(sig.get("weight", 0.0)),
                            "keywords": [str(k) for k in sig.get("keywords") or []],
                            "countries": [str(c).upper() for c in sig.get("countries") or []],
-                           "manual_only": bool(sig.get("manual_only", False))}
+                           "manual_only": bool(sig.get("manual_only", False)),
+                           # only for people working OUTSIDE `countries` (their current institution)
+                           "abroad_only": bool(sig.get("abroad_only", False))}
     orgs = []
     for o in raw.get("orgs") or []:
         orgs.append({"name": str(o.get("name", "")).strip(),
@@ -59,7 +61,11 @@ def load_config(path: Path | None = None) -> dict:
             "weights": {"role": float(w.get("role", 1.0)), "fit": float(w.get("fit", 1.0))},
             "warm": warm,
             "warm_cap": float(raw.get("warm_cap", 2.5)),
+            # warm links count only for people whose work fits your topics at least this much
+            "warm_min_fit": float(raw.get("warm_min_fit", 0.3)),
             "topic_words": [str(t) for t in raw.get("topic_words") or []],
+            # orgs you can't work at (e.g. agencies that need citizenship or a clearance): never picked
+            "exclude_orgs": [str(t) for t in raw.get("exclude_orgs") or []],
             "seed": str(ROOT / str(raw.get("seed") or "data/seed_chat.txt"))}
 
 
@@ -96,13 +102,20 @@ def find_evidence(text: str, url: str | None, countries: list[str], cfg: dict) -
 
 
 def warm_signals(evidence: list[dict], cfg: dict) -> dict[str, float]:
-    """{signal: weight} for every configured signal with at least one evidence entry."""
+    """{signal: weight} for every configured signal with at least one evidence entry.
+    An abroad_only signal is dropped when the person's current institution is in that signal's countries
+    (latest 'current_country' evidence); unknown location keeps it."""
     warm = cfg.get("warm", {})
+    current = [e for e in evidence or [] if e.get("signal") == "current_country"]
+    here = {c.strip().upper() for c in (current[-1].get("quote", "") if current else "").split(",") if c.strip()}
     out = {}
     for e in evidence or []:
         s = e.get("signal")
-        if s in warm and s not in out:
-            out[s] = warm[s]["weight"]
+        if s not in warm or s in out:
+            continue
+        if warm[s].get("abroad_only") and here & set(warm[s].get("countries", [])):
+            continue
+        out[s] = warm[s]["weight"]
     return out
 
 
@@ -117,23 +130,49 @@ def org_fit(conn, org_id: int | None, text: str, scout_profile: dict, scout_cfg:
     track, n_track = scout.best_track(text or "", scout_profile, scout_cfg)
     n_topic = len(scout.hits(text or "", cfg.get("topic_words", [])))
     topic = min((n_track + n_topic) / 3.0, 1.0) * 0.7
-    country = ""
-    if org_id:
-        row = conn.execute("SELECT country FROM organizations WHERE id = ?", (org_id,)).fetchone()
-        country = (row["country"] or "") if row else ""
+    place_text = _place_text(conn, org_id)
     tiers = (scout_profile.get("location_tiers") or {}).get("summer", [])
-    tier = scout.location_tier(country, tiers, scout_cfg.get("geo", {})) if country and tiers else None
+    tier = scout.location_tier(place_text, tiers, scout_cfg.get("geo", {})) if place_text and tiers else None
     place = 0.3 * (1 - (tier - 1) / len(tiers)) if tier else 0.0
     return min(topic + place, 1.0), {"from": "topic", "track": track, "track_words": n_track,
                                      "topic_words": n_topic, "location_tier": tier}
 
 
+def _place_text(conn, org_id: int | None) -> str:
+    """'Org name, Country' for location tiers (a city in the name, like 'TU Berlin', counts), '' if no country."""
+    if not org_id:
+        return ""
+    row = conn.execute("SELECT name, country FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    return f"{row['name']}, {row['country']}" if row and row["country"] else ""
+
+
+def exclusion(conn, org_id: int | None, cfg: dict, scout_profile: dict, scout_cfg: dict) -> str | None:
+    """Why nobody at this org is ever picked, or None: an org on your exclude list, or a known country
+    outside every location tier of both lists."""
+    if not org_id:
+        return None
+    row = conn.execute("SELECT name, country FROM organizations WHERE id = ?", (org_id,)).fetchone()
+    if row and scout.hits(row["name"] or "", cfg.get("exclude_orgs", [])):
+        return "org on your exclude list (needs citizenship or a clearance)"
+    place = _place_text(conn, org_id)
+    if place:
+        geo = scout_cfg.get("geo", {})
+        tiers = scout_profile.get("location_tiers") or {}
+        if all(scout.location_tier(place, tiers.get(k, []), geo) is None for k in ("summer", "long")):
+            return f"outside your locations ({row['country']})"
+    return None
+
+
 def pick_score(role: float, fit: float, warm: dict[str, float], cfg: dict) -> tuple[float, dict]:
     """weights.role * role + weights.fit * fit + warm links (summed, capped)."""
     w = cfg.get("weights", {"role": 1.0, "fit": 1.0})
-    warm_total = min(sum(warm.values()), cfg.get("warm_cap", 2.5))
+    # Warm links lift only people whose work fits your topics.
+    relevant = fit >= cfg.get("warm_min_fit", 0.0)
+    warm_total = min(sum(warm.values()), cfg.get("warm_cap", 2.5)) if relevant else 0.0
     total = w.get("role", 1.0) * role + w.get("fit", 1.0) * fit + warm_total
-    return round(total, 4), {"role": role, "fit": fit, "warm": warm_total, "warm_signals": dict(warm)}
+    return round(total, 4), {"role": role, "fit": fit, "warm": warm_total,
+                             "warm_signals": dict(warm) if relevant else {},
+                             "warm_ignored_low_fit": [] if relevant else sorted(warm)}
 
 
 def dumps(obj) -> str:
@@ -219,6 +258,9 @@ def _evidence_for(c: Candidate, cfg: dict) -> list[dict]:
     if c.paper_title:
         ev.append({"signal": "paper", "quote": c.paper_title, "url": c.paper_url or c.found_url, "source": "openalex",
                    "org": c.org, "year": c.paper_year})
+    if c.current_countries:
+        ev.append({"signal": "current_country", "quote": ",".join(c.current_countries), "url": c.found_url,
+                   "source": "openalex"})
     if c.current_orgs and not any(org_matches(c.org, x) for x in c.current_orgs):
         ev.append({"signal": "affiliation", "quote": f"OpenAlex now lists: {', '.join(c.current_orgs)}",
                    "url": c.found_url, "source": "openalex"})
@@ -249,6 +291,10 @@ def add_candidate(conn, c: Candidate, cfg: dict, *, pool: str = "ready", scout_p
         org_id = tracker.get_or_create_org(conn, c.org, in_tracker=0)    # new org: hidden until picked
     else:
         org_id = None
+    if org_id and c.org_country:
+        # Country from OpenAlex, only for orgs the app found (never overwrites your own orgs' data).
+        conn.execute("UPDATE organizations SET country = ? WHERE id = ? AND in_tracker = 0 AND coalesce(country, '') = ''",
+                     (oa.country_name(c.org_country), org_id))
     ev = _evidence_for(c, cfg)
     row = _find_existing(conn, c, org_id)
     if row:
@@ -287,6 +333,32 @@ def _scout_defaults(scout_profile, scout_cfg):
     return scout_profile, scout_cfg
 
 
+def backfill_countries(conn, fetcher, cfg: dict, *, scout_profile: dict | None = None,
+                       scout_cfg: dict | None = None) -> dict:
+    """One-time fix for orgs the app found before it saved countries: look each one up on OpenAlex
+    (institutions search, name must match), save the country, rescore its people so the location
+    filter applies. Only app-found orgs (in_tracker = 0) with no country and people in the pool."""
+    rows = conn.execute("""SELECT DISTINCT o.id, o.name FROM organizations o JOIN people p ON p.org_id = o.id
+                           WHERE o.in_tracker = 0 AND coalesce(o.country, '') = ''
+                             AND p.pool IS NOT NULL ORDER BY o.name""").fetchall()
+    rep = {"filled": 0, "unknown": [], "failed": []}
+    for r in rows:
+        try:
+            code = oa.institution_country(fetcher, r["name"])
+        except FetchError as e:
+            rep["failed"].append((r["name"], str(e)))
+            continue
+        if not code:
+            rep["unknown"].append(r["name"])
+            continue
+        conn.execute("UPDATE organizations SET country = ? WHERE id = ?", (oa.country_name(code), r["id"]))
+        rep["filled"] += 1
+        for p in conn.execute("SELECT id FROM people WHERE org_id = ?", (r["id"],)).fetchall():
+            rescore(conn, p["id"], cfg, scout_profile, scout_cfg)
+    conn.commit()
+    return rep
+
+
 def rescore(conn, person_id: int, cfg: dict, scout_profile: dict | None = None,
             scout_cfg: dict | None = None) -> float:
     """Recompute and store pick_score / pick_parts for one person. Returns the score."""
@@ -305,6 +377,9 @@ def rescore(conn, person_id: int, cfg: dict, scout_profile: dict | None = None,
         warm["contact"] = cfg["warm"]["contact"]["weight"]          # already one of your contacts
     score, parts = pick_score(role, fit, warm, cfg)
     parts.update({"role_tier": tier, "fit_parts": fit_parts})
+    why_not = exclusion(conn, p["org_id"], cfg, scout_profile, scout_cfg)
+    if why_not:
+        score, parts["excluded"] = 0.0, why_not
     conn.execute("UPDATE people SET pick_score = ?, pick_parts = ? WHERE id = ?", (score, dumps(parts), person_id))
     conn.commit()
     return score
@@ -422,6 +497,7 @@ def discover(conn, fetcher, cfg: dict, *, sources: set[str], limit: int | None =
                     info = oa.author_info(fetcher, c.openalex_id)
                     c.countries = list(dict.fromkeys(c.countries + info["countries"]))
                     c.current_orgs = info["current"]
+                    c.current_countries = info["current_countries"]
                 except FetchError as e:
                     rep["failed"].append(("openalex", c.openalex_id, str(e)))
             # Double-check the org: an author OpenAlex now lists elsewhere waits as a lead until you confirm.
@@ -526,6 +602,8 @@ def next_person(conn, cfg: dict, today: date, used_orgs: set, recruiter: bool = 
            ORDER BY coalesce(p.pick_score, 0) DESC, p.id""", (1 if recruiter else 0, cutoff)).fetchall()
     for p in rows:
         org = p["org_id"]
+        if "excluded" in json.loads(p["pick_parts"] or "{}"):
+            continue                                   # outside your locations, or an org you can't work at
         if org and org in used_orgs:
             continue
         if org and _org_held(conn, org):
@@ -545,7 +623,9 @@ def _best_org_for_recruiter(conn, today: date, used_orgs: set):
     that passes the org rules (not used today, no open pick, pacing)."""
     rows = conn.execute("""SELECT org_id, max(coalesce(pick_score, 0)) AS s FROM people
                            WHERE (pool = 'ready' OR (pool IS NULL AND status IN ('new', 'drafted')))
-                             AND org_id IS NOT NULL GROUP BY org_id ORDER BY s DESC""").fetchall()
+                             AND org_id IS NOT NULL AND coalesce(pick_score, 0) > 0
+                             AND coalesce(pick_parts, '') NOT LIKE '%"excluded"%'
+                           GROUP BY org_id ORDER BY s DESC""").fetchall()
     for r in rows:
         org = r["org_id"]
         if org in used_orgs:
@@ -562,7 +642,8 @@ def tags(person) -> list[str]:
     parts = json.loads(person["pick_parts"] or "{}")
     out = [parts["role_tier"]] if parts.get("role_tier") not in (None, "", "other") else []
     out += list((parts.get("warm_signals") or {}).keys())
-    out += [e.get("signal") for e in json.loads(person["evidence_json"] or "[]") if e.get("signal") != "paper"]
+    out += [e.get("signal") for e in json.loads(person["evidence_json"] or "[]")
+            if e.get("signal") not in ("paper", "current_country")]
     return list(dict.fromkeys(t for t in out if t))
 
 

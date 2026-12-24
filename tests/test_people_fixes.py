@@ -294,3 +294,121 @@ class TopicWordsFirst(TodayBase):
             self.conn.commit()
             row = [r for r in self.today() if r["person_id"] == self.ids["Ada A1"]][0]
         self.assertIn('"Documenting human rights abuses"', Path(row["draft_path"]).read_text())
+
+
+# ---------------------------------------------------------------- location + excluded orgs (2026-12-24)
+
+TIER_PROFILE = {"track_order": SCOUT_PROFILE["track_order"],
+                "location_tiers": {"summer": [["berlin", "london"], ["western_europe"], ["north_america"]],
+                                   "long": [["north_america"], ["berlin", "london"], ["europe", "western_europe"]]}}
+GEO = {"geo": {"western_europe": ["germany", "united kingdom", "france"], "europe": ["poland"],
+               "united_states": ["united states"], "canada": ["canada"]},
+       "tracks": SCOUT_CFG["tracks"]}
+LOC_CFG = {**DISC_CFG, "exclude_orgs": ["Federal Bureau of Investigation", "FBI"]}
+
+
+class LocationAndExclusions(PoolBase):
+    def add(self, name, org, code="", role="Professor"):
+        pid, _ = people.add_candidate(self.conn, Candidate(name, org, role=role, found_via="openalex", org_country=code),
+                                      LOC_CFG, scout_profile=TIER_PROFILE, scout_cfg=GEO)
+        return pid
+
+    def parts(self, pid):
+        return json.loads(self.conn.execute("SELECT pick_parts FROM people WHERE id=?", (pid,)).fetchone()[0])
+
+    def test_org_country_saved_from_openalex(self):
+        self.add("Kay Berlin", "Technische Universität Berlin", "DE")
+        self.assertEqual(self.conn.execute("SELECT country FROM organizations WHERE name='Technische Universität Berlin'")
+                         .fetchone()[0], "Germany")
+
+    def test_city_in_org_name_gets_top_tier(self):
+        berlin = self.parts(self.add("Kay Berlin", "Technische Universität Berlin", "DE"))
+        paris = self.parts(self.add("Pat Paris", "Sorbonne Example", "FR"))
+        self.assertEqual(berlin["fit_parts"]["location_tier"], 1)
+        self.assertEqual(paris["fit_parts"]["location_tier"], 2)
+        self.assertGreater(berlin["fit"], paris["fit"])
+
+    def test_outside_your_locations_excluded(self):
+        pid = self.add("Ira Example", "Example University of Baghdad", "IQ")
+        self.assertIn("outside your locations", self.parts(pid)["excluded"])
+        self.assertIsNone(people.next_person(self.conn, LOC_CFG, DAY1, set()))
+
+    def test_unknown_country_not_excluded(self):
+        pid = self.add("Una Known", "Some Lab")
+        self.assertNotIn("excluded", self.parts(pid))
+
+    def test_excluded_org(self):
+        pid = self.add("Eve Agent", "Federal Bureau of Investigation", "US")
+        self.assertIn("citizenship", self.parts(pid)["excluded"])
+        self.assertIsNone(people.next_person(self.conn, LOC_CFG, DAY1, set()))
+
+    def test_openalex_candidate_has_org_country(self):
+        from jobsearch.agents import people_openalex as oa
+        cands = oa.search_topic(make_fetcher(), "x", today=date(2026, 12, 24))
+        self.assertEqual({c.name: c.org_country for c in cands}["Lee Senior"], "XX")
+
+
+class CountryCodeCollision(LocationAndExclusions):
+    def test_india_code_is_not_indiana(self):
+        from jobsearch.config import settings
+        real_geo = {"geo": settings["scout"]["geo"], "tracks": SCOUT_CFG["tracks"]}
+        pid, _ = people.add_candidate(self.conn, Candidate("Ina Example", "Example Institute of Technology",
+                                                           role="Professor", found_via="openalex", org_country="IN"),
+                                      LOC_CFG, scout_profile=TIER_PROFILE, scout_cfg=real_geo)
+        self.assertIn("outside your locations", self.parts(pid)["excluded"])
+
+
+# ---------------------------------------------------------------- org country backfill (2026-12-24)
+
+def inst_fetcher(results, seen=None):
+    """OpenAlex /institutions answers `results`; anything else 404."""
+    import httpx
+    from jobsearch.agents import scout_fetch
+
+    def handler(req):
+        if seen is not None:
+            seen.append(req)
+        if req.url.path == "/institutions":
+            return httpx.Response(200, json={"results": results})
+        return httpx.Response(404)
+    return scout_fetch.Fetcher(client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=lambda s: None)
+
+
+KAIST = {"id": "https://openalex.org/I9", "display_name": "Korea Advanced Institute of Science and Technology",
+         "display_name_acronyms": ["KAIST"], "display_name_alternatives": [], "country_code": "KR"}
+
+
+class OrgCountryBackfill(LocationAndExclusions):
+    def test_lookup_matches_acronym(self):
+        from jobsearch.agents import people_openalex as oa
+        self.assertEqual(oa.institution_country(inst_fetcher([KAIST]), "KAIST"), "KR")
+
+    def test_lookup_rejects_other_name(self):
+        from jobsearch.agents import people_openalex as oa
+        self.assertEqual(oa.institution_country(inst_fetcher([KAIST]), "Kyoto Lab"), "")
+
+    def test_backfill_saves_country_and_excludes(self):
+        pid = self.add("Kim Example", "KAIST")
+        self.assertNotIn("excluded", self.parts(pid))
+        rep = people.backfill_countries(self.conn, inst_fetcher([KAIST]), LOC_CFG,
+                                        scout_profile=TIER_PROFILE, scout_cfg=GEO)
+        self.assertEqual(rep["filled"], 1)
+        self.assertEqual(self.conn.execute("SELECT country FROM organizations WHERE name='KAIST'").fetchone()[0],
+                         "Other country (KR)")
+        self.assertIn("outside your locations", self.parts(pid)["excluded"])
+
+    def test_backfill_skips_your_own_orgs_and_known_countries(self):
+        own = tracker.get_or_create_org(self.conn, "KAIST")          # in your tracker: never touched
+        self.conn.execute("UPDATE organizations SET in_tracker = 1 WHERE id = ?", (own,))
+        self.add("Kim Example", "KAIST")
+        self.add("Kay Berlin", "Technische Universität Berlin", "DE")
+        seen = []
+        rep = people.backfill_countries(self.conn, inst_fetcher([KAIST], seen), LOC_CFG,
+                                        scout_profile=TIER_PROFILE, scout_cfg=GEO)
+        self.assertEqual((rep["filled"], len(seen)), (0, 0))
+
+    def test_no_match_counts_as_unknown(self):
+        self.add("Kim Example", "Kyoto Lab")
+        rep = people.backfill_countries(self.conn, inst_fetcher([KAIST]), LOC_CFG,
+                                        scout_profile=TIER_PROFILE, scout_cfg=GEO)
+        self.assertEqual((rep["filled"], rep["unknown"]), (0, ["Kyoto Lab"]))

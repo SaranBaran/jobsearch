@@ -104,3 +104,17 @@ class TeamPages(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CurrentCountries(unittest.TestCase):
+    def test_author_info_current_countries(self):
+        import json as _json
+        author = _json.loads(fixture("openalex_author.json"))
+        author["last_known_institutions"] = [{"display_name": "Example College", "country_code": "us"}]
+
+        def handler(req):
+            if req.url.path == "/robots.txt":
+                return httpx.Response(404)
+            return httpx.Response(200, json=author)
+        f = scout_fetch.Fetcher(client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=lambda s: None)
+        self.assertEqual(oa.author_info(f, "A2")["current_countries"], ["US"])
