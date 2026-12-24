@@ -1,0 +1,15 @@
+# Copy to data/people.yaml (gitignored) and put your own values in.
+# Warm links fire only from these keywords in someone's own page/bio text, from OpenAlex affiliation
+# country codes, or from `people tag` (you). Never from a person's name.
+topics: ["computer vision for human rights", "robot perception"]   # OpenAlex search queries
+orgs:
+  - {name: "Example Vision Lab", team_pages: ["https://example.org/people"], openalex_name: "Example University"}
+weights: {role: 1.0, fit: 1.0}
+warm_cap: 2.5
+warm:
+  alma_mater: {weight: 1.5, keywords: ["Example High School"]}
+  home_country: {weight: 1.2, countries: ["XX"], keywords: ["Example University of XX"]}
+  heritage: {weight: 1.5, manual_only: true}        # only via `people tag`
+  university: {weight: 0.6, keywords: ["Example University"]}
+  contact: {weight: 0.5}                           # given automatically to existing tracker contacts
+topic_words: ["human rights", "OSINT"]

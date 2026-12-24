@@ -107,3 +107,28 @@ python -m jobsearch scout set 12 --list both       # fix a list by hand
 - Each saved posting is also written to `data/postings/<id>.txt` for `tailor make --job` and `cover make --job`.
 - uscis.gov blocks automated downloads, so download the Employer Data Hub CSV in a browser and use `--file`.
 - Web: `python -m jobsearch serve`, then open `/scout` (Summer / Long-term tabs).
+
+## People finder: 5 people + 1 recruiter a day (stage 5b)
+
+Copy `config/people.example.yaml` to `data/people.yaml` (gitignored) and set your OpenAlex topics, the team
+pages of orgs you like, and your warm-link words.
+
+```
+python -m jobsearch people discover            # OpenAlex authors, team pages, your contacts -> the pool
+python -m jobsearch people top                 # the pool, best first, with tags
+python -m jobsearch people show 12             # every piece of evidence behind a score
+python -m jobsearch people tag 12 alma_mater --note "told me at an event"   # a link you know yourself
+python -m jobsearch people today               # today's list, all 6 drafted (or open /today)
+python -m jobsearch people skip 31 [--never]   # not now (30 days) / never; a replacement is drafted
+python -m jobsearch people sent 32             # you sent it yourself: logged, follow-up set
+python -m jobsearch people add-recruiter "Name" --org "Org" --url <profile you found>
+```
+
+- Ranking: can they bring you in (role) + org fit (Scout scores, topics, place) + warm links with evidence.
+  Warm links come only from a person's own page text, OpenAlex affiliation countries, or your `tag`; never
+  from a name. Tags are screen labels and never go into a draft.
+- One person per org per day; an unsent pick holds its org for 7 days; your 14-day org pacing applies.
+- Pool people stay out of the tracker, digest and xlsx export until they are picked.
+- Recruiters can't be found without LinkedIn, so the recruiter slot gives Google `site:linkedin.com/in`
+  search links. You open them, pick someone, and add them with `add-recruiter`.
+- Never: sending, fetching LinkedIn, guessing emails. OpenAlex requests carry no email or personal data.

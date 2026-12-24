@@ -79,7 +79,7 @@ def import_xlsx(conn, path, today: date | None = None) -> dict:
                 "sponsorship_notes": _s(raw_hires) if m.normalize_hires(raw_hires) == "unknown" else None,
                 "extra_json": tracker.dumps(_extras(r, hmap)),
             }
-            tracker.get_or_create_org(conn, str(name), **fields)
+            tracker.get_or_create_org(conn, str(name), **fields, in_tracker=1)   # your sheet: always visible
             report["orgs"] += 1
 
     # 2) People from people tabs and warm-lead tabs.
@@ -132,6 +132,7 @@ def import_xlsx(conn, path, today: date | None = None) -> dict:
                 relationship=_s(r.get(inv.get("relationship", ""))), profile_url=profile, email=email,
                 notes=_s(r.get(inv.get("notes", ""))), warm=warm or None, source_sheet=sheet,
                 status=status, last_contacted=sent_on, extra_json=tracker.dumps(extra))
+            tracker.claim_person(conn, pid)     # rows in your sheet are your contacts, never hidden pool rows
             report["people"] += 1
 
             if sent_on and tracker.RANK[status] >= tracker.RANK["sent"]:

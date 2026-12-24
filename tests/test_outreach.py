@@ -201,3 +201,105 @@ class Pacing(OutreachBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- stage 5b additions
+
+STAGE5B_FACTS = {"facts": FACTS["facts"] + [
+    {"id": "edu-x", "text": "Example High School | Exampletown, 2019-2024", "source": "t", "allowed_uses": ["cv"],
+     "status": "approved"},
+    {"id": "zorblan-1", "text": "Built a Zorblan language corpus for refugee families.", "source": "t",
+     "allowed_uses": ["outreach"], "status": "approved"},
+]}
+STAGE5B_PROFILE = {**PROFILE, "never_say": ["Zorblan"],
+                   "shared": {"alma_mater": {"fact": "edu-x",
+                                             "line": "As a fellow Example High graduate, I wanted to reach out."}}}
+
+
+class Stage5b(OutreachBase):
+    def setUp(self):
+        super().setUp()
+        self.facts.write_text(yaml.safe_dump(STAGE5B_FACTS, allow_unicode=True))
+        self.profile.write_text(yaml.safe_dump(STAGE5B_PROFILE, allow_unicode=True))
+
+    def facts_json(self, res):
+        return json.loads(res.path.with_suffix(".facts.json").read_text(encoding="utf-8"))
+
+    def test_recruiter_kind_and_no_banned_check(self):
+        org = tracker.get_or_create_org(self.conn, "Big Example Co", hires_international="yes")
+        rid = tracker.upsert_person(self.conn, "Rita Recruiter", org, role="University Recruiter",
+                                    email="rita@example.com", is_recruiter=1)
+        self.conn.commit()
+        r = self.run_draft(rid, why="I saw your post about open positions for students")
+        self.assertEqual(r.kind, "recruiter")
+        self.assertIsNotNone(r.path)
+        self.assertFalse([p for p in r.problems if "banned" in p], r.problems)
+        self.assertIn("internship opportunities at Big Example Co", self.text(r))
+
+    def test_shared_line_inserted_and_cited(self):
+        r = self.run_draft(self.prof, why="I read your paper on mesh segmentation", shared="alma_mater")
+        self.assertIn("My name is Pat Example. As a fellow Example High graduate, I wanted to reach out. I am a third-year",
+                      self.text(r))
+        self.assertEqual(self.facts_json(r)["cited_not_quoted"], ["edu-x"])
+        self.assertIn("edu-x", r.facts)
+
+    def test_unknown_shared_signal_adds_nothing(self):
+        r = self.run_draft(self.prof, why="I read your paper on mesh segmentation", shared="no_such_signal")
+        self.assertIn("My name is Pat Example. I am a third-year", self.text(r))
+
+    def test_no_shared_no_gap(self):
+        r = self.run_draft(self.prof, why="I read your paper on mesh segmentation")
+        self.assertIn("My name is Pat Example. I am a third-year", self.text(r))
+        self.assertEqual(self.facts_json(r).get("cited_not_quoted", []), [])
+
+    def test_never_say_in_typed_blocks(self):
+        r = self.run_draft(self.prof, why="I loved the zorblan festival")
+        self.assertTrue(r.blocked)
+        self.assertIn("Zorblan", r.blocked[0])
+        self.assertIsNone(r.path)
+        self.assertFalse(list(self.out.glob("*.txt")) if self.out.exists() else [])
+
+    def test_never_say_in_evidence_warns(self):
+        r = self.run_draft(self.prof, why=outreach.EVIDENCE_WHY.format(title="Zorblan speech corpora"),
+                           why_source="evidence")
+        self.assertFalse(r.blocked)
+        self.assertIsNotNone(r.path)
+        self.assertTrue(any("Zorblan" in w for w in r.warnings), r.warnings)
+        self.assertIn("CHECK FIRST", self.text(r))
+
+    def test_never_say_ignores_org_name(self):
+        org = tracker.get_or_create_org(self.conn, "Zorblan Foundation", hires_international="yes")
+        pid = tracker.upsert_person(self.conn, "Lee Example", org, role="Director", email="lee@example.org")
+        self.conn.commit()
+        r = self.run_draft(pid, why="I read about your archive work")
+        self.assertFalse(r.blocked)
+
+    def test_fact_text_exempt(self):
+        r = self.run_draft(self.prof, why="I read your paper on mesh segmentation", fact_ids=["zorblan-1"])
+        self.assertFalse(r.blocked)
+        self.assertIn("Zorblan language corpus", self.text(r))
+
+    def test_evidence_why_template(self):
+        self.assertEqual(outreach.EVIDENCE_WHY.format(title="A Title"), 'I came across your recent paper, "A Title".')
+
+
+class FullSentenceFacts(OutreachBase):
+    """A fact you wrote as a whole first-person sentence (e.g. 'At Example TV, I worked ...') is a credibility
+    line as it is: never re-framed as 'I At Example TV ...'."""
+
+    def setUp(self):
+        super().setUp()
+        facts = {"facts": FACTS["facts"] + [
+            {"id": "outreach-example-tv", "text": "At Example TV, I worked as a project manager on language preservation.",
+             "source": "t", "allowed_uses": ["outreach"], "status": "approved"}]}
+        self.facts.write_text(yaml.safe_dump(facts, allow_unicode=True))
+        self.profile.write_text(yaml.safe_dump({**PROFILE, "exclude": ["outreach-intro", "outreach-laidlaw",
+                                                                       "outreach-sig-*", "profile-*"]},
+                                               allow_unicode=True))
+
+    def test_full_sentence_fact_used_verbatim(self):
+        r = self.run_draft(self.alum, why="I read about your language preservation project", kind="inquiry")
+        body = self.text(r)
+        self.assertIn("At Example TV, I worked as a project manager on language preservation.", body)
+        self.assertNotIn("I at Example TV", body)
+        self.assertNotIn("I At Example TV", body)

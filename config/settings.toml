@@ -48,7 +48,7 @@ out_dir = "data/drafts"
 season = "Summer 2027"
 call_minutes = "15-20"
 # Word limits for the body (greeting to last line, without closing and signature).
-max_words = {inquiry = 150, informational = 150, linkedin-inquiry = 120, linkedin-informational = 100, followup = 80, thank-you = 110}
+max_words = {inquiry = 150, informational = 150, linkedin-inquiry = 120, linkedin-informational = 100, followup = 80, thank-you = 110, recruiter = 140, linkedin-recruiter = 100}
 # Never ask a contact if they are hiring (Brown networking guide).
 banned = ["are you hiring", "is your team hiring", "any openings", "job openings", "open positions"]
 # Brown cover letter guide: "avoid flowery or boastful language". Flagged, not removed.
@@ -217,3 +217,18 @@ base_url = "http://localhost:11434/v1"
 model = "qwen2.5:14b"
 strong_model = ""
 api_key_env = "JOBSEARCH_LLM_KEY"
+
+[people]
+# People finder (stage 5b). Your topics, orgs and warm-link words live in this gitignored file.
+config = "data/people.yaml"
+# Title words -> how likely this person can bring you in (PI / lead / hiring manager > researcher / engineer
+# > student > other). Earlier tiers win; whole-word match.
+role_tiers = [
+  {name = "lead", value = 1.0, words = ["professor", "principal investigator", "PI", "director", "head", "lead", "manager", "founder", "chief", "group leader"]},
+  {name = "staff", value = 0.6, words = ["research assistant", "research associate", "researcher", "research scientist", "scientist", "engineer", "postdoc", "postdoctoral", "fellow", "investigator", "analyst"]},
+  {name = "student", value = 0.4, words = ["phd student", "phd candidate", "doctoral"]},
+]
+role_default = 0.2
+not_now_days = 30      # "Not now": not picked again for this many days
+open_pick_days = 7     # an unsent pick holds its org this long, then expires
+people_per_day = 5

@@ -1,0 +1,20 @@
+{"meta": {"count": 2}, "results": [
+  {"id": "https://openalex.org/W100", "title": "Segmenting Damaged Buildings in Satellite Images", "doi": "https://doi.org/10.1/abc",
+   "publication_year": 2026,
+   "authorships": [
+     {"author_position": "first", "author": {"id": "https://openalex.org/A1", "display_name": "Ana First"},
+      "institutions": [{"id": "https://openalex.org/I1", "display_name": "Example University", "country_code": "US"}]},
+     {"author_position": "last", "author": {"id": "https://openalex.org/A2", "display_name": "Lee Senior"},
+      "institutions": [{"id": "https://openalex.org/I2", "display_name": "Example Institute of XX", "country_code": "XX"}]}
+   ]},
+  {"id": "https://openalex.org/W200", "title": "Robot Perception for Field Documentation", "doi": null,
+   "publication_year": 2025,
+   "authorships": [
+     {"author_position": "first", "author": {"id": "https://openalex.org/A3", "display_name": "Max Middle"},
+      "institutions": [{"id": "https://openalex.org/I1", "display_name": "Example University", "country_code": "US"}]},
+     {"author_position": "middle", "author": {"id": "https://openalex.org/A9", "display_name": "No Affiliation"},
+      "institutions": []},
+     {"author_position": "last", "author": {"id": "https://openalex.org/A4", "display_name": "Rae Head"},
+      "institutions": [{"id": "https://openalex.org/I1", "display_name": "Example University", "country_code": "US"}]}
+   ]}
+]}

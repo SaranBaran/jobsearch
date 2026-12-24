@@ -1,0 +1,6 @@
+{"id": "https://openalex.org/A2", "display_name": "Lee Senior",
+ "affiliations": [
+   {"institution": {"id": "https://openalex.org/I3", "display_name": "Example College", "country_code": "US"}, "years": [2024]},
+   {"institution": {"id": "https://openalex.org/I2", "display_name": "Example Institute of XX", "country_code": "XX"}, "years": [2020]},
+   {"institution": {"id": "https://openalex.org/I4", "display_name": "Another US Place", "country_code": "US"}, "years": [2019]}
+ ]}

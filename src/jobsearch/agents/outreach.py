@@ -38,7 +38,10 @@ from .. import tracker
 from ..config import ROOT, settings
 from .tailor import parse_role, rarity_weights, score, _stems
 
-KINDS = ("inquiry", "informational", "followup", "thank-you")
+KINDS = ("inquiry", "informational", "followup", "thank-you", "recruiter")
+# Why-them line built from evidence (a recipient's recent paper, title verbatim). Fixed glue text you approved.
+EVIDENCE_WHY = 'I came across your recent paper, "{title}".'
+
 CHANNELS = ("email", "linkedin")
 
 
@@ -58,6 +61,11 @@ class Profile(BaseModel):
     availability: str = ""
     credibility: list[str] = ["*"]
     exclude: list[str] = []
+    # Words that must never appear in text the app writes (glue, typed or evidence lines); your approved
+    # facts and the recipient's org name are exempt. Stage 5b.
+    never_say: list[str] = []
+    # Shared-background opener per warm signal: {signal: {fact: <approved fact id>, line: <your sentence>}}.
+    shared: dict[str, dict[str, str]] = {}
 
     def slot_ids(self) -> list[str]:
         return [x for x in (self.name, self.intro, self.laidlaw, *self.signature) if x]
@@ -114,6 +122,7 @@ class Recipient:
     salutation: str = ""
     tone: str = ""
     context: str = ""         # their role, your pasted notes, org notes: used to pick facts
+    is_recruiter: bool = False
 
 
 def load_recipient(conn, person_id: int | None = None, org_id: int | None = None) -> Recipient:
@@ -126,7 +135,7 @@ def load_recipient(conn, person_id: int | None = None, org_id: int | None = None
         ctx = " ".join(x or "" for x in (p["role"], p["pasted_text"], p["notes"], p["org_type"], p["org_notes"]))
         return Recipient(person_id, p["org_id"], p["name"], p["org"] or "", p["role"] or "",
                          p["relationship"] or "", p["email"] or "", p["profile_url"] or "", p["status"],
-                         p["salutation"] or "", p["tone"] or "", ctx)
+                         p["salutation"] or "", p["tone"] or "", ctx, bool(p["is_recruiter"]))
     if org_id:
         o = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
         if not o:
@@ -168,6 +177,8 @@ def choose_kind(r: Recipient, tone: str) -> str:
         return "thank-you"
     if r.status == "sent":
         return "followup"
+    if r.is_recruiter:
+        return "recruiter"
     if "alum" in r.relationship.lower() or tone == "warm":
         return "informational"
     return "inquiry"
@@ -200,6 +211,11 @@ def sentence_ready(text: str) -> bool:
     return w in _VERBS or w.endswith("ed")
 
 
+def full_sentence(text: str) -> bool:
+    """A fact you already wrote as a first-person sentence ("At Example TV, I worked ..."): used as it is."""
+    return bool(re.search(r"(?<!\w)I(?!\w)", text)) and text[:1].isupper()
+
+
 def _lcfirst(text: str) -> str:
     # Keep acronyms ("GPT-based") and names as they are.
     return text if len(text) > 1 and text[1].isupper() else text[:1].lower() + text[1:]
@@ -215,7 +231,10 @@ def _article(word: str) -> str:
 
 
 def frame(fact_id: str, text: str, usable: dict[str, str]) -> str:
-    """'As a <title> at <org>, I <fact>.' when the role line is an outreach fact, else 'I <fact>.'"""
+    """'As a <title> at <org>, I <fact>.' when the role line is an outreach fact, else 'I <fact>.'
+    A fact that is already a first-person sentence is used as it is."""
+    if full_sentence(text):
+        return _end(text)
     roles = [f[: -len("-role")] for f in usable if f.endswith("-role")]
     fam = max((f for f in roles if fact_id.startswith(f + "-")), key=len, default=None)
     body = _end(_lcfirst(text))
@@ -235,7 +254,7 @@ def pick_credibility(profile: Profile, usable: dict[str, str], context: str, n: 
              if fid not in skip and not fid.endswith("-role")
              and any(fnmatch.fnmatchcase(fid, p) for p in profile.credibility)
              and not any(fnmatch.fnmatchcase(fid, p) for p in profile.exclude)
-             and sentence_ready(usable[fid])]
+             and (sentence_ready(usable[fid]) or full_sentence(usable[fid]))]
     weights = rarity_weights([usable[f] for f in cands])
     stems = _stems(context)
     ranked = sorted(cands, key=lambda f: -score(usable[f], stems, weights))   # stable: ties keep file order
@@ -291,7 +310,8 @@ def check(key: str, body: str, glue_and_typed: str) -> list[str]:
     if key == "thank-you" and not 4 <= _sentences(text) <= 6:
         problems.append(f"thank-you note has {_sentences(text)} sentences; Brown's guide says 4-6.")
     low = body.lower()
-    for b in cfg.get("banned", []):
+    # Asking a recruiter about roles is the point of the message; the hiring-phrase ban is for other contacts.
+    for b in ([] if key.endswith("recruiter") else cfg.get("banned", [])):
         if b.lower() in low:
             problems.append(f"banned phrase {b!r}: never ask a contact about hiring.")
     flowery = [w for w in cfg.get("flowery", []) if re.search(r"\b" + re.escape(w.lower()) + r"\b", glue_and_typed.lower())]
@@ -300,6 +320,11 @@ def check(key: str, body: str, glue_and_typed: str) -> list[str]:
     for ph in PLACEHOLDER.findall(body):
         problems.append(f"fill in {ph}")
     return problems
+
+
+def _never_hits(text: str, words: list[str]) -> list[str]:
+    """Never-say words found in text: whole words, case ignored."""
+    return [w for w in words if text and re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", text, re.I)]
 
 
 def _verbatim_ok(fact: str, out: str) -> bool:
@@ -346,8 +371,12 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
           when: str | None = None, suggestions: str | None = None, fact_ids: list[str] | None = None,
           salutation: str | None = None, tone: str | None = None, today: date | None = None,
           facts_path: Path | None = None, profile_path: Path | None = None,
-          templates: Path | None = None, out_dir: Path | None = None) -> Draft:
-    """Write one draft and its citation file. Returns what happened; nothing is sent."""
+          templates: Path | None = None, out_dir: Path | None = None, shared: str | None = None,
+          why_source: str = "typed") -> Draft:
+    """Write one draft and its citation file. Returns what happened; nothing is sent.
+
+    shared: a warm-signal name (People finder); if data/outreach.yaml maps it to a line, that line opens
+    the message. why_source: "typed" (you wrote --why) or "evidence" (built from their paper title)."""
     cfg = _cfg()
     today = today or date.today()
     tdir = Path(templates or ROOT / cfg.get("templates", "prompts/outreach"))
@@ -380,7 +409,18 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
 
     profile = load_profile(profile_path)
     usable = _usable_facts(profile, facts_path)
-    key = f"linkedin-{res.kind}" if res.channel == "linkedin" and res.kind in ("inquiry", "informational") else res.kind
+    key = (f"linkedin-{res.kind}" if res.channel == "linkedin" and res.kind in ("inquiry", "informational", "recruiter")
+           else res.kind)
+    # Shared-background opener: your own sentence, backed by an approved fact that is cited, not quoted.
+    shared_line, shared_ids = "", []
+    if shared and shared in profile.shared:
+        spec = profile.shared[shared]
+        fid, line = spec.get("fact", ""), spec.get("line", "").strip()
+        known = {f.id: f for f in factbank.load(facts_path).facts}
+        if fid not in known or known[fid].status != "approved":
+            raise OutreachError(f"data/outreach.yaml shared.{shared}: fact {fid!r} must exist and be approved")
+        if line:
+            shared_line, shared_ids = _end(line) + " ", [fid]
     subject_tpl, body_tpl = _template(key, tdir)
 
     # Credibility facts: yours to choose with --fact, else best match to the recipient.
@@ -410,7 +450,7 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     }
     values = {
         **typed,
-        "salutation": sal, "org": r.org or "[ORGANIZATION]",
+        "salutation": sal, "org": r.org or "[ORGANIZATION]", "shared": shared_line,
         "name": usable[profile.name], "intro": _end(usable[profile.intro]),
         "laidlaw": _end(usable[profile.laidlaw]) if profile.laidlaw else "",
         "subject_who": "Laidlaw Scholar at Brown University" if profile.laidlaw else "Brown University Student",
@@ -449,8 +489,20 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     glue = body
     for f in used:
         glue = glue.replace(usable[f].rstrip("."), "").replace(_lcfirst(usable[f].rstrip(".")), "")
+    # Never-say words (data/outreach.yaml) in anything the app wrote. The org name is theirs, not ours.
+    if profile.never_say:
+        scan = f"{subject}\n{glue}".replace(r.org, "") if r.org else f"{subject}\n{glue}"
+        why_text = typed["why"] if why else ""
+        rest = scan.replace(why_text, "") if why_text else scan
+        in_rest = _never_hits(rest, profile.never_say)
+        in_why = _never_hits(why_text, profile.never_say)
+        if in_rest or (in_why and why_source != "evidence"):
+            res.blocked = [f"never-say word in the message text: {', '.join(in_rest or in_why)}"]
+            return res
+        for w in in_why:
+            res.warnings.append(f"why-line mentions '{w}' (from their paper title); decide before sending")
     res.problems = check(key, body, f"{subject}\n{glue}")
-    res.facts = list(dict.fromkeys(used))
+    res.facts = list(dict.fromkeys(used + shared_ids))
 
     # Write the draft and its citation file.
     who = r.name or r.org
@@ -473,6 +525,7 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     rec = {"kind": res.kind, "template": key, "channel": res.channel, "person_id": r.person_id,
            "org_id": r.org_id, "to": to, "subject": subject, "facts": res.facts, "tone": tone,
            "salutation": sal, "warnings": res.warnings, "problems": res.problems,
+           "cited_not_quoted": shared_ids,
            "typed": {k: v for k, v in (("why", why), ("point", point)) if v}}
     path.with_suffix(".facts.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     res.path = path

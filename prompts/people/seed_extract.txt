@@ -1,0 +1,8 @@
+Below is text from an old chat that lists people the user might contact.
+List every person it names, as a JSON array of objects with keys "name", "org", "role", "why".
+- "org": the organization they work at now, as written in the text ("" if none is named).
+- "role": their job title if the text gives one, else "".
+- "why": the text's own description of them, copied, not rewritten.
+Copy names exactly. Do not add anyone who is not in the text. Reply with the JSON array only.
+
+TEXT:

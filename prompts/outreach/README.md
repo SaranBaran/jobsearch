@@ -11,7 +11,13 @@ Placeholders (`$name`):
 - `$name`, `$intro`, `$laidlaw`  your facts (ids set in data/outreach.yaml), copied verbatim
 - `$credibility`  1-2 approved outreach facts that match the recipient, framed as
   "As a <title> at <org>, I <fact>." (the role line too must be an outreach fact, else "I <fact>.")
+- `$shared`  opening line for a shared background (People finder warm signal), from `shared:` in
+  data/outreach.yaml, plus a space; empty otherwise
 - `$why`  why them: text you pass with `--why`, from your own notes. Never generated.
 - `$org`, `$season`, `$call_minutes`, `$availability`  from the tracker / config
 - `$subject_who`  "Laidlaw Scholar at Brown University" if the Laidlaw fact is set, else "Brown University Student"
 - follow-up: `$sent_date`, `$topic`, `$original_subject`; thank-you: `$when`, `$point`, `$suggestions`
+
+Stage 5b: `recruiter.txt` / `linkedin-recruiter.txt` are for recruiters (asking about roles is fine there,
+so the hiring-phrase ban is skipped). The why-line built from a recipient's paper is the fixed sentence
+`EVIDENCE_WHY` in agents/outreach.py: `I came across your recent paper, "<title>".`

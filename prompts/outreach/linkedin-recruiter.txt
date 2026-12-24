@@ -1,0 +1,3 @@
+Dear $salutation,
+
+My name is $name. $shared$intro $credibility I am interested in internship opportunities at $org for $season and would be grateful for your advice on which teams might be a good fit. Would you be open to a $call_minutes min chat?

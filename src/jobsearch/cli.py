@@ -102,6 +102,29 @@ def main(argv=None) -> int:
     p.add_argument("--limit", type=int)
     p = ssub.add_parser("show", help="everything about one posting"); p.add_argument("id", type=int)
 
+    # People finder (stage 5b): a pool of people to contact and a daily list. Never sends anything.
+    pp = sub.add_parser("people", help="find and rank people to contact; daily list of 5 + 1 recruiter")
+    psub = pp.add_subparsers(dest="people_cmd", required=True)
+    p = psub.add_parser("discover", help="add people from OpenAlex, team pages and your contacts")
+    p.add_argument("--source", action="append", choices=["seed", "openalex", "teams", "contacts"],
+                   help="repeatable; default all (seed = data/seed_chat.txt, stored as unconfirmed leads)")
+    p.add_argument("--limit", type=int, help="OpenAlex: affiliation lookups for the top N authors (default 40)")
+    psub.add_parser("leads", help="found people not confirmed on a real page yet")
+    p = psub.add_parser("confirm", help="you checked a lead: mark it ready")
+    p.add_argument("id", type=int); p.add_argument("--url", required=True, help="page that shows them at the org")
+    p = psub.add_parser("dismiss", help="never pick this person"); p.add_argument("id", type=int)
+    p = psub.add_parser("tag", help="a warm link you know yourself (signal names from data/people.yaml)")
+    p.add_argument("id", type=int); p.add_argument("signal"); p.add_argument("--note")
+    p = psub.add_parser("add-recruiter", help="a recruiter you found with the search links")
+    p.add_argument("name"); p.add_argument("--org", required=True); p.add_argument("--url", required=True)
+    p = psub.add_parser("show", help="everything about one person: evidence and score")
+    p.add_argument("id", type=int)
+    p = psub.add_parser("top", help="the pool, best first"); p.add_argument("--limit", type=int, default=20)
+    psub.add_parser("today", help="today's 5 people + 1 recruiter, drafted (made once per day)")
+    p = psub.add_parser("skip", help="skip a pick (not now: 30 days); a replacement is drafted")
+    p.add_argument("pick_id", type=int); p.add_argument("--never", action="store_true", help="never pick this person")
+    p = psub.add_parser("sent", help="you sent this pick yourself: log it"); p.add_argument("pick_id", type=int)
+
     a = ap.parse_args(argv)
     if a.cmd == "facts":                     # no database needed
         return _facts(a)
@@ -156,6 +179,8 @@ def main(argv=None) -> int:
         return _cover(conn, a)
     elif a.cmd == "scout":
         return _scout(conn, a)
+    elif a.cmd == "people":
+        return _people(conn, a)
     elif a.cmd == "serve":
         import uvicorn
         from .web.app import create_app
@@ -271,9 +296,6 @@ def _outreach(conn, a) -> int:
     print("Nothing was sent. After you send it yourself: python -m jobsearch mark", a.person_id or "<person>", "sent")
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())
 
 
 # ---------- Scout (stage 5) ----------
@@ -458,3 +480,131 @@ def _scout(conn, a) -> int:
         print(f"text: {(r['posting_text'] or '(none)')[:300]}")
         return 0
     return 0
+
+
+# ---------- People finder (stage 5b) ----------
+
+def _tags(row) -> str:
+    """Warm-link tags for your screen only (never written into a draft)."""
+    import json
+    parts = json.loads(row["pick_parts"] or "{}")
+    tags = [parts.get("role_tier", "")] if parts.get("role_tier") not in (None, "", "other") else []
+    tags += list((parts.get("warm_signals") or {}).keys())
+    # Evidence not scored yet still shows (e.g. right after a tag or an import).
+    tags += [e.get("signal") for e in json.loads(row["evidence_json"] or "[]") if e.get("signal") != "paper"]
+    return ", ".join(dict.fromkeys(t for t in tags if t))
+
+
+def _people(conn, a) -> int:
+    import json
+    from .agents import people
+    cfg = people.load_config()
+    if a.people_cmd == "discover":
+        from .agents.scout_fetch import Fetcher
+        sources = set(a.source or ["seed", "openalex", "teams", "contacts"])
+        r = people.discover(conn, Fetcher(), cfg, sources=sources, limit=a.limit)
+        print(f"Added {r['added']}, updated {r['updated']}, leads confirmed {r['leads_confirmed']}.")
+        for src, what, msg in r["failed"]:
+            print(f"  failed ({src}): {what}: {msg}")
+        return 0
+    if a.people_cmd == "leads":
+        rows = conn.execute("""SELECT p.id, p.name, p.role, p.pasted_text, o.name AS org FROM people p
+                               LEFT JOIN organizations o ON o.id = p.org_id WHERE p.pool = 'lead' ORDER BY p.id""").fetchall()
+        if not rows:
+            print("No unconfirmed leads.")
+        for r in rows:
+            print(f"{r['id']:>4}  {r['name']} ({r['org'] or '-'}) {r['role'] or ''}  {(r['pasted_text'] or '')[:80]}")
+        if rows:
+            print("Confirm one you checked: python -m jobsearch people confirm <id> --url <page>")
+        return 0
+    try:
+        if a.people_cmd == "confirm":
+            people.confirm(conn, a.id, a.url)
+            print(f"Person {a.id} is ready.")
+        elif a.people_cmd == "dismiss":
+            people.dismiss(conn, a.id)
+            print(f"Person {a.id} will never be picked.")
+        elif a.people_cmd == "tag":
+            people.tag(conn, a.id, a.signal, a.note, cfg)
+            score = people.rescore(conn, a.id, cfg)
+            print(f"Tagged {a.id} as {a.signal} (you said). Score now {score:.2f}.")
+        elif a.people_cmd == "add-recruiter":
+            pid = people.add_recruiter(conn, a.name, a.org, a.url, cfg)
+            print(f"Recruiter {a.name} added as person {pid}.")
+    except ValueError as e:
+        print("ERROR:", e)
+        return 1
+    if a.people_cmd in ("today", "skip", "sent"):
+        return _people_today(conn, a, cfg)
+    if a.people_cmd == "show":
+        p = conn.execute("""SELECT p.*, o.name AS org FROM people p LEFT JOIN organizations o ON o.id = p.org_id
+                            WHERE p.id = ?""", (a.id,)).fetchone()
+        if not p:
+            print(f"ERROR: no person with id {a.id}")
+            return 1
+        print(f"{p['name']} ({p['org'] or '-'}) {p['role'] or ''}")
+        print(f"  pool: {p['pool'] or 'contact'}  status: {p['status']}  recruiter: {'yes' if p['is_recruiter'] else 'no'}")
+        print(f"  email: {p['email'] or '-'}  found via: {p['found_via'] or '-'} {p['found_url'] or ''}")
+        print(f"  score: {p['pick_score'] if p['pick_score'] is not None else '-'}  [{_tags(p)}]")
+        for e in json.loads(p["evidence_json"] or "[]"):
+            src = "you said" if e.get("source") == "candidate" else (e.get("url") or e.get("source"))
+            print(f"  - {e.get('signal')}: \"{e.get('quote')}\" ({src})")
+        print(f"  LinkedIn search (open it yourself): {people.linkedin_search_url(p['name'], p['org'] or '')}")
+    elif a.people_cmd == "top":
+        rows = conn.execute("""SELECT p.*, o.name AS org FROM people p LEFT JOIN organizations o ON o.id = p.org_id
+                               WHERE (p.pool = 'ready' OR (p.pool IS NULL AND p.status = 'new'))
+                               ORDER BY coalesce(p.pick_score, 0) DESC, p.id LIMIT ?""", (a.limit,)).fetchall()
+        if not rows:
+            print("Pool is empty. Run: python -m jobsearch people discover")
+        for r in rows:
+            score = f"{r['pick_score']:.2f}" if r["pick_score"] is not None else "  -  "
+            print(f"{r['id']:>4}  {score}  {r['name']} ({r['org'] or '-'}) {r['role'] or ''}  [{_tags(r)}]")
+    return 0
+
+
+def _print_picks(conn, rows) -> None:
+    import json
+    for r in rows:
+        p = conn.execute("""SELECT p.name, p.role, o.name AS org FROM people p LEFT JOIN organizations o
+                            ON o.id = p.org_id WHERE p.id = ?""", (r["person_id"],)).fetchone() if r["person_id"] else None
+        head = f"[{r['id']}] slot {r['slot']} {r['kind']:<14}"
+        if p:
+            print(f"{head} {p['name']} ({p['org'] or '-'}) {p['role'] or ''}  status: {r['status']}")
+        else:
+            print(f"{head} {r['reason'] or ''}")
+        if p and r["reason"]:
+            print(f"      why picked: {r['reason']}")
+        if r["draft_path"]:
+            print(f"      draft: {r['draft_path']}")
+        for u in json.loads(r["links_json"] or "[]"):
+            print(f"      search (open it yourself): {u}")
+
+
+def _people_today(conn, a, cfg) -> int:
+    from .agents import outreach, people
+    try:
+        if a.people_cmd == "today":
+            rows = people.make_today(conn, cfg)
+            earlier = people.open_earlier(conn, date.today())
+            if earlier:
+                print("Still open from earlier days (mark them sent or skip them):")
+                _print_picks(conn, earlier)
+                print()
+        elif a.people_cmd == "skip":
+            row = people.skip(conn, a.pick_id, cfg, never=a.never)
+            rows = [row]
+            print("Skipped" + (" for good." if a.never else " (not now).") + " Replacement:")
+        else:
+            people.mark_sent(conn, a.pick_id)
+            print(f"Logged pick {a.pick_id} as sent; follow-up reminder set.")
+            return 0
+    except (ValueError, outreach.OutreachError, facts.FactBankError) as e:
+        print("ERROR:", e)
+        return 1
+    _print_picks(conn, rows)
+    print("Nothing was sent. Send each yourself, then: python -m jobsearch people sent <pick id>")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

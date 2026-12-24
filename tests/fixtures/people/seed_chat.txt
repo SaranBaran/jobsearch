@@ -1,0 +1,10 @@
+Strong examples:
+
+1. **Alex (Al) Example**, The Example Fund, AI evals for social impact (New York)
+2. **Bo Sample**, OSINT trainer, ex-Examplecat, SANS instructor, ShadowCo
+3. **Cy Person**, OSINT analyst at Okta, co-founder of Forensic Things, president of OSGROUP (Vancouver)
+4. **Dr. Di Doctor**, founder of FrauenCode, CDT Europe board (Berlin)
+5. **Ed Alum**, Brown alum in OSINT and investigations (Nardello, Dynamis, Chainalysis)
+6. **Flo Coordinator**, Tactical Example, ex-intern turned project coordinator (Berlin)
+7. **Gus Director**, Managing Director, Mnemonic (Example Archive)
+Some other paragraph without a list item.

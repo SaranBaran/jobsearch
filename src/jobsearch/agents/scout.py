@@ -424,7 +424,7 @@ def save_posting(conn: sqlite3.Connection, p: Posting, *, lists: str | None = No
 
     auto_lists, converts, _note = classify_lists(p.title, p.text, p.lists_hint, cfg)
     chosen = norm_lists(lists) or auto_lists
-    org_id = tracker.get_or_create_org(conn, p.org) if p.org else None
+    org_id = tracker.get_or_create_org(conn, p.org, in_tracker=1) if p.org else None   # visible in your tracker
     opp_id = tracker.add_opportunity(
         conn, org_id, p.title or "(untitled)", location=p.location or None, url=p.url or None,
         deadline=p.deadline, lists=chosen, lists_manual=1 if lists else 0, converts=1 if converts else 0,

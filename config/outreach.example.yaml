@@ -9,3 +9,8 @@ availability: "Monday–Friday, 9 a.m.–5 p.m. ET"
 # Facts that may be used as credibility lines (globs). Default all approved outreach facts.
 credibility: ["*"]
 exclude: ["edu-*", "skills-*", "awards-*", "profile-*", "outreach-*"]
+# People finder (optional). Words the app must never write in a draft (your facts and the org name are exempt):
+never_say: []
+# Opening line per warm signal from data/people.yaml, backed by an approved fact (cited, not quoted):
+shared: {}
+#   alma_mater: {fact: edu-example-high, line: "As a fellow Example High graduate, I wanted to reach out."}

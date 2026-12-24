@@ -40,7 +40,8 @@ def export_xlsx(conn, path) -> dict:
     people = conn.execute(
         """SELECT p.*, o.name AS org_name,
                   (SELECT min(due_at) FROM follow_ups f WHERE f.person_id=p.id AND f.done=0) AS follow_up
-           FROM people p LEFT JOIN organizations o ON o.id=p.org_id ORDER BY p.id""").fetchall()
+           FROM people p LEFT JOIN organizations o ON o.id=p.org_id
+           WHERE p.in_tracker = 1 ORDER BY p.id""").fetchall()   # pool people stay out until picked
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
@@ -74,7 +75,7 @@ def export_xlsx(conn, path) -> dict:
                     ws.cell(ws.max_row, i).number_format = "yyyy-mm-dd"
         counts[tab] = len(rows)
 
-    orgs = conn.execute("SELECT * FROM organizations ORDER BY name").fetchall()
+    orgs = conn.execute("SELECT * FROM organizations WHERE in_tracker = 1 ORDER BY name").fetchall()
     for tab in org_tabs:
         headers, hmap, pre = _meta(meta, tab, _DEFAULT_ORG_HEADERS, _ORG_CANON)
         ws = wb.create_sheet(tab)

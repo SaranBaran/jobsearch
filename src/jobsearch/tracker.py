@@ -21,9 +21,13 @@ EVENT_TYPES = STATUSES[1:]
 # Once any of these happens, waiting for a reply is over, so open follow-ups are closed.
 ENDS_FOLLOWUP = {"replied", "call booked", "applied", "rejected", "offer"}
 
-ORG_FIELDS = {"type", "country", "url", "notes", "hires_international", "sponsorship_notes", "extra_json"}
+ORG_FIELDS = {"type", "country", "url", "notes", "hires_international", "sponsorship_notes", "extra_json",
+              "in_tracker"}
 PERSON_FIELDS = {"org_id", "role", "relationship", "profile_url", "email", "pasted_text", "warm",
-                 "status", "last_contacted", "source_sheet", "notes", "extra_json", "salutation", "tone"}
+                 "status", "last_contacted", "source_sheet", "notes", "extra_json", "salutation", "tone",
+                 # stage 5b (People finder pool)
+                 "pool", "is_recruiter", "found_via", "found_url", "openalex_id", "evidence_json",
+                 "pick_score", "pick_parts", "in_tracker"}
 OPP_FIELDS = {"org_id", "title", "level", "location", "deadline", "url", "track", "fit_score",
               "notes", "status",
               # stage 5 (Scout)
@@ -210,7 +214,7 @@ def unmessaged_contacts(conn, limit: int = 20) -> list[sqlite3.Row]:
     return conn.execute(
         """SELECT p.id, p.name, p.role, p.warm, o.name AS org FROM people p
            LEFT JOIN organizations o ON o.id=p.org_id
-           WHERE p.status IN ('new','drafted') ORDER BY p.warm DESC, p.id LIMIT ?""", (limit,)).fetchall()
+           WHERE p.status IN ('new','drafted') AND p.in_tracker = 1 ORDER BY p.warm DESC, p.id LIMIT ?""", (limit,)).fetchall()
 
 
 def list_people(conn) -> list[sqlite3.Row]:
@@ -218,7 +222,22 @@ def list_people(conn) -> list[sqlite3.Row]:
         """SELECT p.*, o.name AS org,
                   (SELECT min(due_at) FROM follow_ups f WHERE f.person_id=p.id AND f.done=0) AS follow_up
            FROM people p LEFT JOIN organizations o ON o.id=p.org_id
+           WHERE p.in_tracker = 1
            ORDER BY p.warm DESC, o.name, p.name""").fetchall()
+
+
+def claim_person(conn, person_id: int) -> None:
+    """You added or imported this person yourself: an ordinary contact from now on (leaves the pool)."""
+    conn.execute("UPDATE people SET pool = NULL WHERE id = ?", (person_id,))
+    show_in_tracker(conn, person_id)
+
+
+def show_in_tracker(conn, person_id: int) -> None:
+    """A pool person was picked for a day's list: from now on they (and their org) are tracker rows."""
+    conn.execute("UPDATE people SET in_tracker = 1 WHERE id = ?", (person_id,))
+    conn.execute("UPDATE organizations SET in_tracker = 1 WHERE id = (SELECT org_id FROM people WHERE id = ?)",
+                 (person_id,))
+    conn.commit()
 
 
 def dumps(d: dict) -> str:

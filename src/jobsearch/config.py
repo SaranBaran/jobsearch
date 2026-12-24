@@ -24,6 +24,8 @@ _DEFAULTS = {
     "scout": {"profile": "data/scout.yaml", "watch": "data/watch.yaml", "postings_dir": "data/postings",
               "llm_top_n": 20, "tracks": {}, "signals": {}, "screen": {}, "geo": {}, "list_sources": [],
               "h1b_urls": []},
+    "people": {"config": "data/people.yaml", "role_tiers": [], "role_default": 0.2, "not_now_days": 30,
+               "open_pick_days": 7, "people_per_day": 5},
     "llm": {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:14b", "strong_model": "",
             "api_key_env": "JOBSEARCH_LLM_KEY"},
 }

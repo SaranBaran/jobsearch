@@ -2,7 +2,7 @@ Subject: $season Internship Inquiry – $subject_who
 
 Dear $salutation,
 
-My name is $name. $intro $credibility
+My name is $name. $shared$intro $credibility
 
 $why I would be grateful to hear about any research or internship opportunities at $org for $season. $laidlaw Would you be open to a brief $call_minutes min chat? I am available $availability.
 
