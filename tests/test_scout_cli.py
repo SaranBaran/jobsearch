@@ -129,5 +129,38 @@ class CliTests(CliBase):
         self.assertIn("Example Lab", r.text)
 
 
+
+def refresh_fetcher(*a, **kw):
+    """List at ok.example serves one markdown row; down.example answers 500."""
+    def handler(req):
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "down.example":
+            return httpx.Response(500)
+        if req.url.host == "ok.example":
+            return httpx.Response(200, text="| Company | Position | Location | Posting |\n|---|---|---|---|\n"
+                                            "| Example Lab | Robotics Research Intern | Berlin | "
+                                            "<a href=\"https://jobs.ok.example/r1\">Apply</a> |\n")
+        return httpx.Response(200, text="<html><body><p>Summer 2027 research intern in a robotics lab.</p></body></html>")
+    return REAL_FETCHER(client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=lambda s: None)
+
+
+class RefreshCli(CliBase):
+    def test_refresh_cli_reports_failed_source(self):
+        sources = [{"name": "ok-list", "url": "https://ok.example/list.md", "format": "markdown_table",
+                    "lists": "summer"},
+                   {"name": "down-list", "url": "https://down.example/list.md", "format": "markdown_table",
+                    "lists": "summer"}]
+        with mock.patch.dict(settings["scout"], {"list_sources": sources}), \
+                mock.patch.object(scout_fetch, "Fetcher", side_effect=refresh_fetcher):
+            code, out = self.run_cli("scout", "refresh")
+        self.assertEqual(code, 0)
+        line = next(ln for ln in out.splitlines() if ln.startswith("down-list"))
+        self.assertIn("FAILED", line)
+        ok = next(ln for ln in out.splitlines() if ln.startswith("ok-list"))
+        self.assertIn("added    1", ok)
+        self.assertIn("No pages watched yet", out)          # the watch check runs too
+
+
 if __name__ == "__main__":
     unittest.main()

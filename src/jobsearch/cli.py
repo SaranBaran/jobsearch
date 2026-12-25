@@ -88,6 +88,8 @@ def main(argv=None) -> int:
     p = ssub.add_parser("lists", help="import from the public GitHub job lists")
     p.add_argument("--days", type=int, default=30, help="only rows posted in the last N days (0 = all)")
     p.add_argument("--dry-run", action="store_true", help="show counts and a sample, save nothing")
+    p = ssub.add_parser("refresh", help="every source: public lists, feeds, job boards, then watched pages")
+    p.add_argument("--days", type=int, default=0, help="only rows posted in the last N days")
     p = ssub.add_parser("watch", help="check watched program pages for changes")
     p.add_argument("--add", metavar="URL", help="add a page to data/watch.yaml"); p.add_argument("--name")
     p = ssub.add_parser("h1b-update", help="load USCIS H-1B Employer Data Hub counts")
@@ -380,6 +382,31 @@ def _print_ranked(rows, lst):
               f"{r.title[:36]:<36} {(r.location or '-')[:18]:<18} {' / '.join(notes)}")
 
 
+def _check_watch(conn, cfg, watch_path) -> int:
+    """Check watched pages and print what changed (scout watch / scout refresh)."""
+    from .agents import scout_fetch, scout_watch
+    pages = scout_watch.load_watch(watch_path)
+    if not pages:
+        print(f"No pages watched yet. Add one: scout watch --add URL --name NAME  ({watch_path})")
+        return 0
+    kw = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
+    kw += list((cfg.get("signals") or {}).get("research", [])) + list((cfg.get("signals") or {}).get("summer_words", []))
+    for r in scout_watch.check_pages(conn, scout_fetch.Fetcher(), pages, kw):
+        if r.error:
+            print(f"{r.name}: error: {r.error}")
+        elif r.first_run:
+            print(f"{r.name}: baseline saved")
+        elif not r.changed:
+            print(f"{r.name}: no change")
+        else:
+            print(f"{r.name}: CHANGED  {r.url}")
+            for ln in r.added_lines:
+                print(f"   + {ln[:120]}")
+            for u, t in r.new_links:
+                print(f"   new link: {t}  {u}")
+    return 0
+
+
 def _scout(conn, a) -> int:
     import json as _json
     import re
@@ -428,18 +455,22 @@ def _scout(conn, a) -> int:
             print(f"added #{r.id} ({row['lists']})")
         return 0
 
-    if a.scout_cmd == "lists":
+    if a.scout_cmd in ("lists", "refresh"):
+        dry = getattr(a, "dry_run", False)
         rep = scout_sources.import_lists(conn, scout_fetch.Fetcher(), cfg.get("list_sources", []), cfg,
-                                         days=a.days or None, dry_run=a.dry_run, postings_dir=postings_dir)
+                                         days=a.days or None, dry_run=dry, postings_dir=postings_dir)
         for name, st in rep["per_source"].items():
             extra = f"  FAILED: {st['error']}" if "error" in st else ""
             print(f"{name:<30} rows {st['rows']:>5}  kept {st['kept']:>4}  added {st['added']:>4}  "
                   f"already had {st['dupes']:>4}{extra}")
-        if a.dry_run:
+        if dry:
             print("Dry run, nothing saved. Sample:")
             for p in rep["sample"]:
                 print(f"  {p.org[:24]:<24} {p.title[:44]:<44} {p.location[:24]}")
-        return 0
+        if a.scout_cmd == "lists":
+            return 0
+        print()
+        return _check_watch(conn, cfg, watch_path)
 
     if a.scout_cmd == "watch":
         if a.add:
@@ -450,26 +481,7 @@ def _scout(conn, a) -> int:
                 return 1
             print(f"Watching {a.add}")
             return 0
-        pages = scout_watch.load_watch(watch_path)
-        if not pages:
-            print(f"No pages watched yet. Add one: scout watch --add URL --name NAME  ({watch_path})")
-            return 0
-        kw = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
-        kw += list((cfg.get("signals") or {}).get("research", [])) + list((cfg.get("signals") or {}).get("summer_words", []))
-        for r in scout_watch.check_pages(conn, scout_fetch.Fetcher(), pages, kw):
-            if r.error:
-                print(f"{r.name}: error: {r.error}")
-            elif r.first_run:
-                print(f"{r.name}: baseline saved")
-            elif not r.changed:
-                print(f"{r.name}: no change")
-            else:
-                print(f"{r.name}: CHANGED  {r.url}")
-                for ln in r.added_lines:
-                    print(f"   + {ln[:120]}")
-                for u, t in r.new_links:
-                    print(f"   new link: {t}  {u}")
-        return 0
+        return _check_watch(conn, cfg, watch_path)
 
     if a.scout_cmd == "h1b-update":
         rep = h1b.update(conn, scout_fetch.Fetcher(), cfg.get("h1b_urls") or [], a.file)

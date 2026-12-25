@@ -156,7 +156,9 @@ europe = ["poland", "warsaw", "czech", "prague", "hungary", "budapest", "greece"
           "bulgaria", "estonia", "tallinn", "latvia", "lithuania", "slovenia", "croatia", "serbia", "slovakia",
           "europe", "eu"]
 
-# Public job lists (`scout lists`). format: simplify_json | markdown_table. lists: summer | long.
+# Public job lists (`scout lists` / `scout refresh`).
+# format: simplify_json | markdown_table | jobdrop_html | reliefweb_rss | 80k_algolia.
+# lists: summer | long | auto (auto: each row's own hint, e.g. "Internship" -> summer).
 [[scout.list_sources]]
 name = "simplify-summer-2027"
 url = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
@@ -210,6 +212,119 @@ name = "speedyapply-ai-newgrad-intl"
 url = "https://raw.githubusercontent.com/speedyapply/2027-AI-College-Jobs/main/NEW_GRAD_INTL.md"
 format = "markdown_table"
 lists = "long"
+
+# Jobdrop: UK & Europe internships, one file per country (github.com/Jobdrop-email/internships-2027).
+[[scout.list_sources]]
+name = "jobdrop-germany"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/germany.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-united-kingdom"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/united-kingdom.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-switzerland"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/switzerland.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-netherlands"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/netherlands.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-france"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/france.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-belgium"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/belgium.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-ireland"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/ireland.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-nordics"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/nordics.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-spain"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/spain.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-italy"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/italy.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-portugal"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/portugal.md"
+format = "jobdrop_html"
+lists = "summer"
+
+[[scout.list_sources]]
+name = "jobdrop-other-europe"
+url = "https://raw.githubusercontent.com/Jobdrop-email/internships-2027/main/countries/other-europe.md"
+format = "jobdrop_html"
+lists = "summer"
+
+# ReliefWeb jobs RSS (humanitarian / NGO), one feed per search. Internship titles -> summer, rest -> long.
+[[scout.list_sources]]
+name = "reliefweb-research"
+url = "https://reliefweb.int/jobs/rss.xml?search=research"
+format = "reliefweb_rss"
+lists = "auto"
+
+[[scout.list_sources]]
+name = "reliefweb-data"
+url = "https://reliefweb.int/jobs/rss.xml?search=data"
+format = "reliefweb_rss"
+lists = "auto"
+
+[[scout.list_sources]]
+name = "reliefweb-human-rights"
+url = "https://reliefweb.int/jobs/rss.xml?search=human%20rights"
+format = "reliefweb_rss"
+lists = "auto"
+
+[[scout.list_sources]]
+name = "reliefweb-investigation"
+url = "https://reliefweb.int/jobs/rss.xml?search=investigation"
+format = "reliefweb_rss"
+lists = "auto"
+
+[[scout.list_sources]]
+name = "reliefweb-technology"
+url = "https://reliefweb.int/jobs/rss.xml?search=technology"
+format = "reliefweb_rss"
+lists = "auto"
+
+# 80,000 Hours job board (AI safety, policy, for-good). Unofficial: reads the public search key in its page.
+# Only entry-level jobs, internships and fellowships. Internship -> summer, rest -> long.
+[[scout.list_sources]]
+name = "80000-hours"
+url = "https://jobs.80000hours.org/"
+format = "80k_algolia"
+lists = "auto"
+facetFilters = [["tags_exp_required:Entry-level", "tags_role_type:Internship", "tags_role_type:Fellowship"]]
 
 [llm]
 # Any OpenAI-compatible server (Ollama, LM Studio). Optional: the Scout works without it.

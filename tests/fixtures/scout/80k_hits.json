@@ -1,0 +1,10 @@
+{"nbHits": 2, "hits": [
+ {"title": "Machine Learning Research Intern", "company_name": "Example Alignment Lab",
+  "card_locations": ["London, UK", "Remote"], "url_external": "https://jobs.example-lab.org/ml-intern",
+  "closes_at": 1801180800, "posted_at": 1798070655, "tags_role_type": ["Internship"],
+  "tags_exp_required": ["Entry-level"], "description": "<p>Work on <b>interpretability</b> research.</p>"},
+ {"title": "Research Analyst, Biosecurity", "company_name": "Example Policy Org",
+  "card_locations": ["Washington, DC"], "url_external": "https://policy.example.org/analyst",
+  "closes_at": null, "posted_at": 1798070655, "tags_role_type": ["Full-time"],
+  "tags_exp_required": ["Entry-level"], "description": ""}
+]}

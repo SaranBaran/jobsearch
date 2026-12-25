@@ -1,4 +1,5 @@
-"""Public GitHub job lists as a Scout source (SimplifyJobs, speedyapply, vanshb03).
+"""Public job lists as Scout sources: GitHub lists (SimplifyJobs, speedyapply, vanshb03, Jobdrop Europe),
+ReliefWeb's jobs RSS and the 80,000 Hours job board.
 
 The idea of using these lists is adapted from github.com/pqthangv/AutoInternshipClaude (MIT).
 Summer lists are filtered to research / AI-for-good / vision / robotics / NGO titles; long-term
@@ -6,7 +7,10 @@ lists are all kept ("any field is fine"). Rows are never dropped for their locat
 """
 from __future__ import annotations
 
+import html
+import json
 import re
+import xml.etree.ElementTree as ET
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -105,6 +109,131 @@ def parse_markdown_table(md: str, lists: str) -> list[Posting]:
     return out
 
 
+_TR = re.compile(r"<tr>(.*?)</tr>", re.S)
+_TD = re.compile(r"<td>(.*?)</td>", re.S)
+_TAG = re.compile(r"<[^>]+>")
+# Emoji and flags Jobdrop puts around names: 🆕, 💼, 🎓, regional-indicator flags.
+_DECOR = re.compile("[\U0001F100-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
+
+
+def _plain(cell: str) -> str:
+    """Cell HTML -> text without tags, entities or decoration emoji."""
+    return re.sub(r"\s+", " ", _DECOR.sub("", html.unescape(_TAG.sub(" ", cell)))).strip()
+
+
+def parse_jobdrop_html(md: str, lists: str, today: date) -> list[Posting]:
+    """Jobdrop's per-country file: an HTML table Company | Role | Location | Application | Age ("2d").
+    A row whose Application cell has no link is closed and skipped."""
+    out: list[Posting] = []
+    for row in _TR.findall(md):
+        cells = _TD.findall(row)
+        if len(cells) < 5:
+            continue                                   # header row (<th>) or odd row
+        # The Apply link; Jobdrop's own promo link (jobdrop.email) is never a job.
+        link = next((m for m in _HREF.finditer(cells[3]) if "jobdrop.email" not in m.group(1)), None)
+        if not link:
+            continue
+        m = re.match(r"(\d+)d", _plain(cells[4]))
+        posted = (today - timedelta(days=int(m.group(1)))).isoformat() if m else None
+        out.append(Posting(org=_plain(cells[0]), title=_plain(cells[1]), location=_plain(cells[2]),
+                           url=html.unescape(link.group(1)), source="list", lists_hint=lists, posted=posted))
+    return out
+
+
+_INTERN = re.compile(r"\bintern(ship)?s?\b", re.I)
+
+
+def _feed_hint(title: str, internship: bool) -> str | None:
+    """Internship -> summer. A title saying "summer" (e.g. a summer fellowship) is left to
+    scout.classify_lists (None); everything else -> long."""
+    if internship:
+        return "summer"
+    return None if re.search(r"\bsummer\b", title, re.I) else "long"
+
+
+def _html_text(fragment: str) -> str:
+    """HTML -> plain text, one line per block element."""
+    t = re.sub(r"</(p|div|li|h\d)>|<br\s*/?>", "\n", fragment, flags=re.I)
+    lines = (re.sub(r"[ \t]+", " ", ln).strip() for ln in html.unescape(_TAG.sub(" ", t)).splitlines())
+    return "\n".join(ln for ln in lines if ln)
+
+
+def parse_reliefweb_rss(xml_text: str) -> list[Posting]:
+    """ReliefWeb jobs RSS (reliefweb.int/jobs/rss.xml?search=...). The description holds Country:,
+    Organization:, Closing date: and the full posting. Empty or broken XML raises ValueError."""
+    if not xml_text.strip():
+        raise ValueError("empty answer (ReliefWeb sometimes answers 202 with no body; tried again next run)")
+    try:
+        channel = ET.fromstring(xml_text).find("channel")
+    except ET.ParseError as e:
+        raise ValueError(f"not RSS: {e}") from None
+    if channel is None:
+        raise ValueError("not RSS: no <channel>")
+    out: list[Posting] = []
+    for it in channel.findall("item"):
+        title, url = (it.findtext("title") or "").strip(), (it.findtext("link") or "").strip()
+        if not title or not url:
+            continue
+        text = _html_text(it.findtext("description") or "")
+
+        def field(label):
+            m = re.search(rf"^{label}:\s*(.+)$", text, re.M)
+            return m.group(1).strip() if m else None
+
+        deadline = posted = None
+        if field("Closing date"):
+            try:
+                deadline = datetime.strptime(field("Closing date"), "%d %b %Y").date().isoformat()
+            except ValueError:
+                pass
+        try:
+            posted = datetime.strptime((it.findtext("pubDate") or "").strip(),
+                                       "%a, %d %b %Y %H:%M:%S %z").date().isoformat()
+        except ValueError:
+            pass
+        out.append(Posting(org=field("Organization") or (it.findtext("author") or "").strip(), title=title,
+                           location=field("Country") or "", url=url, text=text, deadline=deadline,
+                           source="list", posted=posted,
+                           lists_hint=_feed_hint(title, bool(_INTERN.search(title)))))
+    return out
+
+
+def _k80_setting(page: str, key: str) -> str:
+    m = re.search(rf'{key}\s*:\s*"([^"]+)"', page)
+    if not m:
+        raise ValueError(f"80,000 Hours page changed: search key not found ({key})")
+    return m.group(1)
+
+
+def fetch_80k(fetcher, page_url: str, query: dict) -> list[Posting]:
+    """80,000 Hours job board. Its page loads jobs from a public search service (Algolia) with a read-only
+    key printed in the page; we read the key from the page and ask the same service. Unofficial: if the
+    page changes, this raises ValueError and the source is skipped for the run."""
+    page = fetcher.get_text(page_url)
+    app = _k80_setting(page, "algoliaApplicationId")
+    key = _k80_setting(page, "algoliaApiKey")
+    index = _k80_setting(page, "algoliaJobsIndex")
+    url = (f"https://{app}-dsn.algolia.net/1/indexes/{index}/query"
+           f"?x-algolia-application-id={app}&x-algolia-api-key={key}")
+    body = {"query": "", "hitsPerPage": 1000, "facetFilters": query.get("facetFilters") or []}
+    data = fetcher.get_json(url, method="POST", body=body)
+    if not isinstance(data, dict):
+        raise ValueError("80,000 Hours search changed: answer is not a JSON object")
+    out: list[Posting] = []
+    for h in data.get("hits") or []:
+        if not isinstance(h, dict):
+            continue
+        title, link = (h.get("title") or "").strip(), (h.get("url_external") or "").strip()
+        if not title or not link:
+            continue
+        out.append(Posting(org=(h.get("company_name") or "").strip(), title=title,
+                           location=", ".join(h.get("card_locations") or []), url=link,
+                           text=_html_text(h.get("description") or ""),
+                           deadline=_iso(h.get("closes_at")), posted=_iso(h.get("posted_at")), source="list",
+                           lists_hint=_feed_hint(title, "Internship" in (h.get("tags_role_type") or []))))
+    return out
+
+
 def _title_matches(title: str, cfg: dict) -> bool:
     words = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
     words += list((cfg.get("signals") or {}).get("research", [])) + list((cfg.get("signals") or {}).get("ngo", []))
@@ -128,11 +257,19 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
         stats = {"rows": 0, "kept": 0, "added": 0, "dupes": 0}
         report["per_source"][name] = stats
         try:
-            if src.get("format") == "simplify_json":
+            fmt = src.get("format")
+            if fmt == "simplify_json":
                 rows = parse_simplify_json(fetcher.get_json(src["url"]), lists)
+            elif fmt == "80k_algolia":
+                rows = fetch_80k(fetcher, src["url"], src)
+            elif fmt == "reliefweb_rss":
+                rows = parse_reliefweb_rss(fetcher.get_text(src["url"]))
+            elif fmt == "jobdrop_html":
+                rows = parse_jobdrop_html(fetcher.get_text(src["url"]), lists,
+                                          date.fromisoformat(today) if today else date.today())
             else:
                 rows = parse_markdown_table(fetcher.get_text(src["url"]), lists)
-        except (FetchError, ValueError, TypeError, KeyError) as e:
+        except (FetchError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as e:
             report["failed"].append(name)
             stats["error"] = str(e)
             continue
@@ -140,7 +277,9 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
         for p in rows:
             if since and p.posted and date.fromisoformat(p.posted) < since:
                 continue
-            if lists == "summer" and not _title_matches(p.title, cfg):
+            if lists != "auto":
+                p.lists_hint = lists
+            if p.lists_hint == "summer" and not _title_matches(p.title, cfg):
                 continue
             stats["kept"] += 1
             if len(report["sample"]) < 10:
@@ -152,7 +291,8 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
             has_text = old is not None and (old["posting_text"] or "").strip()
             failed_recently = old is not None and old["fetch_failed_at"] and old["fetch_failed_at"] >= retry_after
             failed = False
-            if not has_text and not failed_recently and fetched < fetch_limit and p.url:
+            # Feeds that carry the full posting (ReliefWeb, 80,000 Hours) need no page fetch.
+            if not p.text.strip() and not has_text and not failed_recently and fetched < fetch_limit and p.url:
                 try:
                     got = fetch_posting(p.url, fetcher)
                     fetched += 1

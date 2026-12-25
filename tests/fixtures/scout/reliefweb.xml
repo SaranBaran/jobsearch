@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" version="2.0">
+  <channel>
+    <title>ReliefWeb - Jobs</title>
+    <item>
+      <title>Caseworker</title>
+      <link>https://reliefweb.int/job/4244410/caseworker</link>
+      <guid>https://reliefweb.int/job/4244410/caseworker</guid>
+      <pubDate>Thu, 24 Dec 2026 15:42:55 +0000</pubDate>
+      <description><![CDATA[
+        <div class="tag country">Country: United States of America</div>
+        <div class="tag source">Organization: International Rescue Committee</div>
+        <div class="date closing">Closing date: 31 Mar 2027</div>
+        <p>The International Rescue Committee (IRC) responds to the world's worst humanitarian crises.</p>
+        <p>Job Overview: support clients &amp; families.</p>
+      ]]></description>
+      <category>United States of America</category>
+      <author>International Rescue Committee</author>
+    </item>
+    <item>
+      <title>Data and Research Internship</title>
+      <link>https://reliefweb.int/job/4244999/data-research-internship</link>
+      <pubDate>Wed, 23 Dec 2026 09:00:00 +0000</pubDate>
+      <description><![CDATA[
+        <div class="tag country">Country: Germany</div>
+        <p>Support our open-source investigations team in Berlin.</p>
+      ]]></description>
+      <author>Example Relief Org</author>
+    </item>
+  </channel>
+</rss>
