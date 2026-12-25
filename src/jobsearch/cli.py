@@ -126,6 +126,17 @@ def main(argv=None) -> int:
     p.add_argument("pick_id", type=int); p.add_argument("--never", action="store_true", help="never pick this person")
     p = psub.add_parser("sent", help="you sent this pick yourself: log it"); p.add_argument("pick_id", type=int)
 
+    # Reviewer (stage 6): checks finished files; a file is ready to send only after it passes.
+    rp = sub.add_parser("review", help="check a CV, cover letter or draft: every claim traced to a source")
+    rsub = rp.add_subparsers(dest="review_cmd", required=True)
+    p = rsub.add_parser("file", help="review one file once"); p.add_argument("path")
+    p = rsub.add_parser("loop", help="review, let the app fix what it made, review again (max 3 rounds)")
+    p.add_argument("path")
+    p = rsub.add_parser("packet", help="CV + cover letter for one job together"); p.add_argument("name")
+    p = rsub.add_parser("accept", help="a flagged item is true: OK it, with where it's from")
+    p.add_argument("review_id", type=int); p.add_argument("item"); p.add_argument("--note", required=True)
+    rsub.add_parser("status", help="every CV, letter and draft with its current verdict")
+
     a = ap.parse_args(argv)
     if a.cmd == "facts":                     # no database needed
         return _facts(a)
@@ -180,6 +191,8 @@ def main(argv=None) -> int:
         for x in r.warnings: print("  check:", x)
     elif a.cmd == "outreach":
         return _outreach(conn, a)
+    elif a.cmd == "review":
+        return _review(conn, a)
     elif a.cmd == "cover":
         return _cover(conn, a)
     elif a.cmd == "scout":
@@ -221,6 +234,7 @@ def _facts(a) -> int:
 
 
 def _tailor(a) -> int:
+    import json
     from pathlib import Path
     from .agents import pagecheck, tailor
     from .config import ROOT, settings
@@ -237,7 +251,12 @@ def _tailor(a) -> int:
         else:
             plan = tailor.load_plan(Path(a.plan))
             out = Path(a.out) if a.out else Path(a.plan).with_suffix(".docx")
-        r = tailor.fit(plan, out)
+        if a.tailor_cmd == "make":
+            posting = _save_posting(a.job, a.name)
+        else:                                   # re-render keeps the posting the CV was made for
+            old = out.with_suffix(".facts.json")
+            posting = json.loads(old.read_text(encoding="utf-8")).get("posting") if old.exists() else None
+        r = tailor.fit(plan, out, posting=posting)
         if a.tailor_cmd == "make":
             # Save the plan as it was rendered, so you can edit it and run `tailor render`.
             tailor.save_plan(r.pop("final_plan"), out.with_suffix(".plan.yaml"))
@@ -255,10 +274,29 @@ def _tailor(a) -> int:
             return 1
         else:
             print("1 page.")
+        if a.tailor_cmd == "make":
+            conn = db.connect(a.db)
+            db.migrate(conn)
+            _auto_review(conn, out, a.name)
     except (tailor.TailorError, facts.FactBankError) as e:
         print("ERROR:", e)
         return 1
     return 0
+
+
+def _save_posting(job_file: str, name: str) -> str:
+    """Copy the job posting next to the other postings (data/postings/<name>.txt) so the Reviewer and its
+    fixer can read it later. Returns the path, relative to the project folder."""
+    from pathlib import Path
+    from .config import ROOT, settings
+    import hashlib
+    text = Path(job_file).read_text(encoding="utf-8")
+    # Name includes a hash of the text, so a later job with the same short name never overwrites it.
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+    rel = Path(settings["scout"].get("postings_dir", "data/postings")) / f"{name}-{digest}.txt"
+    (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+    (ROOT / rel).write_text(text, encoding="utf-8")
+    return str(rel)
 
 
 def _cover(conn, a) -> int:
@@ -269,7 +307,7 @@ def _cover(conn, a) -> int:
     try:
         r = coverletter.make(Path(a.job).read_text(encoding="utf-8"), out, org=a.org, position=a.position,
                              why=a.why, to=a.to, salutation=a.salutation, roles=a.role, relate=a.relate,
-                             conn=conn)
+                             conn=conn, posting_path=_save_posting(a.job, a.name))
     except (coverletter.CoverError, tailor.TailorError, facts.FactBankError) as e:
         print("ERROR:", e)
         return 1
@@ -277,6 +315,7 @@ def _cover(conn, a) -> int:
     print("Facts cited:", ", ".join(r.facts))
     for x in r.warnings: print("  check:", x)
     for x in r.problems: print("  fix:", x)
+    _auto_review(conn, r.path, a.name)
     return 0
 
 
@@ -298,6 +337,7 @@ def _outreach(conn, a) -> int:
     for x in r.warnings: print("  check:", x)
     for x in r.problems: print("  fix:", x)
     for x in r.notes: print("  note:", x)
+    _auto_review(conn, r.path)
     print("Nothing was sent. After you send it yourself: python -m jobsearch mark", a.person_id or "<person>", "sent")
     return 0
 
@@ -591,7 +631,10 @@ def _print_picks(conn, rows) -> None:
         if p and r["reason"]:
             print(f"      why picked: {r['reason']}")
         if r["draft_path"]:
+            from pathlib import Path
+            from .agents import reviewer
             print(f"      draft: {r['draft_path']}")
+            print(f"      review: {reviewer.current_status(conn, Path(r['draft_path'])) or 'not reviewed (edited?)'}")
         for u in json.loads(r["links_json"] or "[]"):
             print(f"      search (open it yourself): {u}")
 
@@ -624,3 +667,97 @@ def _people_today(conn, a, cfg) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---------------------------------------------------------------- Reviewer (stage 6)
+
+
+def _print_review(rep, review_id: int | None = None) -> None:
+    from .config import settings
+    mx = settings.get("reviewer", {}).get("max_rounds", 3)
+    print(f"REVIEW  {rep.path}   round {rep.round} of {mx}   {rep.verdict.upper()}")
+    if rep.packet:
+        print(f"  (packet: {rep.packet})")
+    if rep.blocking:
+        print("Blocking:")
+        for i, it in enumerate(rep.blocking, 1):
+            print(f"  {i}. {it.message}" + (f" ({it.where})" if it.where else ""))
+    if rep.accepted:
+        print("OK'd by you:")
+        for it in rep.accepted:
+            print(f"  - {it.token}: {_ok_note(rep.path, it.token)}")
+    if rep.suggestions:
+        print("Suggestions (optional):")
+        for x in rep.suggestions:
+            print(f"  - {x}")
+    if rep.verdict == "needs_you":
+        conn = _CONN.get("conn")
+        if review_id is None and conn is not None:
+            row = conn.execute("SELECT max(id) FROM reviews WHERE path = ?", (str(rep.path),)).fetchone()
+            review_id = row[0] if row else None
+        print(f"  Fix it yourself, or if an item is true: python -m jobsearch review accept "
+              f"{review_id if review_id is not None else '<review id>'} <item> --note <where it's from>")
+
+
+_CONN = {}
+
+
+def _ok_note(path, token) -> str:
+    conn = _CONN.get("conn")
+    if conn is None:
+        return ""
+    row = conn.execute("SELECT note FROM review_oks WHERE path = ? AND item = ? ORDER BY id DESC LIMIT 1",
+                       (str(path), token)).fetchone()
+    return row["note"] if row else ""
+
+
+def _auto_review(conn, path, packet_name: str | None = None) -> None:
+    """Review a file the app just made (and its CV/letter partner, if both exist)."""
+    from pathlib import Path
+    from .agents import reviewer, reviewer_fix
+    from .config import ROOT, settings
+    _CONN["conn"] = conn
+    try:
+        rep = reviewer_fix.safe_loop(conn, Path(path))
+        print()
+        _print_review(rep)
+        if packet_name:
+            cv = ROOT / settings["tailor"].get("out_dir", "data/cvs") / f"{packet_name}.docx"
+            cover = ROOT / settings["cover"].get("out_dir", "data/covers") / f"{packet_name}.docx"
+            if cv.exists() and cover.exists():
+                for r in reviewer.review_packet(conn, packet_name):
+                    _print_review(r)
+    except reviewer.ReviewError as e:
+        print("REVIEW ERROR:", e)
+
+
+def _review(conn, a) -> int:
+    from pathlib import Path
+    from .agents import reviewer, reviewer_fix
+    from .config import ROOT, settings
+    _CONN["conn"] = conn
+    try:
+        if a.review_cmd == "file":
+            rep = reviewer.review(conn, Path(a.path), suggest=True)
+            prev = conn.execute("SELECT max(round) FROM reviews WHERE path = ?", (rep.path,)).fetchone()[0]
+            rep.round = 1 if prev is None else prev + 1
+            reviewer.save_report(conn, rep)
+            _print_review(rep)
+        elif a.review_cmd == "loop":
+            _print_review(reviewer_fix.run_loop(conn, Path(a.path)))
+        elif a.review_cmd == "packet":
+            for rep in reviewer.review_packet(conn, a.name):
+                _print_review(rep)
+        elif a.review_cmd == "accept":
+            _print_review(reviewer_fix.accept(conn, a.review_id, a.item, a.note))
+        elif a.review_cmd == "status":
+            dirs = [settings["tailor"].get("out_dir", "data/cvs"), settings["cover"].get("out_dir", "data/covers"),
+                    settings["outreach"].get("out_dir", "data/drafts")]
+            for d in dirs:
+                d = ROOT / d
+                for f in sorted(list(d.glob("*.docx")) + list(d.glob("*.txt"))) if d.exists() else []:
+                    print(f"{reviewer.current_status(conn, f) or 'none':<11} {f}")
+    except reviewer.ReviewError as e:
+        print("ERROR:", e)
+        return 1
+    return 0

@@ -17,6 +17,7 @@ Fits one page by using fewer bullets per paragraph (LibreOffice page check, as f
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import string
@@ -186,7 +187,10 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
          to: str | None = None, salutation: str | None = None, roles: list[str] | None = None,
          relate: list[str] | None = None, conn=None, today: date | None = None,
          facts_path: Path | None = None, base_path: Path | None = None, template: Path | None = None,
-         glue_path: Path | None = None, check_pages: bool = True) -> Letter:
+         glue_path: Path | None = None, check_pages: bool = True,
+         exclude_facts: list[str] | None = None, posting_path: Path | None = None) -> Letter:
+    """Write the letter and its citation file. exclude_facts: fact ids never to use (the Reviewer's
+    fixer); posting_path: the saved copy of the job posting (recorded for the Reviewer)."""
     cfg = _cfg()
     today = today or date.today()
     template = Path(template or ROOT / cfg.get("template", "templates/cover_letter.docx"))
@@ -202,7 +206,15 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
     email = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", contact)
     phone = re.search(r"\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}", contact)
 
-    blocks = choose_blocks(job_text, facts_path, base_path, roles)[:2]
+    skip = set(exclude_facts or [])
+    blocks = []
+    for b in choose_blocks(job_text, facts_path, base_path, roles):
+        if b.role in skip:
+            continue
+        b.bullets = [x for x in b.bullets if x not in skip]
+        if b.bullets:
+            blocks.append(b)
+    blocks = blocks[:2]
     if not blocks:
         raise CoverError("no role with usable bullets matched; name roles with --role")
     relate = (relate or []) + [None, None]
@@ -269,7 +281,12 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
 
     rec = {"org": org, "position": position, "to": to, "facts": res.facts, "bullets_per_paragraph": n,
            "pages": res.pages, "warnings": res.warnings, "problems": res.problems,
-           "typed": {k: v for k, v in (("why", why), ("relate", [r for r in relate if r])) if v}}
+           "typed": {k: v for k, v in (("why", why), ("relate", [r for r in relate if r])) if v},
+           # For the Reviewer: inputs to make it again, the posting it was made for, and the output hash.
+           "kind_file": "cover", "posting": str(posting_path) if posting_path else None,
+           "made_hash": hashlib.sha256(Path(out_path).read_bytes()).hexdigest(),
+           "inputs": {"org": org, "position": position, "why": why, "to": to, "salutation": salutation,
+                      "roles": roles, "relate": [r for r in relate if r], "exclude_facts": sorted(skip)}}
     out_path.with_suffix(".facts.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     res.path = out_path
     return res

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import hashlib
 import json
 import math
 import re
@@ -550,7 +551,9 @@ def render(plan: Plan, out_path: Path, facts_path: Path | None = None, template:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     b.doc.save(str(out_path))
-    record = {"job": plan.job, "cv": out_path.name, "facts": plan.fact_ids()}
+    record = {"job": plan.job, "cv": out_path.name, "facts": plan.fact_ids(),
+              # For the Reviewer: what kind of file this is and the hash of what was written.
+              "kind_file": "cv", "made_hash": hashlib.sha256(out_path.read_bytes()).hexdigest()}
     _citations_path(out_path).write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
     return record
 
@@ -583,7 +586,8 @@ def _drop_one(plan: Plan) -> str | None:
 
 
 def fit(plan: Plan, out_path: Path, facts_path: Path | None = None, template: Path | None = None,
-        counter: Callable[[list[Path]], list[int | None]] = pagecheck.page_counts, max_drops: int = 60) -> dict:
+        counter: Callable[[list[Path]], list[int | None]] = pagecheck.page_counts, max_drops: int = 60,
+        posting: str | None = None) -> dict:
     """Write the fullest version of the plan that fits on one page.
 
     Builds the whole drop sequence first (full plan, minus weakest bullet, minus the next, ...),
@@ -612,7 +616,7 @@ def fit(plan: Plan, out_path: Path, facts_path: Path | None = None, template: Pa
     else:
         k = next((i for i, n in enumerate(pages) if n is not None and n <= 1), len(versions) - 1)
     record = render(versions[k], out_path, facts_path, template)
-    record.update(pages=pages[k], dropped=dropped[:k])
+    record.update(pages=pages[k], dropped=dropped[:k], posting=posting)
     _citations_path(Path(out_path)).write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
     record["final_plan"] = versions[k]  # not in the json file; lets the caller save the fitted plan
     return record

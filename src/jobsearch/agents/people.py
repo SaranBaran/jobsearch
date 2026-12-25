@@ -704,6 +704,10 @@ def _draft_pick(conn, pick_id: int, person, cfg: dict, draft_kw: dict, today: da
                  (str(r.path), dumps(links), pick_id))
     conn.commit()
     tracker.show_in_tracker(conn, person["id"])
+    # Reviewer (stage 6): check the draft now; the app fixes what it made, the rest waits for you.
+    from . import reviewer_fix
+    src = {k: draft_kw[k] for k in ("facts_path", "profile_path", "templates") if draft_kw.get(k)}
+    reviewer_fix.safe_loop(conn, r.path, check_pages=False, suggest=False, **src)
     return True
 
 

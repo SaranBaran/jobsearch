@@ -80,7 +80,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> F
                 if r["draft_path"] and _Path(r["draft_path"]).exists():
                     draft = _Path(r["draft_path"]).read_text(encoding="utf-8")
                     warnings = [ln for ln in draft.splitlines() if ln.startswith(("CHECK FIRST", "FIX BEFORE"))]
-                return {"row": r, "person": p, "tags": people.tags(p) if p else [],
+                from ..agents import reviewer
+                verdict = reviewer.current_status(c, _Path(r["draft_path"])) if r["draft_path"] else None
+                return {"row": r, "person": p, "tags": people.tags(p) if p else [], "verdict": verdict,
                         "evidence": [e for e in json.loads(p["evidence_json"] or "[]")] if p else [],
                         "links": json.loads(r["links_json"] or "[]"), "draft": draft, "warnings": warnings}
             picks = [view(r) for r in rows]

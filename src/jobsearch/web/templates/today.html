@@ -22,6 +22,7 @@
   {% endif %}
   {% for u in x.links %}<div><a href="{{ u }}" target="_blank" rel="noopener">Search on Google (opens in your browser)</a></div>{% endfor %}
   {% if x.draft %}
+    <div class="{{ '' if x.verdict in ('pass', 'pass_with_ok') else 'warn' }}">Review: {{ {'pass': 'passed, ready to send', 'pass_with_ok': 'passed with your OK, ready to send', 'fail': 'failed, being fixed', 'needs_you': 'needs you (python -m jobsearch review file <draft> for the report)'}.get(x.verdict, 'not reviewed (edited since?)') }}</div>
     {% for w in x.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
     <textarea readonly>{{ x.draft }}</textarea>
   {% endif %}

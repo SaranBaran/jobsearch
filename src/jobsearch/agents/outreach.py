@@ -23,6 +23,7 @@ Rules this module enforces:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import re
 import string
@@ -264,6 +265,8 @@ def pick_credibility(profile: Profile, usable: dict[str, str], context: str, n: 
 # ---------------------------------------------------------------- templates and checks
 
 
+# Subject-line descriptions (also read by the Reviewer as template text).
+SUBJECT_WHO = ("Laidlaw Scholar at Brown University", "Brown University Student")
 PLACEHOLDER = re.compile(r"\[[A-Z]{2}[^\]]*\]")     # "[WHY THEM: ...]", "[YOUR TIMES ...]"
 
 
@@ -372,11 +375,15 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
           salutation: str | None = None, tone: str | None = None, today: date | None = None,
           facts_path: Path | None = None, profile_path: Path | None = None,
           templates: Path | None = None, out_dir: Path | None = None, shared: str | None = None,
-          why_source: str = "typed") -> Draft:
+          why_source: str = "typed", exclude_facts: list[str] | None = None,
+          out_path: Path | None = None, log_event: bool = True) -> Draft:
     """Write one draft and its citation file. Returns what happened; nothing is sent.
 
     shared: a warm-signal name (People finder); if data/outreach.yaml maps it to a line, that line opens
-    the message. why_source: "typed" (you wrote --why) or "evidence" (built from their paper title)."""
+    the message. why_source: "typed" (you wrote --why) or "evidence" (built from their paper title).
+    exclude_facts: fact ids never to use (the Reviewer's fixer). out_path: overwrite this exact file
+    instead of picking a new name (so a fixed draft keeps its path). log_event=False: no "drafted" event
+    (the Reviewer's fixer remaking a draft that was already logged)."""
     cfg = _cfg()
     today = today or date.today()
     tdir = Path(templates or ROOT / cfg.get("templates", "prompts/outreach"))
@@ -409,6 +416,10 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
 
     profile = load_profile(profile_path)
     usable = _usable_facts(profile, facts_path)
+    for fid in exclude_facts or []:
+        # Only credibility facts can be left out; name, intro and signature are always needed.
+        if fid not in (profile.name, profile.intro, profile.laidlaw, *profile.signature):
+            usable.pop(fid, None)
     key = (f"linkedin-{res.kind}" if res.channel == "linkedin" and res.kind in ("inquiry", "informational", "recruiter")
            else res.kind)
     # Shared-background opener: your own sentence, backed by an approved fact that is cited, not quoted.
@@ -453,7 +464,7 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
         "salutation": sal, "org": r.org or "[ORGANIZATION]", "shared": shared_line,
         "name": usable[profile.name], "intro": _end(usable[profile.intro]),
         "laidlaw": _end(usable[profile.laidlaw]) if profile.laidlaw else "",
-        "subject_who": "Laidlaw Scholar at Brown University" if profile.laidlaw else "Brown University Student",
+        "subject_who": SUBJECT_WHO[0] if profile.laidlaw else SUBJECT_WHO[1],
         "credibility": " ".join(frame(f, usable[f], usable) for f in cred_ids),
         "season": cfg.get("season", ""), "call_minutes": cfg.get("call_minutes", "15-20"),
         "availability": profile.availability or "[YOUR TIMES, e.g. Tuesdays and Thursdays after 3 p.m. ET]",
@@ -509,8 +520,10 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{today.isoformat()}-{_slug(who)}-{key}"
     path, i = out_dir / f"{stem}.txt", 2
-    while path.exists():
+    while path.exists() and not out_path:
         path, i = out_dir / f"{stem}-{i}.txt", i + 1
+    if out_path:
+        path = Path(out_path)
     to = r.email if res.channel == "email" else r.profile_url
     head = ["=== DRAFT: not sent. Read it, then copy it into your mail client or LinkedIn yourself. ==="]
     head += [f"CHECK FIRST: {w}" for w in res.warnings]
@@ -526,10 +539,17 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
            "org_id": r.org_id, "to": to, "subject": subject, "facts": res.facts, "tone": tone,
            "salutation": sal, "warnings": res.warnings, "problems": res.problems,
            "cited_not_quoted": shared_ids,
-           "typed": {k: v for k, v in (("why", why), ("point", point)) if v}}
+           "typed": {k: v for k, v in (("why", why), ("point", point)) if v},
+           # For the Reviewer: everything needed to make this draft again, and the hash of what was written.
+           "kind_file": "draft", "made_on": today.isoformat(), "made_hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+           "inputs": {"kind": res.kind, "channel": res.channel, "why": why, "point": point, "when": when,
+                      "suggestions": suggestions, "fact_ids": fact_ids, "salutation": salutation,
+                      "tone": tone, "shared": shared, "why_source": why_source,
+                      "exclude_facts": list(exclude_facts or [])}}
     path.with_suffix(".facts.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     res.path = path
 
-    tracker.record_event(conn, "drafted", person_id=r.person_id, org_id=r.org_id, at=today,
-                         notes=f"{key} draft: {path.name}")
+    if log_event:
+        tracker.record_event(conn, "drafted", person_id=r.person_id, org_id=r.org_id, at=today,
+                             notes=f"{key} draft: {path.name}")
     return res
