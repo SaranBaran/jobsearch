@@ -160,6 +160,40 @@ class RefreshCli(CliBase):
         ok = next(ln for ln in out.splitlines() if ln.startswith("ok-list"))
         self.assertIn("added    1", ok)
         self.assertIn("No pages watched yet", out)          # the watch check runs too
+        self.assertIn("Posting text: fetched", out)         # fetch-text runs after the imports
+
+    def test_refresh_lists_pass_fetches_nothing_and_loads_profile_once(self):
+        from jobsearch.agents import scout_sources
+        sources = [{"name": "ok-list", "url": "https://ok.example/list.md", "format": "markdown_table", "lists": "summer"}]
+        real = scout_sources.import_lists
+        seen = {}
+        def spy(*a, **kw):
+            seen.update(kw)
+            return real(*a, **kw)
+        from jobsearch.agents import scout_profile
+        real_load = scout_profile.load_profile
+        loads = []
+        def counting(*a, **kw):
+            loads.append(1)
+            return real_load(*a, **kw)
+        with mock.patch.dict(settings["scout"], {"list_sources": sources}), \
+                mock.patch.object(scout_fetch, "Fetcher", side_effect=refresh_fetcher), \
+                mock.patch.object(scout_sources, "import_lists", side_effect=spy), \
+                mock.patch.object(scout_profile, "load_profile", side_effect=counting):
+            code, out = self.run_cli("scout", "refresh")
+        self.assertEqual(code, 0)
+        self.assertEqual(seen.get("fetch_limit"), 0)
+        self.assertEqual(len(loads), 1)
+        self.assertIn("Posting text: fetched 1", out)       # fetch-text did the fetching
+        self.assertIn("blocked 0", out)
+
+    def test_fetch_text_and_reclassify_cli(self):
+        code, out = self.run_cli("scout", "fetch-text", "--limit", "3")
+        self.assertEqual(code, 0)
+        self.assertIn("Posting text: fetched 0, failed 0, LinkedIn skipped 0, blocked 0", out)
+        code, out = self.run_cli("scout", "reclassify", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("0 row(s) would change", out)
 
 
 if __name__ == "__main__":

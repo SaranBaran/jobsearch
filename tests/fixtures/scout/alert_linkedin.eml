@@ -1,0 +1,77 @@
+From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>
+To: you@example.com
+Subject: intern: Acme Robotics and 2 more
+Date: Wed, 23 Dec 2026 08:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============8988410429046775022=="
+
+--===============8988410429046775022==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Your job alert for intern
+
+Robotics Research Intern
+Acme Robotics
+Berlin, Germany
+View job: https://www.linkedin.com/comm/jobs/view/1111111111/
+
+Computer Vision Intern
+Brightwater Labs
+London, England, United Kingdom
+View job: https://www.linkedin.com/comm/jobs/view/2222222222/
+
+Software Engineering Intern
+Nimbus Civic Tech
+Amsterdam, North Holland, Netherlands
+View job: https://www.linkedin.com/comm/jobs/view/3333333333/
+
+--===============8988410429046775022==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body>
+<table><tr><td><h2>Your job alert for intern</h2><p>3 new jobs match your pre=
+ferences.</p></td></tr>
+<tr><td>
+<a href=3D"https://www.linkedin.com/comm/jobs/view/1111111111/?trackingId=3Da=
+bc%3D%3D&amp;refId=3Dxyz&amp;lipi=3Durn%3Ali%3Apage"><img src=3D"https://medi=
+a.example.com/logo-1111111111.png" alt=3D"Acme Robotics"></a>
+</td><td>
+<a href=3D"https://www.linkedin.com/comm/jobs/view/1111111111/?trackingId=3Da=
+bc%3D%3D&amp;refId=3Dxyz&amp;lipi=3Durn%3Ali%3Apage" style=3D"color:#0a66c2;f=
+ont-weight:600">Robotics Research Intern</a>
+<p style=3D"font-size:14px">Acme Robotics &middot; Berlin, Germany</p>
+<p style=3D"font-size:12px;color:#666">Actively recruiting</p>
+</td></tr><tr><td>
+<a href=3D"https://www.linkedin.com/comm/jobs/view/2222222222/?trackingId=3Da=
+bc%3D%3D&amp;refId=3Dxyz&amp;lipi=3Durn%3Ali%3Apage"><img src=3D"https://medi=
+a.example.com/logo-2222222222.png" alt=3D"Brightwater Labs"></a>
+</td><td>
+<a href=3D"https://www.linkedin.com/comm/jobs/view/2222222222/?trackingId=3Da=
+bc%3D%3D&amp;refId=3Dxyz&amp;lipi=3Durn%3Ali%3Apage" style=3D"color:#0a66c2;f=
+ont-weight:600">Computer Vision Intern</a>
+<p style=3D"font-size:14px">Brightwater Labs &middot; London, England, United=
+ Kingdom</p>
+<p style=3D"font-size:12px;color:#666">Actively recruiting</p>
+</td></tr><tr><td>
+<a href=3D"https://www.linkedin.com/comm/jobs/view/3333333333/?trackingId=3Da=
+bc%3D%3D&amp;refId=3Dxyz&amp;lipi=3Durn%3Ali%3Apage"><img src=3D"https://medi=
+a.example.com/logo-3333333333.png" alt=3D"Nimbus Civic Tech"></a>
+</td><td>
+<a href=3D"https://www.linkedin.com/comm/jobs/view/3333333333/?trackingId=3Da=
+bc%3D%3D&amp;refId=3Dxyz&amp;lipi=3Durn%3Ali%3Apage" style=3D"color:#0a66c2;f=
+ont-weight:600">Software Engineering Intern</a>
+<p style=3D"font-size:14px">Nimbus Civic Tech &middot; Amsterdam, North Holla=
+nd, Netherlands</p>
+<p style=3D"font-size:12px;color:#666">Actively recruiting</p>
+</td></tr>
+<tr><td><a href=3D"https://www.linkedin.com/comm/jobs/search?keywords=3Dinter=
+n&amp;trk=3Dalert">See all jobs</a></td></tr>
+<tr><td><p>You are receiving Job Alert emails.</p><a href=3D"https://www.link=
+edin.com/comm/psettings/email-unsubscribe?x=3D1">Unsubscribe</a></td></tr>
+</table></body></html>
+
+--===============8988410429046775022==--

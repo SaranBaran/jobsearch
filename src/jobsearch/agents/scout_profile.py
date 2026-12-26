@@ -12,7 +12,7 @@ import yaml
 from ..config import ROOT, settings
 
 EXAMPLE = ROOT / "config" / "scout.example.yaml"
-SIGNALS = ("research", "ngo", "track", "location", "converts", "h1b")
+SIGNALS = ("research", "ngo", "track", "location", "converts", "h1b", "big_tech")
 
 
 def _read(path: Path) -> dict:
@@ -34,7 +34,12 @@ def load_profile(path: Path | None = None) -> dict:
     p["weights"] = {k: {s: float((w.get(k) or {}).get(s, 0.0)) for s in SIGNALS} for k in ("summer", "long")}
     # Long-term US jobs that say they won't sponsor: score multiplied by this (F-1 only).
     p["long_no_sponsor_factor"] = float(p.get("long_no_sponsor_factor", 0.5))
-    p.setdefault("track_order", ["ai_for_good", "cv_robotics_research", "investigative", "other"])
+    # Long-list roles with no technical word at all: score multiplied by this.
+    p["long_no_tech_factor"] = float(p.get("long_no_tech_factor", 0.6))
+    order = p.get("track_order") or ["ai_for_good", "cv_robotics_research", "investigative", "other"]
+    # Groups of equal tracks; a plain name is a group of one.
+    p["track_order"] = [[g] if isinstance(g, str) else list(g) for g in order]
+    p["big_tech"] = [str(x).lower() for x in (p.get("big_tech") or [])]
     pr = p.get("priorities") or {}
     p["priorities"] = {k: str(pr.get(k, "")) for k in ("summer", "long")}
     return p

@@ -33,7 +33,7 @@ class ProfileTests(unittest.TestCase):
             self.assertIn(k, p)
         for lst in ("summer", "long"):
             w = p["weights"][lst]
-            self.assertEqual(set(w), {"research", "ngo", "track", "location", "converts", "h1b"})
+            self.assertEqual(set(w), {"research", "ngo", "track", "location", "converts", "h1b", "big_tech"})
             self.assertTrue(all(isinstance(v, float) and v >= 0 for v in w.values()))
 
     def test_profile_missing_falls_back(self):

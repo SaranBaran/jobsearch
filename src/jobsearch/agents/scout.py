@@ -10,6 +10,7 @@ keyword and place lists come from config/settings.toml [scout].
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 # ---------- keyword matching ----------
 
@@ -198,6 +199,21 @@ def _authorized(location: str, profile: dict, geo: dict) -> bool:
 _ORDER = {"ok": 0, "check": 1, "skip": 2}
 
 
+# "3+ years of relevant experience", "minimum of 4 years experience" (3 years or more).
+_YEARS = re.compile(r"(?<![\d\-\u2013])(?:(\d+)\s*(?:-|\u2013|to)\s*)?(\d+)\s*\+?\s*(?:years?|yrs)\b(?:\s+\w+){0,3}?\s+experience", re.I)
+# "We have 10 years of experience helping clients" is about the company, not the applicant.
+_ABOUT_US = re.compile(r"(?:we have|we've|our|with over)(?:\s+\w+){0,2}\s*$", re.I)
+
+
+def years_required(text: str) -> str | None:
+    """The phrase asking for 3+ years of experience (a range counts by its lower bound), else None."""
+    for m in _YEARS.finditer(text):
+        lower = int(m.group(1) or m.group(2))
+        if lower >= 3 and not _ABOUT_US.search(text[max(0, m.start() - 30):m.start()]):
+            return " ".join(m.group(0).split())
+    return None
+
+
 def screen(p: dict, lst: str, profile: dict, cfg: dict) -> tuple[str, str, list[str]]:
     """('ok' | 'check' | 'skip', the sentence that caused it, notes) for one list."""
     geo = cfg.get("geo") or {}
@@ -255,6 +271,14 @@ def screen(p: dict, lst: str, profile: dict, cfg: dict) -> tuple[str, str, list[
     for ph in hits(text, _scr(cfg, "other_term_summer" if lst == "summer" else "other_term_long")):
         found.append(("check", _sentence(text, ph)))
         break
+    if lst == "long":
+        # Long list only: senior titles and 3+ years of experience are out of reach for an intern-level search.
+        t = hits(p.get("title") or "", _scr(cfg, "senior_titles"))
+        if t:
+            found.append(("skip", p.get("title") or t[0]))
+        yrs = years_required(text)
+        if yrs:
+            found.append(("skip", yrs))
     if lst == "long" and p.get("paid") == "no":
         found.append(("check", "unpaid long-term role"))
     # A posting that says it sponsors (and nowhere says it won't) needs no generic "sponsorship" check.
@@ -278,15 +302,36 @@ _TIER_VALUE = {1: 1.0, 2: 0.66, 3: 0.33}
 NGO_TYPES = {"nonprofit", "non-profit", "ngo", "foundation", "charity"}
 
 
+def _groups(profile: dict) -> list[list[str]]:
+    """track_order as groups of equal tracks (a plain name, as in hand-made profiles, is a group of one)."""
+    return [[g] if isinstance(g, str) else list(g) for g in profile.get("track_order", [])]
+
+
+def track_rank(profile: dict, track: str) -> int:
+    """Index of the group holding the track (tracks in one group rank the same)."""
+    for i, g in enumerate(_groups(profile)):
+        if track in g:
+            return i
+    return len(_groups(profile))
+
+
 def best_track(text: str, profile: dict, cfg: dict) -> tuple[str, int]:
-    order = [t for t in profile.get("track_order", []) if t != "other"]
     tracks = cfg.get("tracks") or {}
     best, best_n = "other", 0
-    for t in order:                            # ties: earlier in track_order wins
-        n = len(hits(text, tracks.get(t, [])))
-        if n > best_n:
-            best, best_n = t, n
+    for group in _groups(profile):
+        for t in group:
+            if t == "other":
+                continue
+            n = len(hits(text, tracks.get(t, [])))
+            if n > best_n:                     # ties: earlier group, then earlier in the group
+                best, best_n = t, n
     return best, best_n
+
+
+def is_big_tech(org: str, profile: dict) -> bool:
+    """True when the normalized org equals or starts with a big_tech name (whole words)."""
+    o = _norm(org)
+    return bool(o) and any(o == b or o.startswith(b + " ") for b in map(_norm, profile.get("big_tech") or []) if b)
 
 
 def _offers_h1b(text: str, cfg: dict) -> bool:
@@ -322,17 +367,18 @@ def rule_score(p: dict, lst: str, profile: dict, cfg: dict, h1b_approvals: int |
     if track == "other":
         track_v = 0.1
     else:
-        idx = profile["track_order"].index(track)
-        track_v = _TRACK_VALUE[min(idx, 3)] * min(1.0, t_n / 2)
+        track_v = _TRACK_VALUE[min(track_rank(profile, track), 3)] * min(1.0, t_n / 2)
     tier = location_tier(p.get("location") or "", profile["location_tiers"][lst], geo)
     location = _TIER_VALUE.get(tier, 0.0)
     converts = 1.0 if p.get("converts") else 0.0
     h1b, h1b_src = h1b_signal(text, cfg, h1b_approvals)
 
-    s = {"research": research, "ngo": ngo, "track": track_v, "location": location, "converts": converts, "h1b": h1b}
+    big_tech = 1.0 if is_big_tech(p.get("org") or "", profile) else 0.0
+    s = {"research": research, "ngo": ngo, "track": track_v, "location": location, "converts": converts, "h1b": h1b,
+         "big_tech": big_tech}
     w = profile["weights"][lst]
     total_w = sum(w.values())
-    score = 10 * sum(w[k] * s[k] for k in s) / total_w if total_w else 0.0
+    score = 10 * sum(w.get(k, 0.0) * s[k] for k in s) / total_w if total_w else 0.0
     # Long-term US jobs that say they won't sponsor: an F-1 holder gets OPT only, no H-1B later.
     penalty = None
     no_sp = hits(text, _scr(cfg, "us_no_sponsor"))
@@ -341,6 +387,15 @@ def rule_score(p: dict, lst: str, profile: dict, cfg: dict, h1b_approvals: int |
         factor = float(profile.get("long_no_sponsor_factor", 0.5))
         score *= factor
         penalty = {"factor": factor, "why": _sentence(text, no_sp[0])}
+    # Long list: a role with no technical word at all is demoted.
+    no_tech = None
+    if lst == "long":
+        tech = (_sig(cfg, "tech") + _sig(cfg, "generic") + _sig(cfg, "research")
+                + [w for ws in (cfg.get("tracks") or {}).values() for w in ws])
+        if not hits(text, tech):
+            factor = float(profile.get("long_no_tech_factor", 0.6))
+            score *= factor
+            no_tech = {"factor": factor}
     score = round(score, 1)
     parts = {
         "research": {"value": round(research, 2), "words": r_hits},
@@ -349,8 +404,10 @@ def rule_score(p: dict, lst: str, profile: dict, cfg: dict, h1b_approvals: int |
         "location": {"value": location, "tier": tier},
         "converts": {"value": converts},
         "h1b": {"value": h1b, "source": h1b_src, "approvals": h1b_approvals},
+        "big_tech": {"value": big_tech},
         "no_text": not body.strip(),
         "penalty": penalty,
+        "no_tech": no_tech,
         "score": score,
     }
     return score, parts
@@ -367,6 +424,25 @@ from .. import tracker
 from .scout_fetch import Posting, normalize_url
 
 _LEGAL = r"\b(inc|llc|corp|corporation|co|ltd|lp|plc|gmbh|ag|sa|the)\b"
+
+
+def title_matches(title: str, cfg: dict) -> bool:
+    """True when the title has a track, research or NGO word."""
+    words = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
+    words += _sig(cfg, "research") + _sig(cfg, "ngo")
+    return bool(hits(title, words))
+
+
+def job_kind(title: str, text: str, cfg: dict) -> str | None:
+    """'target' (title or body shows a track), 'generic' (plain engineering title), or None."""
+    if title_matches(title, cfg):
+        return "target"
+    track_words = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
+    if len(hits(text or "", track_words)) >= 2:
+        return "target"
+    if hits(title, _sig(cfg, "generic")):
+        return "generic"
+    return None
 
 
 def _norm(s: str) -> str:
@@ -416,7 +492,8 @@ def save_posting(conn: sqlite3.Connection, p: Posting, *, lists: str | None = No
         old = d["hard"]
         if (p.text or "").strip() and not (old["posting_text"] or "").strip():
             tracker._set(conn, "opportunities", old["id"], tracker.OPP_FIELDS,
-                         {"posting_text": p.text, "term": detect_term(f"{p.title}\n{p.text}")})
+                         {"posting_text": p.text, "term": detect_term(f"{p.title}\n{p.text}"),
+                          "kind": job_kind(p.title, p.text, cfg)})
             conn.commit()
             write_posting_file(postings_dir, old["id"], p)
             return SaveResult(old["id"], "filled_text", old["id"])
@@ -431,7 +508,7 @@ def save_posting(conn: sqlite3.Connection, p: Posting, *, lists: str | None = No
         paid=detect_paid(p.text, cfg), source=p.source, source_url=url, ats=p.ats, external_id=p.external_id,
         posting_text=p.text or None, dedupe_key=key, term=detect_term(f"{p.title}\n{p.text}"),
         dupe_of=d["possible"]["id"] if d["possible"] is not None else None,
-        notes=p.sponsorship_hint)
+        notes=p.sponsorship_hint, kind=job_kind(p.title, p.text, cfg))
     conn.commit()
     write_posting_file(postings_dir, opp_id, p)
     if d["possible"] is not None:
@@ -448,6 +525,29 @@ def set_lists(conn: sqlite3.Connection, opp_id: int, lists: str) -> None:
         raise KeyError(opp_id)
     tracker._set(conn, "opportunities", opp_id, tracker.OPP_FIELDS, {"lists": lists, "lists_manual": 1})
     conn.commit()
+
+
+def reclassify(conn: sqlite3.Connection, cfg: dict, *, dry_run: bool) -> list[tuple[int, str, str]]:
+    """Re-decide the list of ReliefWeb / 80,000 Hours rows (never ones you set by hand), using the feed
+    hint: an internship title -> summer, a "summer" title is left to classify_lists, the rest -> long.
+    Returns (id, old lists, new lists) for the rows that change."""
+    from .scout_sources import _feed_hint
+    out = []
+    rows = conn.execute("SELECT id, title, posting_text, lists, source_url FROM opportunities "
+                        "WHERE lists_manual = 0 AND source_url IS NOT NULL").fetchall()
+    for r in rows:
+        host = (urlparse(r["source_url"]).hostname or "").lower()
+        if host not in ("reliefweb.int", "jobs.80000hours.org"):
+            continue
+        hint = _feed_hint(r["title"], bool(hits(r["title"], ["intern", "internship"])))
+        new = norm_lists(classify_lists(r["title"], r["posting_text"] or "", hint, cfg)[0])
+        if new != r["lists"]:
+            out.append((r["id"], r["lists"], new))
+            if not dry_run:
+                tracker._set(conn, "opportunities", r["id"], tracker.OPP_FIELDS, {"lists": new})
+    if out and not dry_run:
+        conn.commit()
+    return out
 
 
 # ======================================================================
@@ -482,6 +582,7 @@ class Ranked:
     dupe_of: int | None
     no_text: bool
     h1b_note: str | None
+    kind: str | None = None
 
 
 _CLOSED = ("rejected", "offer")
@@ -542,8 +643,9 @@ def rank(conn: sqlite3.Connection, lst: str, profile: dict, cfg: dict, *, includ
                  and l["prompt_hash"] == pkey)
         final = float(l["score"]) if fresh else score
         fit = final if (lst == "summer" or "summer" not in row_lists) else r["fit_score"]
+        kind = job_kind(r["title"], r["posting_text"] or "", cfg)   # always fresh: the text may have arrived since
         if write:
-            tracker._set(conn, "opportunities", r["id"], tracker.OPP_FIELDS, {
+            tracker._set(conn, "opportunities", r["id"], tracker.OPP_FIELDS, {"kind": kind,
                 "screen": screens[worst_list][0], "screen_why": screens[worst_list][1], "rule_score": score,
                 "score_parts": json.dumps(old), "track": parts["track"]["name"], "fit_score": fit,
                 "term": r["term"] or detect_term(f"{r['title']}\n{r['posting_text'] or ''}") or None})
@@ -555,7 +657,7 @@ def rank(conn: sqlite3.Connection, lst: str, profile: dict, cfg: dict, *, includ
             llm_score=float(l["score"]) if fresh else None, llm_track=l["track"] if fresh else None,
             llm_why=l["why"] if fresh else None, final=final, converts=bool(r["converts"]),
             dupe_of=r["dupe_of"], no_text=parts["no_text"],
-            h1b_note=_h1b_note(parts, label, f"{p['title']}\n{p['text']}", cfg)))
+            h1b_note=_h1b_note(parts, label, f"{p['title']}\n{p['text']}", cfg), kind=kind))
     if write:
         conn.commit()
     out.sort(key=lambda x: (x.screen == "skip", -x.final, x.id))

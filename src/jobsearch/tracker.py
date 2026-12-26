@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .config import settings
 
@@ -33,7 +33,7 @@ OPP_FIELDS = {"org_id", "title", "level", "location", "deadline", "url", "track"
               # stage 5 (Scout)
               "lists", "lists_manual", "converts", "paid", "source", "source_url", "ats", "external_id",
               "posting_text", "term", "screen", "screen_why", "rule_score", "score_parts", "dupe_of",
-              "dedupe_key", "fetch_failed_at"}
+              "dedupe_key", "fetch_failed_at", "kind"}
 
 
 def iso(d) -> str | None:
@@ -263,3 +263,19 @@ def find_opportunity_dupes(conn, source_url: str | None, ats: str | None, extern
         possible = conn.execute("SELECT * FROM opportunities WHERE dedupe_key = ? ORDER BY id LIMIT 1",
                                 (dedupe_key,)).fetchone()
     return {"hard": hard, "possible": possible}
+
+
+# ---------- scout widening: Gmail alert read position ----------
+
+def get_mail_state(conn, account: str):
+    """The last alert-email UID read for this account and the mailbox UIDVALIDITY it belongs to (or None)."""
+    return conn.execute("SELECT * FROM mail_state WHERE account = ?", (account,)).fetchone()
+
+
+def set_mail_state(conn, account: str, last_uid: int | None, uidvalidity: int | None) -> None:
+    conn.execute(
+        "INSERT INTO mail_state (account, last_uid, uidvalidity, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(account) DO UPDATE SET last_uid = excluded.last_uid, uidvalidity = excluded.uidvalidity, "
+        "updated_at = excluded.updated_at",
+        (account, last_uid, uidvalidity, datetime.now().isoformat(timespec="seconds")))
+    conn.commit()

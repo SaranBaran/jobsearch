@@ -108,6 +108,39 @@ python -m jobsearch scout set 12 --list both       # fix a list by hand
 - uscis.gov blocks automated downloads, so download the Employer Data Hub CSV in a browser and use `--file`.
 - Web: `python -m jobsearch serve`, then open `/scout` (Summer / Long-term tabs).
 
+### Gmail job alerts (read-only)
+`scout alerts` reads job-alert emails (e.g. LinkedIn's) in your Gmail and adds their jobs; `scout refresh` runs
+it after the lists. It opens the inbox read-only (IMAP EXAMINE, messages fetched with BODY.PEEK, so they stay
+unread) and has no code that sends, moves or deletes mail. LinkedIn links are stored, never opened: the job is
+looked up on the company's public Greenhouse / Lever / Ashby board, and that link and text are used when found.
+
+Set up (once):
+1. Turn on 2-Step Verification: myaccount.google.com → Security → 2-Step Verification.
+2. Create an app password: myaccount.google.com → Security → 2-Step Verification → App passwords
+   (name it `jobsearch`). Google shows 16 letters once.
+3. Store it in the macOS Keychain. With `-w` last and no value, `security` asks for the password, so it is not
+   in your shell history:
+   ```bash
+   security add-generic-password -s jobsearch-gmail -a you@example.com -w
+   ```
+4. In `data/scout.yaml` (gitignored) set `gmail_address: you@example.com` and
+   `alert_senders: [jobalerts-noreply@linkedin.com]`.
+
+```bash
+python -m jobsearch scout alerts --dry-run         # counts + sample, saves nothing
+python -m jobsearch scout alerts                   # first run looks back 14 days (--days N), then only new mail
+```
+The read position is kept per account, not per sender, so a sender added to `alert_senders` later only gets
+mail that arrives after that.
+The password is read from the Keychain at login and never printed, logged or saved by the app. A wrong or
+revoked password prints `Gmail login failed: check or recreate the app password`.
+
+Revoke access: myaccount.google.com → Security → 2-Step Verification → App passwords → delete `jobsearch`
+(this cuts the app off at once), then remove the stored copy:
+```bash
+security delete-generic-password -s jobsearch-gmail -a you@example.com
+```
+
 ## People finder: 5 people + 1 recruiter a day (stage 5b)
 
 Copy `config/people.example.yaml` to `data/people.yaml` (gitignored) and set your OpenAlex topics, the team

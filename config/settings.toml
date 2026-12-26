@@ -84,12 +84,17 @@ ai_for_good = ["AI for good", "social good", "social impact", "public interest",
 cv_robotics_research = ["computer vision", "machine vision", "vision-language", "perception", "robotics", "robot",
                         "robots", "manipulation", "SLAM", "ROS", "autonomy", "autonomous", "3D", "point cloud",
                         "segmentation", "image processing", "image segmentation", "imaging", "video understanding",
-                        "embodied", "reinforcement learning", "control systems", "robot control", "sensor fusion"]
+                        "embodied", "reinforcement learning", "control systems", "robot control", "sensor fusion",
+                        "computer graphics", "graphics", "rendering", "neural rendering", "physical AI",
+                        "embodied AI", "3D vision"]
 investigative = ["OSINT", "open source intelligence", "open-source intelligence", "investigative", "investigation",
                  "investigations", "forensic", "fact-checking", "geolocation", "satellite imagery", "journalism",
                  "disinformation", "human rights documentation", "accountability"]
 
 [scout.signals]
+# Generic engineering titles: kept only from big_tech orgs or sources with allow_generic = true.
+generic = ["software engineer", "software engineering", "software developer", "SWE", "C++", "backend", "back-end",
+           "frontend", "front-end", "full stack", "full-stack", "developer", "engineering intern", "engineer intern"]
 research = ["research", "researcher", "lab", "labs", "laboratory", "paper", "papers", "publication", "publications",
             "PI", "fellowship", "thesis", "research assistant", "scientist", "academic"]
 ngo = ["nonprofit", "non-profit", "NGO", "NGOs", "humanitarian", "human rights", "charity",
@@ -103,10 +108,14 @@ paid_yes = ["stipend", "salary", "paid internship", "compensation", "per hour", 
             "EUR", "USD", "GBP", "CHF", "competitive pay"]
 summer_words = ["summer 2027", "summer", "intern", "internship", "research assistant", "fellowship",
                 "summer program", "co-op"]
+# Extra words that make a role technical (added to track, research and generic words); long list no-tech demotion.
+tech = ["engineer", "engineering", "data", "machine learning", "software", "developer", "scientist", "technical", "AI", "ML"]
 long_words = ["full-time", "full time", "new grad", "new graduate", "graduate program", "2028 start",
               "permanent", "entry level", "entry-level", "early career"]
 
 [scout.screen]
+# Long list only: titles that mean a senior role (whole word, title only).
+senior_titles = ["Senior", "Sr.", "Sr", "Manager", "Director", "Head of", "Principal", "Lead", "Staff", "VP", "Chief"]
 skip = ["must be a U.S. citizen", "must be a US citizen", "U.S. citizenship is required", "US citizenship required",
         "U.S. persons only", "US persons only", "active security clearance", "security clearance is required",
         "security clearance required", "must hold a security clearance", "must have a security clearance",
@@ -157,7 +166,7 @@ europe = ["poland", "warsaw", "czech", "prague", "hungary", "budapest", "greece"
           "europe", "eu"]
 
 # Public job lists (`scout lists` / `scout refresh`).
-# format: simplify_json | markdown_table | jobdrop_html | reliefweb_rss | 80k_algolia.
+# format: simplify_json | markdown_table | jobdrop_html | reliefweb_rss | 80k_algolia | yc_jobs.
 # lists: summer | long | auto (auto: each row's own hint, e.g. "Internship" -> summer).
 [[scout.list_sources]]
 name = "simplify-summer-2027"
@@ -325,6 +334,29 @@ url = "https://jobs.80000hours.org/"
 format = "80k_algolia"
 lists = "auto"
 facetFilters = [["tags_exp_required:Entry-level", "tags_role_type:Internship", "tags_role_type:Fellowship"]]
+
+# Y Combinator startups: public pages, robots allow /jobs; applying needs a Work at a Startup account, so
+# auto-submit (stage 10) will stop on these. Internship type -> summer, rest -> long.
+[[scout.list_sources]]
+name = "yc-internships"
+url = "https://www.ycombinator.com/internships"
+format = "yc_jobs"
+lists = "auto"
+allow_generic = true
+
+[[scout.list_sources]]
+name = "yc-software-engineer"
+url = "https://www.ycombinator.com/jobs/role/software-engineer"
+format = "yc_jobs"
+lists = "auto"
+allow_generic = true
+
+[[scout.list_sources]]
+name = "yc-science"
+url = "https://www.ycombinator.com/jobs/role/science"
+format = "yc_jobs"
+lists = "auto"
+allow_generic = true
 
 [llm]
 # Any OpenAI-compatible server (Ollama, LM Studio). Optional: the Scout works without it.

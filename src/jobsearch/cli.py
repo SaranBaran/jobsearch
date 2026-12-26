@@ -88,8 +88,15 @@ def main(argv=None) -> int:
     p = ssub.add_parser("lists", help="import from the public GitHub job lists")
     p.add_argument("--days", type=int, default=30, help="only rows posted in the last N days (0 = all)")
     p.add_argument("--dry-run", action="store_true", help="show counts and a sample, save nothing")
-    p = ssub.add_parser("refresh", help="every source: public lists, feeds, job boards, then watched pages")
+    p = ssub.add_parser("alerts", help="read job-alert emails in Gmail (read-only) and add their jobs")
+    p.add_argument("--dry-run", action="store_true", help="show counts and a sample, save nothing")
+    p.add_argument("--days", type=int, default=14, help="first run (or after a mailbox reset): look back N days")
+    p = ssub.add_parser("refresh", help="every source: public lists, feeds, job boards, Gmail alerts, then watched pages")
     p.add_argument("--days", type=int, default=0, help="only rows posted in the last N days")
+    p = ssub.add_parser("fetch-text", help="fetch posting text for saved rows without it, best first")
+    p.add_argument("--limit", type=int, help=f"how many pages to fetch (default {scout_sources_limit()})")
+    p = ssub.add_parser("reclassify", help="re-decide summer/long for ReliefWeb and 80,000 Hours rows")
+    p.add_argument("--dry-run", action="store_true", help="show the changes, save nothing")
     p = ssub.add_parser("watch", help="check watched program pages for changes")
     p.add_argument("--add", metavar="URL", help="add a page to data/watch.yaml"); p.add_argument("--name")
     p = ssub.add_parser("h1b-update", help="load USCIS H-1B Employer Data Hub counts")
@@ -361,7 +368,7 @@ def _print_ranked(rows, lst):
     if not rows:
         print("  (nothing yet)")
         return
-    print(f"{'id':>4}  {'score':<11} {'track':<10} {'screen':<6} {'org':<22} {'title':<36} {'loc':<18} notes")
+    print(f"{'id':>4}  {'score':<11} {'K':<1} {'track':<10} {'screen':<6} {'org':<22} {'title':<36} {'loc':<18} notes")
     short = {"ai_for_good": "ai4good", "cv_robotics_research": "cv_robot", "investigative": "investig", "other": "other"}
     for r in rows:
         score = f"{r.final:.1f}" + (f" (r {r.rule_score:.1f})" if r.llm_score is not None and r.llm_score != r.rule_score else "")
@@ -378,7 +385,8 @@ def _print_ranked(rows, lst):
             notes.append(r.h1b_note[:60])
         if r.llm_track and r.llm_track != r.track:
             notes.append(f"llm track: {short.get(r.llm_track, r.llm_track)}")
-        print(f"{r.id:>4}  {score:<11} {short.get(r.track, r.track):<10} {r.screen:<6} {(r.org or '-')[:22]:<22} "
+        k = {"target": "T", "generic": "G"}.get(r.kind, "-")
+        print(f"{r.id:>4}  {score:<11} {k:<1} {short.get(r.track, r.track):<10} {r.screen:<6} {(r.org or '-')[:22]:<22} "
               f"{r.title[:36]:<36} {(r.location or '-')[:18]:<18} {' / '.join(notes)}")
 
 
@@ -404,6 +412,48 @@ def _check_watch(conn, cfg, watch_path) -> int:
                 print(f"   + {ln[:120]}")
             for u, t in r.new_links:
                 print(f"   new link: {t}  {u}")
+    return 0
+
+
+def scout_sources_limit() -> int:
+    from .agents.scout_sources import FETCH_LIMIT
+    return FETCH_LIMIT
+
+
+def _fetch_text(conn, scout_sources, scout_fetch, cfg, postings_dir, limit, profile=None) -> None:
+    """Fetch posting text for saved rows that have none (scout fetch-text / the end of scout refresh)."""
+    from .agents.scout_profile import load_profile
+    rep = scout_sources.fetch_text_priority(conn, scout_fetch.Fetcher(), profile or load_profile(), cfg,
+                                            postings_dir=postings_dir, limit=scout_sources.FETCH_LIMIT if limit is None else limit)
+    print(f"Posting text: fetched {rep['fetched']}, failed {rep['failed']}, "
+          f"LinkedIn skipped {rep['skipped_linkedin']}, blocked {rep['blocked']}")
+
+
+def _alerts(conn, cfg, postings_dir, *, dry_run: bool, days: int, profile=None) -> int:
+    """Gmail job alerts (scout alerts / scout refresh). Read-only; every problem is one line, never a traceback."""
+    from .agents import mail_alerts, scout_fetch
+    from .agents.scout_profile import load_profile
+    profile = profile or load_profile()
+    account = str(profile.get("gmail_address") or "").strip()
+    if not account or account.endswith("@example.com"):     # empty, or the example profile's placeholder
+        print("Gmail alerts: skipped; set gmail_address in data/scout.yaml (see README, Gmail job alerts).")
+        return 1
+    if not profile.get("alert_senders"):
+        print("Gmail alerts: skipped; add alert_senders in data/scout.yaml (e.g. jobalerts-noreply@linkedin.com).")
+        return 1
+    try:
+        rep = mail_alerts.run_alerts(conn, account, profile, cfg, imap_factory=mail_alerts.connect_gmail,
+                                     fetcher=scout_fetch.Fetcher(), postings_dir=postings_dir,
+                                     dry_run=dry_run, days=days)
+    except mail_alerts.MailError as e:      # messages are written to hold no password
+        print(f"Gmail alerts: {e}")
+        return 1
+    print(f"Gmail alerts: emails {rep['emails']}, jobs {rep['jobs']}, added {rep['added']}, "
+          f"found on a job board {rep['ats_matched']}, unreadable emails {rep['unparsed']}")
+    if dry_run:
+        print("Dry run, nothing saved. Sample:")
+        for p in rep["sample"]:
+            print(f"  {p.org[:24]:<24} {p.title[:44]:<44} {p.location[:24]}")
     return 0
 
 
@@ -457,8 +507,12 @@ def _scout(conn, a) -> int:
 
     if a.scout_cmd in ("lists", "refresh"):
         dry = getattr(a, "dry_run", False)
+        profile = load_profile()                       # once per run (it warns when the example profile is used)
+        # refresh: fetch-text below does all the fetching, in priority order, so the lists pass fetches none.
+        extra_kw = {"fetch_limit": 0} if a.scout_cmd == "refresh" else {}
         rep = scout_sources.import_lists(conn, scout_fetch.Fetcher(), cfg.get("list_sources", []), cfg,
-                                         days=a.days or None, dry_run=dry, postings_dir=postings_dir)
+                                         days=a.days or None, dry_run=dry, postings_dir=postings_dir,
+                                         big_tech=profile["big_tech"], **extra_kw)
         for name, st in rep["per_source"].items():
             extra = f"  FAILED: {st['error']}" if "error" in st else ""
             print(f"{name:<30} rows {st['rows']:>5}  kept {st['kept']:>4}  added {st['added']:>4}  "
@@ -469,8 +523,25 @@ def _scout(conn, a) -> int:
                 print(f"  {p.org[:24]:<24} {p.title[:44]:<44} {p.location[:24]}")
         if a.scout_cmd == "lists":
             return 0
+        if not dry:
+            _alerts(conn, cfg, postings_dir, dry_run=False, days=14, profile=profile)   # a problem prints one line; refresh goes on
+            _fetch_text(conn, scout_sources, scout_fetch, cfg, postings_dir, None, profile)
         print()
         return _check_watch(conn, cfg, watch_path)
+
+    if a.scout_cmd == "alerts":
+        return _alerts(conn, cfg, postings_dir, dry_run=a.dry_run, days=a.days)
+
+    if a.scout_cmd == "fetch-text":
+        _fetch_text(conn, scout_sources, scout_fetch, cfg, postings_dir, a.limit)
+        return 0
+
+    if a.scout_cmd == "reclassify":
+        changes = scout.reclassify(conn, cfg, dry_run=a.dry_run)
+        for i, old, new in changes:
+            print(f"#{i}: {old} -> {new}")
+        print(f"{len(changes)} row(s) {'would change' if a.dry_run else 'changed'}.")
+        return 0
 
     if a.scout_cmd == "watch":
         if a.add:

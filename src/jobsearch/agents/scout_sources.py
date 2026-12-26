@@ -14,9 +14,10 @@ import xml.etree.ElementTree as ET
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urljoin
 
 from . import scout
-from .scout_fetch import Blocked, FetchError, Posting, fetch_posting, normalize_url
+from .scout_fetch import Blocked, FetchError, Posting, fetch_posting, is_linkedin, normalize_url
 from .. import tracker
 
 FETCH_LIMIT = 40          # posting pages fetched per run; later runs fill in the rest
@@ -234,15 +235,57 @@ def fetch_80k(fetcher, page_url: str, query: dict) -> list[Posting]:
     return out
 
 
-def _title_matches(title: str, cfg: dict) -> bool:
-    words = [w for ws in (cfg.get("tracks") or {}).values() for w in ws]
-    words += list((cfg.get("signals") or {}).get("research", [])) + list((cfg.get("signals") or {}).get("ngo", []))
-    return bool(scout.hits(title, words))
+def parse_yc_jobs(page_html: str) -> list[Posting]:
+    """Y Combinator job pages (/jobs/role/..., /internships). The page carries its data as HTML-escaped JSON in
+    a data-page attribute. Unofficial: if the page changes, this raises ValueError and the source is skipped."""
+    m = re.search(r'data-page="([^"]*)"', page_html)
+    if not m:
+        raise ValueError("YC page changed: no data-page attribute")
+    try:
+        jobs = json.loads(html.unescape(m.group(1)))["props"]["jobPostings"]
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("YC page changed: no jobPostings in data-page")
+    if not isinstance(jobs, list):
+        raise ValueError("YC page changed: jobPostings is not a list")
+    out: list[Posting] = []
+    for j in jobs:
+        if not isinstance(j, dict):
+            continue
+        title, path = (j.get("title") or "").strip(), (j.get("url") or "").strip()
+        if not title or not path:
+            continue
+        exp = (j.get("minExperience") or "").strip()
+        if "year" in exp:
+            exp += " experience"                 # "6+ years experience": the form the Scout's years rule reads
+        parts = [j.get("companyOneLiner"), ", ".join(j.get("skills") or []),
+                 f"Minimum experience: {exp}" if exp else "", j.get("salaryRange")]
+        visa = (j.get("visa") or "").strip()
+        hint = f"Visa: {visa}" if visa else None
+        if visa == "US citizen/visa only":
+            hint += "; no visa sponsorship"      # wording the Scout's us_no_sponsor screen recognises
+        out.append(Posting(org=(j.get("companyName") or "").strip(), title=title,
+                           location=(j.get("location") or "").strip(),
+                           url=urljoin("https://www.ycombinator.com", path),
+                           text="\n".join(x for x in parts if x), source="list", sponsorship_hint=hint,
+                           lists_hint="summer" if "Intern" in (j.get("type") or "") else "long"))
+    return out
+
+
+def keep_row(p: Posting, src: dict, cfg: dict, big_tech: list[str]) -> bool:
+    """Which rows to save. Long-list rows: all. Summer rows: a track/research/NGO title, or a generic
+    engineering title from a big_tech org or a source marked allow_generic."""
+    if p.lists_hint != "summer":
+        return True
+    if scout.title_matches(p.title, cfg):
+        return True
+    if scout.job_kind(p.title, "", cfg) == "generic":
+        return bool(src.get("allow_generic")) or scout.is_big_tech(p.org, {"big_tech": big_tech})
+    return False
 
 
 def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: dict, *, days: int | None,
                  dry_run: bool, postings_dir: Path, fetch_limit: int = FETCH_LIMIT,
-                 today: str | None = None) -> dict:
+                 today: str | None = None, big_tech: list[str] = ()) -> dict:
     """Pull every source, keep the matching rows, save new ones (with posting text up to fetch_limit)."""
     since = None
     if days:
@@ -262,6 +305,8 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
                 rows = parse_simplify_json(fetcher.get_json(src["url"]), lists)
             elif fmt == "80k_algolia":
                 rows = fetch_80k(fetcher, src["url"], src)
+            elif fmt == "yc_jobs":
+                rows = parse_yc_jobs(fetcher.get_text(src["url"]))
             elif fmt == "reliefweb_rss":
                 rows = parse_reliefweb_rss(fetcher.get_text(src["url"]))
             elif fmt == "jobdrop_html":
@@ -279,7 +324,7 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
                 continue
             if lists != "auto":
                 p.lists_hint = lists
-            if p.lists_hint == "summer" and not _title_matches(p.title, cfg):
+            if not keep_row(p, src, cfg, list(big_tech)):
                 continue
             stats["kept"] += 1
             if len(report["sample"]) < 10:
@@ -311,3 +356,61 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
             else:
                 stats["dupes"] += 1
     return report
+
+
+def fetch_text_priority(conn: sqlite3.Connection, fetcher, profile: dict, cfg: dict, *, postings_dir: Path,
+                        limit: int = FETCH_LIMIT) -> dict:
+    """Fill in posting text for rows that have a link but no text, most promising first:
+    summer before long, better location tier first (none last), target before generic,
+    higher rule_score, then id. Same retry rule as import_lists (a failure waits RETRY_DAYS).
+    Recomputes `kind` once the text is there."""
+    geo = cfg.get("geo") or {}
+    tiers = profile.get("location_tiers") or {}
+    rows = conn.execute(
+        "SELECT * FROM opportunities WHERE url IS NOT NULL AND url != '' "
+        "AND coalesce(trim(posting_text), '') = '' AND status NOT IN ('rejected', 'offer')").fetchall()
+    # LinkedIn links are never fetched; count them so the report can say so, but keep them out of the queue.
+    linkedin = [r for r in rows if is_linkedin(r["url"])]
+    rows = [r for r in rows if not is_linkedin(r["url"])]
+    retry_after = (datetime.now() - timedelta(days=RETRY_DAYS)).isoformat(timespec="seconds")
+    rep = {"fetched": 0, "failed": 0, "skipped_linkedin": len(linkedin), "blocked": 0}
+
+    def key(r):
+        summer = "summer" in (r["lists"] or "summer").split(",")
+        tier = scout.location_tier(r["location"] or "", tiers.get("summer" if summer else "long") or [], geo)
+        return (0 if summer else 1, tier if tier is not None else 99, 0 if r["kind"] == "target" else 1,
+                -(r["rule_score"] or 0), r["id"])
+
+    budget = limit
+    for r in sorted(rows, key=key):
+        if budget <= 0:
+            break
+        if r["fetch_failed_at"] and r["fetch_failed_at"] >= retry_after:
+            continue
+        failed = False
+        try:
+            got = fetch_posting(r["url"], fetcher)
+            budget -= 1
+        except Blocked:
+            rep["blocked"] += 1                    # refused (robots.txt etc.) before any request: uses no budget
+            continue
+        except FetchError:
+            budget -= 1
+            failed = True
+        if failed:
+            rep["failed"] += 1
+            tracker._set(conn, "opportunities", r["id"], tracker.OPP_FIELDS,
+                         {"fetch_failed_at": datetime.now().isoformat(timespec="seconds")})
+            conn.commit()
+            continue
+        fields = {"posting_text": got.text, "term": scout.detect_term(f"{r['title']}\n{got.text}"),
+                  "kind": scout.job_kind(r["title"], got.text, cfg)}
+        if got.deadline and not r["deadline"]:
+            fields["deadline"] = got.deadline
+        tracker._set(conn, "opportunities", r["id"], tracker.OPP_FIELDS, fields)
+        conn.commit()
+        org = conn.execute("SELECT name FROM organizations WHERE id = ?", (r["org_id"],)).fetchone()
+        scout.write_posting_file(postings_dir, r["id"], Posting(org=org["name"] if org else "", title=r["title"], location=r["location"] or "",
+                                                               url=r["url"], text=got.text))
+        rep["fetched"] += 1
+    return rep
