@@ -2,11 +2,11 @@
 import sqlite3
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from jobsearch import db
-from jobsearch.agents import rundown
+from jobsearch.agents import packet, rundown
 from jobsearch.agents.scout import Ranked
 
 
@@ -284,6 +284,75 @@ class PickTest(unittest.TestCase):
         later = rundown.items(self.conn, day + timedelta(days=1))
         self.assertEqual(len(later["done"]), 0)
         self.assertEqual(len(later["making"]), 2)
+
+
+class ActionsTest(unittest.TestCase):
+    """approve / finish / skip / applied / reset_stale on one rundown row (borrows PickTest's helpers)."""
+    NOW = datetime(2027, 1, 10, 12, 0)
+    setUp, tearDown, add, fake_rank, pick = (PickTest.setUp, PickTest.tearDown, PickTest.add,
+                                             PickTest.fake_rank, PickTest.pick)
+
+    def one(self):
+        self.add("summer", "target")
+        return self.pick(date(2027, 1, 10))[0]
+
+    def status(self, item_id):
+        return self.conn.execute("SELECT * FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+
+    def test_approve_twice_is_noop(self):
+        it = self.one()
+        self.assertTrue(rundown.approve(self.conn, it.id, "because", "typed", self.NOW))
+        self.assertFalse(rundown.approve(self.conn, it.id, "other", "typed", self.NOW))
+        row = self.status(it.id)
+        self.assertEqual((row["status"], row["why"], row["why_source"]), ("making", "because", "typed"))
+        self.assertIsNotNone(row["started_at"])
+
+    def test_approve_after_failure_is_allowed(self):
+        it = self.one()
+        rundown.approve(self.conn, it.id, "w", None, self.NOW)
+        rundown.finish(self.conn, it.id, packet.Result("n", None, None, "failed", ["no text."]))
+        self.assertEqual(self.status(it.id)["error"], "no text.")
+        self.assertTrue(rundown.approve(self.conn, it.id, "w", None, self.NOW))
+        self.assertIsNone(self.status(it.id)["error"])
+
+    def test_finish_verdicts(self):
+        for verdict, want in (("pass", "ready"), ("needs_you", "needs_you"), ("failed", "failed")):
+            it = self.one() if verdict == "pass" else self.fresh()
+            rundown.finish(self.conn, it.id, packet.Result("pk", None, None, verdict, ["a.", "b."]))
+            row = self.status(it.id)
+            self.assertEqual((row["status"], row["packet_name"], row["error"]), (want, "pk", "a. b."))
+
+    def fresh(self):
+        self.add("summer", "target")
+        return [i for i in self.pick(date(2027, 1, 10)) if self.status(i.id)["status"] == "shown"][0]
+
+    def test_skip_marks_decided(self):
+        it = self.one()
+        rundown.skip(self.conn, it.id, date(2027, 1, 10))
+        row = self.status(it.id)
+        self.assertEqual((row["status"], row["decided_at"]), ("skipped", "2027-01-10"))
+
+    def test_applied_records_event(self):
+        it = self.one()
+        opp = rundown.applied(self.conn, it.id, date(2027, 1, 10), dive=False)
+        self.assertEqual(opp, it.opportunity_id)
+        self.assertEqual(self.status(it.id)["status"], "applied")
+        self.assertEqual(self.conn.execute("SELECT status FROM opportunities WHERE id = ?", (opp,)).fetchone()[0],
+                         "applied")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type='applied' AND opportunity_id=?",
+                                           (opp,)).fetchone()[0], 1)
+        rundown.applied(self.conn, it.id, date(2027, 1, 10), dive=False)       # twice: still one event
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type='applied'").fetchone()[0], 1)
+
+    def test_reset_stale(self):
+        old = self.one()
+        rundown.approve(self.conn, old.id, "", None, self.NOW - timedelta(minutes=31))
+        new = self.fresh()
+        rundown.approve(self.conn, new.id, "", None, self.NOW - timedelta(minutes=5))
+        self.assertEqual(rundown.reset_stale(self.conn, self.NOW), 1)
+        row = self.status(old.id)
+        self.assertEqual((row["status"], row["error"]), ("failed", "interrupted, try again"))
+        self.assertEqual(self.status(new.id)["status"], "making")
 
 
 if __name__ == "__main__":

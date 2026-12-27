@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from .. import tracker
-from . import scout
+from . import packet, people, scout
 
 DEFAULTS = {
     "season": [{"until": "02-28", "summer": 7, "long": 3},
@@ -226,3 +226,59 @@ def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
     for it in _sorted([_item(r, day) for r in rows if not _stale(r, day)], day, DEFAULTS["deadline_days"]):
         out[step[it.status]].append(it)
     return out
+
+
+# ---- actions on one row (task 5) ----
+
+def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime) -> bool:
+    """shown/failed -> making. False for any other status, so a double click or a reload re-post does nothing
+    (the caller starts the background packet only when this returns True). One UPDATE, so it is atomic."""
+    cur = conn.execute("UPDATE rundown_items SET status = 'making', why = ?, why_source = ?, started_at = ?, "
+                       "error = NULL, packet_name = NULL WHERE id = ? AND status IN ('shown', 'failed')",
+                       (why, why_source, now.isoformat(timespec="seconds"), item_id))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def finish(conn: sqlite3.Connection, item_id: int, res: "packet.Result") -> None:
+    """Store a packet result: pass -> ready, needs_you -> needs_you, anything else -> failed."""
+    status = res.verdict if res.verdict in ("pass", "needs_you") else "failed"
+    conn.execute("UPDATE rundown_items SET status = ?, packet_name = ?, error = ? WHERE id = ?",
+                 ("ready" if status == "pass" else status, res.name or None,
+                  " ".join(res.problems) or None, item_id))
+    conn.commit()
+
+
+def skip(conn: sqlite3.Connection, item_id: int, day: date) -> None:
+    """Not this job: the row leaves the page (a skipped job is never shown again)."""
+    conn.execute("UPDATE rundown_items SET status = 'skipped', decided_at = ? "
+                 "WHERE id = ? AND status NOT IN ('applied', 'skipped')", (day.isoformat(), item_id))
+    conn.commit()
+
+
+def applied(conn: sqlite3.Connection, item_id: int, day: date, *, dive: bool) -> int:
+    """She applied on the company's site. Logs the 'applied' event (once) and returns the opportunity id.
+    `dive` is only her checkbox: the web route runs people.dive afterwards (it needs the app's draft settings)."""
+    row = conn.execute("SELECT opportunity_id, status FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+    if row["status"] != "applied":
+        people.mark_applied(conn, row["opportunity_id"], day)
+        conn.execute("UPDATE rundown_items SET status = 'applied', decided_at = ? WHERE id = ?",
+                     (day.isoformat(), item_id))
+        conn.commit()
+    return row["opportunity_id"]
+
+
+def reset_stale(conn: sqlite3.Connection, now: datetime, minutes: int = 30) -> int:
+    """Rows stuck in 'making' (the server stopped mid-packet) older than `minutes` become 'failed'."""
+    n = 0
+    for r in conn.execute("SELECT id, started_at FROM rundown_items WHERE status = 'making'").fetchall():
+        try:
+            old = (now - datetime.fromisoformat(r["started_at"])).total_seconds() > minutes * 60
+        except (ValueError, TypeError):
+            old = True                                       # no usable start time: never leave it stuck
+        if old:
+            conn.execute("UPDATE rundown_items SET status = 'failed', error = 'interrupted, try again' "
+                         "WHERE id = ?", (r["id"],))
+            n += 1
+    conn.commit()
+    return n

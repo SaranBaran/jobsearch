@@ -50,6 +50,40 @@
 Email people with a found address; for the rest, send a LinkedIn connection request (no note), click “I sent the
 connection request”, and send the stored message from “People who connected back” once they accept.
 Tags are for you only and never appear in a draft.</p>
+<section id="step-4">
+<h2>Decide</h2>
+{% for it in jobs.decide %}
+<div class="pick"><b>{{ it.org }}</b> · {{ it.title }} <span class="muted">{{ it.location }} · {{ it.list }}</span>
+  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Posting</a>{% endif %}
+  {% if it.due_days is not none and it.due_days <= 14 %}<span class="tag">due in {{ it.due_days }} days</span>{% endif %}
+  <div class="muted">{{ it.why_fit }}</div>
+  <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
+    <textarea name="why" placeholder="One or two sentences, in your words (optional)"></textarea></label>
+    <button>Approve</button></form>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
+</div>
+{% else %}<p class="muted">Nothing to decide.</p>{% endfor %}
+{% for it in jobs.making %}
+<div class="pick"><b>{{ it.org }}</b> · {{ it.title }}
+  {% if it.status == 'making' %}<div class="muted">Making CV + letter…</div>
+  {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
+    {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Posting</a>{% endif %}
+    <form class="inline" method="post" action="/today/job/{{ it.id }}/retry"><button>Try again</button></form>{% endif %}
+</div>
+{% endfor %}
+<h2>You submit these</h2>
+<p class="muted">The app doesn't apply for you here. Click this after you submit on the company's site.</p>
+{% for it in jobs.submit %}
+<div class="pick"><b>{{ it.org }}</b> · {{ it.title }}
+  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Posting</a>{% endif %}
+  <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
+  {% if it.status == 'ready' %}<div>Checked: passed.</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>{% endif %}
+  <form method="post" action="/today/job/{{ it.id }}/applied">
+    <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>
+    <button>✓ I applied on their site</button></form>
+</div>
+{% else %}<p class="muted">Nothing waiting.</p>{% endfor %}
+</section>
 {% if not picks %}
   <form method="post" action="/today/make"><button>Make today's list</button></form>
 {% endif %}

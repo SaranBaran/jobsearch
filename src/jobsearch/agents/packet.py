@@ -44,6 +44,12 @@ def _save_posting(text: str, name: str) -> str:
     return str(rel)
 
 
+def out_dirs() -> tuple[Path, Path]:
+    """(CV folder, letter folder): the only places the web page may serve packet files from."""
+    return (ROOT / settings.get("tailor", {}).get("out_dir", "data/cvs"),
+            ROOT / settings["cover"].get("out_dir", "data/covers"))
+
+
 # ---- the real makers (tests replace them) ----
 
 def _make_cv(*, job_text, name, kind, track, **_) -> Path:

@@ -2,11 +2,13 @@
 The approval queue arrives in a later stage and will live on the same page structure."""
 import hashlib
 import re
+import threading
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
 from fastapi import FastAPI, Form, Query, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from .. import db, tracker
@@ -39,7 +41,7 @@ def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx
 
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
-               people_search=None, discover=None) -> FastAPI:
+               people_search=None, discover=None, packet_runner=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -49,6 +51,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     accept_check: LinkedIn acceptance check run by "Make today's list" (default: linkedin_flow.check_acceptances,
     read-only IMAP), called as accept_check(conn, today). fetcher: page fetcher for "Look for email" (default: the
     polite scout_fetch.Fetcher; tests pass a fake).
+    packet_runner: starts the CV + letter job for a Today row, called as packet_runner(item_id) (default: a daemon
+    thread with its own DB connection; tests pass one that runs inline).
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
@@ -86,7 +90,25 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return await call_next(request)
     boot = db.connect(db_path)
     db.migrate(boot)
+    from ..agents import rundown
+    rundown.reset_stale(boot, datetime.now())       # a packet cut off by a server stop must not stay 'making'
     boot.close()
+
+    def _thread_runner(item_id: int):
+        """Default packet runner: a daemon thread with its own DB connection (SQLite connections are per thread)."""
+        from ..agents import packet
+
+        def run():
+            c = db.connect(db_path)
+            try:
+                r = c.execute("SELECT opportunity_id, why, why_source FROM rundown_items WHERE id = ?",
+                              (item_id,)).fetchone()
+                res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"])
+                rundown.finish(c, item_id, res)
+            finally:
+                c.close()
+        threading.Thread(target=run, daemon=True).start()
+    start_packet = packet_runner or _thread_runner
 
     def conn():
         # One short-lived connection per request: SQLite connections aren't shared across threads.
@@ -183,28 +205,39 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _scout_back(list)        # the row updates in place
 
+    def _dive(c, opp_id: int):
+        """Dive Deeper for one applied job (shared by the Scout button and the Today applied form).
+        Returns (res, outcome): outcome is None (res.reason says what happened), ("suggest", org) when the people
+        search found names to pick from, or ("error", text) / ("none", org) when the search failed / found nobody."""
+        from ..agents import people
+        res = people.dive(c, opp_id, _pcfg(), today=_day(), draft_kw=draft_kw or {}, discover_fn=discover)
+        if res.pick_id is None and res.reason.startswith("nobody found"):
+            # Nobody known there: the same click runs the people search (rule 2 exception) and the
+            # suggestions show at the top of the page. Google links stay as the backup.
+            from ..agents import people_search as ps
+            o = c.execute("""SELECT o.title, g.name FROM opportunities o JOIN organizations g ON g.id = o.org_id
+                             WHERE o.id = ?""", (opp_id,)).fetchone()
+            try:
+                hits = (people_search or ps.find_people)(o["name"], o["title"] or "")
+            except (ps.NoKey, ps.SearchError) as e:
+                return res, ("error", str(e))
+            ps.save_hits(c, opp_id, hits, _day().isoformat())
+            return res, ("suggest" if hits else "none", o["name"])
+        return res, None
+
     @app.post("/scout/{opp_id}/dive")
     def scout_dive(opp_id: int, list: str = Form("summer")):
-        from ..agents import people
         c = conn()
         try:
-            res = people.dive(c, opp_id, _pcfg(), today=_day(), draft_kw=draft_kw or {}, discover_fn=discover)
-            if res.pick_id is None and res.reason.startswith("nobody found"):
-                # Nobody known there: the same click runs the people search (rule 2 exception) and the
-                # suggestions show at the top of the page. Google links stay as the backup.
-                from ..agents import people_search as ps
-                o = c.execute("""SELECT o.title, g.name FROM opportunities o JOIN organizations g ON g.id = o.org_id
-                                 WHERE o.id = ?""", (opp_id,)).fetchone()
-                try:
-                    hits = (people_search or ps.find_people)(o["name"], o["title"] or "")
-                except (ps.NoKey, ps.SearchError) as e:
-                    return _scout_back(list, f"{res.reason}. {e}", res.links)
-                ps.save_hits(c, opp_id, hits, _day().isoformat())
-                if hits:
-                    return _go("/scout", msg=f"Suggested people at {o['name']}: pick one", list=_lst(list), pick=opp_id)
-                return _scout_back(list, f"{res.reason}; the search found nobody either", res.links)
+            res, out = _dive(c, opp_id)
         finally:
             c.close()
+        if out and out[0] == "error":
+            return _scout_back(list, f"{res.reason}. {out[1]}", res.links)
+        if out and out[0] == "suggest":
+            return _go("/scout", msg=f"Suggested people at {out[1]}: pick one", list=_lst(list), pick=opp_id)
+        if out:
+            return _scout_back(list, f"{res.reason}; the search found nobody either", res.links)
         return _scout_back(list, res.reason, res.links, "/today#step-5", "Open Today")
 
     @app.post("/scout/{opp_id}/add-person")
@@ -293,6 +326,91 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         search = people.linkedin_search_url(p["name"], org["name"] if org else "")
         return {"p": p, "org": org["name"] if org else "", "message": text, "url": url, "search": search}
 
+    # ---- Today jobs: approve (CV + letter in the background), skip, retry, applied ----
+
+    def _jobs_back(msg: str = "", next_href: str = "", next_label: str = ""):
+        return _go("/today", "step-4", msg, next_href, next_label)
+
+    def _start(c, item_id: int, why: str, why_source: str | None):
+        """approve() is the only gate: the runner starts only when it moved the row to 'making'."""
+        if rundown.approve(c, item_id, why, why_source, datetime.now()):
+            start_packet(item_id)
+
+    @app.post("/today/job/{item_id}/approve")
+    def job_approve(item_id: int, why: str = Form(""), why_source: str = Form("")):
+        c = conn()
+        try:
+            _start(c, item_id, why.strip(), why_source if why_source in ("typed", "llm") else
+                   ("typed" if why.strip() else None))
+        finally:
+            c.close()
+        return _jobs_back()
+
+    @app.post("/today/job/{item_id}/retry")
+    def job_retry(item_id: int):
+        c = conn()
+        try:
+            r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+            if r:
+                _start(c, item_id, r["why"] or "", r["why_source"])
+        finally:
+            c.close()
+        return _jobs_back()
+
+    @app.post("/today/job/{item_id}/skip")
+    def job_skip(item_id: int):
+        c = conn()
+        try:
+            rundown.skip(c, item_id, _day())
+        finally:
+            c.close()
+        return _jobs_back()
+
+    @app.post("/today/job/{item_id}/applied")
+    def job_applied(item_id: int, dive: str = Form("")):
+        c = conn()
+        try:
+            if not c.execute("SELECT 1 FROM rundown_items WHERE id = ?", (item_id,)).fetchone():
+                return _jobs_back("no such job")
+            opp_id = rundown.applied(c, item_id, _day(), dive=bool(dive))
+            if not dive:
+                return _jobs_back()
+            res, out = _dive(c, opp_id)
+        finally:
+            c.close()
+        if out and out[0] == "error":
+            return _jobs_back(f"Marked applied. {res.reason}. {out[1]}")
+        if out and out[0] == "suggest":
+            return _jobs_back(f"Marked applied. Suggested people at {out[1]}: pick one",
+                              f"/scout?pick={opp_id}", "Choose a person")
+        if out:
+            return _jobs_back(f"Marked applied. {res.reason}; the search found nobody either")
+        # The step-5 link only when a person was actually picked.
+        if res.pick_id:
+            return _jobs_back(f"Marked applied. {res.reason}", "/today#step-5", "Open Today")
+        return _jobs_back(f"Marked applied. {res.reason}")
+
+    @app.get("/today/job/{item_id}/{kind}")
+    def job_file(item_id: int, kind: str):
+        """Serve one packet file (CV or letter) and nothing else: the name comes from the row, and the resolved
+        path must sit directly inside the CV / letter folder."""
+        from fastapi import HTTPException
+        from ..agents import packet
+        if kind not in ("cv", "letter"):
+            raise HTTPException(404)
+        c = conn()
+        try:
+            r = c.execute("SELECT packet_name FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+        finally:
+            c.close()
+        if not r or not r["packet_name"]:
+            raise HTTPException(404)
+        folder = packet.out_dirs()[0 if kind == "cv" else 1].resolve()
+        path = (folder / f"{r['packet_name']}.docx").resolve()
+        if path.parent != folder or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path, filename=path.name)
+
     @app.get("/today")
     def today_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
         from ..agents import people
@@ -331,11 +449,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             from ..agents import linkedin_flow
 
             connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c)]
+            jobs = rundown.items(c, day)
         finally:
             c.close()
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"picks": picks, "dives": dives, "chains": chains, "earlier": earlier,
-                      "connected": connected, "day": day.isoformat()})
+                      "connected": connected, "jobs": jobs, "day": day.isoformat()})
 
     reply_failures: list = []
 
