@@ -1,0 +1,7 @@
+Subject: $applied_title Application – $subject_who
+
+Hello $salutation,
+
+My name is $name. $intro ${shared}I recently applied for the $applied_title position at $org. $credibility $why $laidlaw Would you be willing to look at my application, or to have a short $call_minutes min call about the role? I am available $availability.
+
+Thank you for your time. My résumé is attached for your reference.

@@ -50,7 +50,8 @@ class I4UserAddsClaimRows(TodayBase):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
         self.conn.commit()
-        c = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1))
+        c = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
+                                         allowed_hosts=("testserver",)))
         c.post("/people", data={"name": "Ada A1", "org": "Org A"})
         self.assertIn("Ada A1", [r["name"] for r in tracker.list_people(self.conn)])
         row = self.conn.execute("SELECT pool FROM people WHERE id=?", (self.ids["Ada A1"],)).fetchone()
@@ -115,11 +116,13 @@ class I6EarlierOpenPicksShown(TodayBase):
         from jobsearch.web.app import create_app
         self.today()
         self.conn.commit()
-        c = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1 + timedelta(days=1)))
+        c = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1 + timedelta(days=1),
+                                         allowed_hosts=("testserver",)))
         r = c.get("/today")
         self.assertIn("Still open from earlier days", r.text)
         first = self.conn.execute("SELECT id FROM daily_picks WHERE slot=1").fetchone()[0]
-        self.assertIn(f"/today/{first}/sent", r.text)
+        self.assertIn(f"/today/{first}/not-now", r.text)
+        self.assertNotIn(f"/today/{first}/sent", r.text)
 
 
 class DraftErrorLeavesNoHalfPick(TodayBase):
@@ -159,7 +162,7 @@ class RequestedChanges(TodayBase):
     def test_paper_from_another_org_not_used(self):
         text = self.why_for([self.paper("Human rights computer vision", org="Some Other University")])
         self.assertNotIn("Human rights computer vision", text)
-        self.assertIn("[WHY THEM", text)
+        self.assertNotIn("[WHY THEM", text)            # role line or no sentence, never a placeholder
 
     def test_research_assistant_is_staff(self):
         self.assertEqual(people.role_tier("Research Assistant, Technology & Rights"), (0.6, "staff"))

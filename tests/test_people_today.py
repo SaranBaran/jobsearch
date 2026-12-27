@@ -223,7 +223,8 @@ class TodayPage(TodayBase):
     def client(self):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
-        return TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1))
+        return TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
+                                         allowed_hosts=("testserver",)))
 
     def test_today_get_does_not_draft(self):
         r = self.client().get("/today")
@@ -243,7 +244,8 @@ class TodayPage(TodayBase):
         r = c.post(f"/today/{first}/not-now", follow_redirects=True)
         self.assertIn("Hal F", r.text)       # replacement: next best at an org not used today (A-E are taken)
         second = self.conn.execute("SELECT id FROM daily_picks WHERE slot=2 ORDER BY id DESC").fetchone()[0]
-        r = c.post(f"/today/{second}/sent", follow_redirects=True)
+        people.mark_sent(self.conn, second, today=DAY1)     # no web button any more (C2); CLI path
+        r = c.get("/today")
         self.assertEqual(self.conn.execute("SELECT status FROM daily_picks WHERE id=?", (second,)).fetchone()[0], "sent")
         self.assertIn("sent", r.text)
         third = self.conn.execute("SELECT id, person_id FROM daily_picks WHERE slot=3 ORDER BY id DESC").fetchone()

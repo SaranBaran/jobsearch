@@ -51,6 +51,7 @@ class Candidate:
     paper_year: int | None = None
     current_orgs: list[str] = field(default_factory=list)   # OpenAlex last known institutions
     current_countries: list[str] = field(default_factory=list)   # their country codes
+    linkedin_url: str = ""        # linkedin.com/in link seen on a fetched page (never fetched itself)
     org_country: str = ""         # country code of the org they were found at (OpenAlex)
 
 

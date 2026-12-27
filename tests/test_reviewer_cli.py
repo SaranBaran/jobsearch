@@ -71,7 +71,8 @@ class TodayVerdicts(CliBase):
         from tests.test_people_today import CFG
         self.today()
         self.conn.commit()
-        page = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1)).get("/today")
+        page = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
+                                      allowed_hosts=("testserver",))).get("/today")
         self.assertIn("Review:", page.text)
 
 

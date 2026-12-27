@@ -1,9 +1,12 @@
 """Stage 1 web UI: tracker table + daily digest. Plain server-rendered HTML, no JS, no external assets.
 The approval queue arrives in a later stage and will live on the same page structure."""
+import hashlib
+import re
 from pathlib import Path
+from urllib.parse import urlencode, urlparse
 
-from fastapi import FastAPI, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, Form, Query, Request
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from .. import db, tracker
@@ -11,9 +14,62 @@ from .. import db, tracker
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
-def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> FastAPI:
-    """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date)."""
+_EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
+
+
+def _back(path: str, msg: str = "", **extra) -> RedirectResponse:
+    """303 back to a page, with an optional one-line message (shown at the top of the page)."""
+    q = {k: v for k, v in {"msg": msg, **extra}.items() if v}
+    return RedirectResponse(path + ("?" + urlencode(q, doseq=True) if q else ""), status_code=303)
+
+
+def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
+               reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
+               people_search=None, discover=None) -> FastAPI:
+    """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
+    send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
+    reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
+    people_search: Tavily people search, called as people_search(org, title) -> list[Hit] (default:
+    people_search.find_people with the Keychain key; only on the Search button, rule 2 exception).
+    discover: Dive Deeper's one-org discovery (default: people._default_discover; tests pass a no-op).
+    accept_check: LinkedIn acceptance check run by "Make today's list" (default: linkedin_flow.check_acceptances,
+    read-only IMAP), called as accept_check(conn, today). fetcher: page fetcher for "Look for email" (default: the
+    polite scout_fetch.Fetcher; tests pass a fake).
+    allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
+    127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
+    extra_hosts = {h.lower() for h in (allowed_hosts or ())}
+
+    def host_ok(request: Request) -> bool:
+        """DNS rebinding guard: a page on evil.example that resolves to 127.0.0.1 is same-origin to the browser,
+        but its requests still say Host: evil.example. Serve only our own loopback names on our own port."""
+        host = request.headers.get("host", "").lower()
+        server = request.scope.get("server") or (None, None)
+        port = server[1]
+        ok = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            ok |= {"127.0.0.1", "localhost"}
+        return host in ok or host in extra_hosts
+
+    @app.middleware("http")
+    async def same_site_only(request: Request, call_next):
+        """Rule 1: a page on another site must not be able to POST here (it could press "Approve & send").
+        Every request must name this server in Host (all methods). For POSTs, browsers say where a request
+        came from; clients that say nothing (curl, tests) are allowed. Origin "null" never matches."""
+        if not host_ok(request):
+            return PlainTextResponse("unknown host refused", status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            site = request.headers.get("sec-fetch-site")
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if site is not None:
+                ok = site in ("same-origin", "none")
+            elif origin is not None:
+                ok = urlparse(origin).netloc.lower() == request.headers.get("host", "").lower()
+            else:
+                ok = True
+            if not ok:
+                return PlainTextResponse("cross-site request refused", status_code=403)
+        return await call_next(request)
     boot = db.connect(db_path)
     db.migrate(boot)
     boot.close()
@@ -22,8 +78,26 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> F
         # One short-lived connection per request: SQLite connections aren't shared across threads.
         return db.connect(db_path)
 
+    def _chain_rows(c):
+        """Orgs with a chain or a person in the tracker: chain status and the next step (or the pause note)."""
+        from datetime import timedelta
+        from ..agents import chain
+        out = []
+        for o in c.execute("""SELECT g.id, g.name, ch.status, ch.note FROM organizations g
+                              LEFT JOIN org_chains ch ON ch.org_id = g.id
+                              WHERE ch.org_id IS NOT NULL
+                                 OR g.id IN (SELECT org_id FROM people WHERE in_tracker = 1 AND org_id IS NOT NULL)
+                              ORDER BY g.name""").fetchall():
+            step = None
+            if o["status"] == "active":
+                # Far-future date: next_step then returns the next step with its due date, not only a due one.
+                step = chain.next_step(c, o["id"], _day() + timedelta(days=3650))
+            out.append({"org_id": o["id"], "org": o["name"], "status": o["status"], "note": o["note"],
+                        "step": step})
+        return out
+
     @app.get("/")
-    def home(request: Request):
+    def home(request: Request, msg: str = ""):
         c = conn()
         try:
             ctx = {
@@ -32,15 +106,19 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> F
                 "deadlines": tracker.deadlines_soon(c),
                 "unmessaged": tracker.unmessaged_contacts(c, 8),
                 "events": tracker.EVENT_TYPES,
+                "chains": _chain_rows(c),
             }
         finally:
             c.close()
+        ctx["msg"] = msg
         return TEMPLATES.TemplateResponse(request, "tracker.html", ctx)
 
     @app.get("/scout")
-    def scout_page(request: Request, list: str = "summer"):
+    def scout_page(request: Request, list: str = "summer", msg: str = "", link: list[str] = Query(default=[]),
+                   pick: int = 0):
         # Read-only ranked lists (stage 5). Same scoring as `scout rank`.
         from ..agents import scout
+        from ..agents import people_search as ps
         from ..agents.scout_profile import load_profile
         from ..config import settings
         lst = list if list in ("summer", "long") else "summer"
@@ -48,9 +126,125 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> F
         try:
             rows = scout.rank(c, lst, load_profile(), settings.get("scout", {}), include_skipped=True,
                               write=False)
+            extra = {}      # per row: applied? summer list? Laidlaw flag?
+            for r in rows:
+                o = c.execute("SELECT status, lists, laidlaw FROM opportunities WHERE id = ?", (r.id,)).fetchone()
+                applied = tracker.RANK.get(o["status"], 0) >= tracker.RANK["applied"]
+                extra[r.id] = {"applied": applied, "summer": "summer" in (o["lists"] or "").split(","),
+                               "laidlaw": bool(o["laidlaw"]),
+                               "hits": ps.hits_for(c, r.id) if applied else []}
+            suggest = []
+            if pick:
+                o = c.execute("""SELECT o.title, o.posting_text, o.notes, g.name FROM opportunities o
+                                 JOIN organizations g ON g.id = o.org_id WHERE o.id = ?""", (pick,)).fetchone()
+                if o:
+                    suggest = ps.suggestions(ps.hits_for(c, pick), o["name"], o["title"] or "",
+                                             o["posting_text"] or o["notes"] or "")
         finally:
             c.close()
-        return TEMPLATES.TemplateResponse(request, "scout.html", {"rows": rows, "lst": lst})
+        from ..agents.people import search_label
+        links = [(search_label(u), u) for u in link if u.startswith("https://www.google.com/search?q=")]
+        return TEMPLATES.TemplateResponse(request, "scout.html", {"rows": rows, "lst": lst, "extra": extra,
+                                                                   "msg": msg, "links": links,
+                                                                   "suggest": suggest, "pick": pick})
+
+    def _lst(lst: str) -> str:
+        return lst if lst in ("summer", "long") else "summer"
+
+    def _scout_back(lst: str, msg: str = "", links=()):
+        return _back("/scout", msg, list=_lst(lst), link=list(links))
+
+    @app.post("/scout/{opp_id}/applied")
+    def scout_applied(opp_id: int, list: str = Form("summer")):
+        from ..agents import people
+        c = conn()
+        try:
+            people.mark_applied(c, opp_id, _day())
+        finally:
+            c.close()
+        return _scout_back(list, "marked applied")
+
+    @app.post("/scout/{opp_id}/dive")
+    def scout_dive(opp_id: int, list: str = Form("summer")):
+        from ..agents import people
+        c = conn()
+        try:
+            res = people.dive(c, opp_id, _pcfg(), today=_day(), draft_kw=draft_kw or {}, discover_fn=discover)
+            if res.pick_id is None and res.reason.startswith("nobody found"):
+                # Nobody known there: the same click runs the people search (rule 2 exception) and the
+                # suggestions show at the top of the page. Google links stay as the backup.
+                from ..agents import people_search as ps
+                o = c.execute("""SELECT o.title, g.name FROM opportunities o JOIN organizations g ON g.id = o.org_id
+                                 WHERE o.id = ?""", (opp_id,)).fetchone()
+                try:
+                    hits = (people_search or ps.find_people)(o["name"], o["title"] or "")
+                except (ps.NoKey, ps.SearchError) as e:
+                    return _scout_back(list, f"{res.reason}. {e}", res.links)
+                ps.save_hits(c, opp_id, hits, _day().isoformat())
+                if hits:
+                    return _back("/scout", f"Suggested people at {o['name']}: pick one", list=_lst(list),
+                                 pick=opp_id)
+                return _scout_back(list, f"{res.reason}; the search found nobody either", res.links)
+        finally:
+            c.close()
+        return _scout_back(list, res.reason, res.links)
+
+    @app.post("/scout/{opp_id}/add-person")
+    def scout_add_person(opp_id: int, name: str = Form(""), role: str = Form(""), url: str = Form(""),
+                         list: str = Form("summer")):
+        """Someone you found yourself for an applied job (name, role, profile link you pasted): add them, then
+        Dive Deeper drafts to them. The link is stored, never opened by the app (rule 2)."""
+        from ..agents import people
+        c = conn()
+        try:
+            if not people.is_applied(c, opp_id):
+                return _scout_back(list, 'click "I applied" first')
+            try:
+                pid = people.add_found_person(c, opp_id, name, role, url, _pcfg())
+            except ValueError as e:
+                return _scout_back(list, f"not added: {e}")
+            res = people.dive(c, opp_id, _pcfg(), today=_day(), draft_kw=draft_kw or {},
+                              discover_fn=lambda conn_, org: None, prefer_id=pid)
+            picked = res.pick_id and c.execute("SELECT person_id FROM daily_picks WHERE id = ?",
+                                               (res.pick_id,)).fetchone()[0] == pid
+        finally:
+            c.close()
+        if picked:
+            return _scout_back(list, f"added {name.strip()}: their draft is on Today (Applied jobs)")
+        if res.reason == "already picked":
+            return _scout_back(list, f"added {name.strip()}. Another person's Dive draft is still open: "
+                                     "skip it on Today, then click Dive deeper again")
+        return _scout_back(list, f"added {name.strip()}, not drafted: {res.reason}")
+
+    @app.post("/scout/{opp_id}/laidlaw")
+    def scout_laidlaw(opp_id: int, on: str = Form("0"), list: str = Form("summer")):
+        c = conn()
+        try:
+            c.execute("UPDATE opportunities SET laidlaw = ? WHERE id = ?", (1 if on == "1" else 0, opp_id))
+            c.commit()
+        finally:
+            c.close()
+        return _scout_back(list)
+
+    @app.post("/orgs/{org_id}/chain/start")
+    def chain_start(org_id: int):
+        from ..agents import chain
+        c = conn()
+        try:
+            chain.start(c, org_id, _day())
+        finally:
+            c.close()
+        return _back("/")
+
+    @app.post("/orgs/{org_id}/chain/give-up")
+    def chain_give_up(org_id: int):
+        from ..agents import chain
+        c = conn()
+        try:
+            chain.give_up(c, org_id, _day())
+        finally:
+            c.close()
+        return _back("/")
 
     # ---------- People finder: today's 5 + 1 (stage 5b). Nothing is ever sent from here.
     import json
@@ -65,7 +259,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> F
         return today() if today else _date.today()
 
     @app.get("/today")
-    def today_page(request: Request):
+    def today_page(request: Request, msg: str = ""):
         from ..agents import people
         c = conn()
         try:
@@ -76,40 +270,228 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None) -> F
             def view(r):
                 p = c.execute("""SELECT p.*, o.name AS org FROM people p LEFT JOIN organizations o ON o.id = p.org_id
                                  WHERE p.id = ?""", (r["person_id"],)).fetchone() if r["person_id"] else None
-                draft, warnings = "", []
+                draft, warnings, draft_hash = "", [], ""
                 if r["draft_path"] and _Path(r["draft_path"]).exists():
-                    draft = _Path(r["draft_path"]).read_text(encoding="utf-8")
+                    raw = _Path(r["draft_path"]).read_bytes()
+                    draft = raw.decode("utf-8", errors="replace")
+                    draft_hash = hashlib.sha256(raw).hexdigest()   # "Approve & send" posts it: sends only this text
                     warnings = [ln for ln in draft.splitlines() if ln.startswith(("CHECK FIRST", "FIX BEFORE"))]
                 from ..agents import reviewer
                 verdict = reviewer.current_status(c, _Path(r["draft_path"])) if r["draft_path"] else None
-                return {"row": r, "person": p, "tags": people.tags(p) if p else [], "verdict": verdict,
+                is_email = False
+                if r["draft_path"] and _Path(r["draft_path"]).with_suffix(".facts.json").exists():
+                    try:
+                        is_email = json.loads(_Path(r["draft_path"]).with_suffix(".facts.json")
+                                              .read_text(encoding="utf-8")).get("channel") == "email"
+                    except (OSError, ValueError):
+                        pass
+                return {"is_email": is_email, "row": r, "person": p, "tags": people.tags(p) if p else [], "verdict": verdict,
                         "evidence": [e for e in json.loads(p["evidence_json"] or "[]")] if p else [],
-                        "links": json.loads(r["links_json"] or "[]"), "draft": draft, "warnings": warnings}
+                        "links": json.loads(r["links_json"] or "[]"), "draft": draft, "warnings": warnings,
+                        "draft_hash": draft_hash}
             picks = [view(r) for r in rows]
+            dives = [view(r) for r in people.purpose_rows(c, day, "dive")]
+            chains = [view(r) for r in people.purpose_rows(c, day, "chain")]
             earlier = [view(r) for r in earlier_rows]
+            from ..agents import linkedin_flow
+
+            def li(p):
+                text = ""
+                if p["li_message_path"]:
+                    path = _Path(p["li_message_path"]).resolve()
+                    if path.parent == _drafts_dir() and path.exists():
+                        text = path.read_text(encoding="utf-8", errors="replace")
+                org = c.execute("SELECT name FROM organizations WHERE id = ?", (p["org_id"],)).fetchone() \
+                    if p["org_id"] else None
+                url = next((u for u in (p["profile_url"], p["email"]) if u and "linkedin.com/in/" in u.lower()), "")
+                # No direct /in/ link: a Google search for their profile (built, never fetched).
+                search = people.linkedin_search_url(p["name"], org["name"] if org else "")
+                return {"p": p, "org": org["name"] if org else "", "message": text, "url": url, "search": search}
+            connected = [li(p) for p in linkedin_flow.connected_back(c)]
+            waiting = [li(p) for p in linkedin_flow.pending(c, day)]
+            no_answer = [li(p) for p in linkedin_flow.no_answer(c, day)]
         finally:
             c.close()
         return TEMPLATES.TemplateResponse(request, "today.html",
-                                          {"picks": picks, "earlier": earlier, "day": day.isoformat()})
+                                          {"picks": picks, "dives": dives, "chains": chains, "earlier": earlier,
+                                           "connected": connected, "waiting": waiting, "no_answer": no_answer,
+                                           "day": day.isoformat(), "msg": msg})
+
+    reply_failures: list = []
+
+    def safe_accept_check(c):
+        """LinkedIn acceptance check (read-only Gmail). Any error becomes a one-line note, never a crash."""
+        from ..agents import linkedin_flow, mail_alerts
+        try:
+            (accept_check or linkedin_flow.check_acceptances)(c, _day())
+        except Exception as e:                       # noqa: BLE001 - LoginFailed, NoPassword, OSError, imaplib.error
+            short = str(e) if isinstance(e, mail_alerts.NoPassword) else e.__class__.__name__
+            reply_failures.append(f"LinkedIn check failed: {short}")
+
+    def safe_reply_check(addresses, since):
+        """The chain's reply check must never break the page: on any error skip it and say why (no secrets)."""
+        from ..agents import mail_alerts, mailer
+        try:
+            return (reply_check or mailer.check_replies)(addresses, since)
+        except Exception as e:                       # noqa: BLE001 - LoginFailed, NoPassword, OSError, ...
+            short = str(e) if isinstance(e, mail_alerts.NoPassword) else e.__class__.__name__
+            msg = f"reply check failed: {short}"
+            if msg not in reply_failures:
+                reply_failures.append(msg)
+            return None
+
+    def _drafts_dir():
+        from ..agents import outreach
+        d = (draft_kw or {}).get("out_dir")
+        return _Path(d if d else outreach.ROOT / outreach._cfg().get("out_dir", "data/drafts")).resolve()
+
+    def _own_draft(c, pick_id: int):
+        """(pick, draft path) when the pick's draft file sits inside the drafts folder, else (pick, None)."""
+        pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
+        if not pick or not pick["draft_path"] or pick["status"] != "open":   # a sent/skipped pick is final
+            return pick, None
+        path = _Path(pick["draft_path"]).resolve()
+        if path.parent != _drafts_dir() or not path.exists():
+            return pick, None
+        return pick, path
+
+    @app.post("/today/{pick_id}/edit")
+    def today_edit(pick_id: int, text: str = Form(...)):
+        from ..agents import reviewer_fix
+        c = conn()
+        try:
+            pick, path = _own_draft(c, pick_id)
+            if path is None:
+                return _back("/today", "no open draft for this pick in the drafts folder")
+            path.write_text(text.replace("\r\n", "\n"), encoding="utf-8")     # new text: the old approval no longer matches
+            src = {k: (draft_kw or {})[k] for k in ("facts_path", "profile_path", "templates") if (draft_kw or {}).get(k)}
+            rep = reviewer_fix.safe_loop(c, path, check_pages=False, suggest=False, **src)
+        finally:
+            c.close()
+        return _back("/today", f"saved; review: {rep.verdict}")
+
+    @app.post("/today/{pick_id}/email")
+    def today_email(pick_id: int, email: str = Form("")):
+        from ..agents import people
+        email = email.strip()
+        if not _EMAIL.match(email):
+            return _back("/today", "that does not look like an email address")
+        c = conn()
+        try:
+            pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
+            person = c.execute("SELECT * FROM people WHERE id = ?", (pick["person_id"],)).fetchone() if pick else None
+            if not person or pick["status"] != "open":
+                return _back("/today", "this pick is no longer open")
+            people.save_email(c, person["id"], email)     # by id; also leaves the LinkedIn flow
+            person = c.execute("SELECT * FROM people WHERE id = ?", (person["id"],)).fetchone()
+            ok = people._draft_pick(c, pick_id, person, _pcfg(), draft_kw or {}, _day())
+        finally:
+            c.close()
+        return _back("/today", "email saved; drafted as email" if ok else "email saved; the drafter blocked a new draft")
+
+    @app.post("/today/{pick_id}/send")
+    def today_send(pick_id: int, draft_hash: str = Form("")):
+        # The only place an email can leave the app: ONE draft, after this click. No bulk route exists.
+        # draft_hash = the text the page showed; a different file now (or no hash) sends nothing.
+        from ..agents import mailer
+        if not draft_hash:
+            return _back("/today", "no draft text was shown with this click: reload the page")
+        c = conn()
+        try:
+            pick, path = _own_draft(c, pick_id)
+            if path is None:
+                return _back("/today", "no open draft for this pick in the drafts folder")
+            res = mailer.approve_and_send(c, path, today=_day(), expected_hash=draft_hash, **(send_kw or {}))
+        finally:
+            c.close()
+        return _back("/today", res.reason)
+
+    @app.post("/today/{pick_id}/find-email")
+    def today_find_email(pick_id: int):
+        # Reads only pages already stored for this person (never LinkedIn). Found: saved and redrafted as email.
+        from ..agents import people
+        c = conn()
+        try:
+            pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
+            if not pick or not pick["person_id"] or pick["status"] != "open":
+                return _back("/today", "this pick is no longer open")
+            fetch = fetcher
+            if fetch is None:
+                from ..agents.scout_fetch import Fetcher
+                fetch = Fetcher()
+            addr = people.look_for_email(c, pick["person_id"], fetch)
+            if not addr:
+                return _back("/today", "no email found on the pages we have for them; use LinkedIn")
+            person = c.execute("SELECT * FROM people WHERE id = ?", (pick["person_id"],)).fetchone()
+            ok = people._draft_pick(c, pick_id, person, _pcfg(), draft_kw or {}, _day())
+        finally:
+            c.close()
+        return _back("/today", f"found {addr}; drafted as email" if ok else f"found {addr}; the drafter blocked a new draft")
+
+    @app.post("/today/{pick_id}/requested")
+    def today_requested(pick_id: int):
+        from ..agents import linkedin_flow
+        c = conn()
+        try:
+            pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
+            if not pick or not pick["person_id"] or pick["status"] != "open":
+                return _back("/today", "this pick is no longer open")
+            linkedin_flow.mark_requested(c, pick["person_id"], _day())
+        finally:
+            c.close()
+        return _back("/today", "request noted; the message waits until they accept")
+
+    @app.post("/people/{person_id}/accepted")
+    def person_accepted(person_id: int):
+        from ..agents import linkedin_flow
+        c = conn()
+        try:
+            p = c.execute("SELECT li_request_at FROM people WHERE id = ?", (person_id,)).fetchone()
+            if not p or not p["li_request_at"]:        # e.g. an email was saved since: no LinkedIn request open
+                return _back("/today", "no LinkedIn request noted for them")
+            linkedin_flow.mark_accepted(c, person_id, _day())
+        finally:
+            c.close()
+        return _back("/today")
+
+    @app.post("/people/{person_id}/messaged")
+    def person_messaged(person_id: int):
+        from ..agents import linkedin_flow
+        c = conn()
+        try:
+            p = c.execute("SELECT li_accepted_at, li_request_at, email FROM people WHERE id = ?",
+                          (person_id,)).fetchone()
+            if not p:
+                return _back("/today", "no such person")
+            from ..agents import outreach
+            if not p["li_request_at"] and outreach.valid_email(p["email"]):
+                # An email pick: it is sent with Approve & send, never logged from the LinkedIn list.
+                return _back("/today", "they have an email: use Approve & send")
+            if not p["li_accepted_at"]:
+                linkedin_flow.mark_accepted(c, person_id, _day())
+            done = linkedin_flow.mark_messaged(c, person_id, _day())
+        finally:
+            c.close()
+        return _back("/today", "logged as sent" if done else "already logged as sent")
 
     @app.post("/today/make")
     def today_make():
         from ..agents import people
+        reply_failures.clear()
         c = conn()
         try:
-            people.make_today(c, _pcfg(), today=_day(), draft_kw=draft_kw or {})
+            people.make_today(c, _pcfg(), today=_day(), draft_kw=draft_kw or {}, reply_check=safe_reply_check)
+            safe_accept_check(c)
         finally:
             c.close()
-        return RedirectResponse("/today", status_code=303)
+        return _back("/today", "; ".join(reply_failures))
 
     @app.post("/today/{pick_id}/{action}")
     def today_action(pick_id: int, action: str):
         from ..agents import people
         c = conn()
         try:
-            if action == "sent":
-                people.mark_sent(c, pick_id, today=_day())
-            elif action in ("not-now", "never"):
+            if action in ("not-now", "never"):
                 people.skip(c, pick_id, _pcfg(), never=action == "never", today=_day(), draft_kw=draft_kw or {})
             else:
                 return RedirectResponse("/today", status_code=303)

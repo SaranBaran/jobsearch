@@ -103,7 +103,7 @@ class DraftReview(OutreachBase):
 
     def test_recipient_mismatch(self):
         r = self.run_draft(self.prof, why="Your mesh segmentation work is close to mine")
-        r.path.write_text(r.path.read_text(encoding="utf-8").replace("Dear Professor Lopez,", "Dear Professor Smith,"),
+        r.path.write_text(r.path.read_text(encoding="utf-8").replace("Hello Professor Lopez,", "Hello Professor Smith,"),
                           encoding="utf-8")
         self.assertIn("recipient_mismatch", codes(self.review(r.path)))
 

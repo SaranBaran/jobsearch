@@ -53,7 +53,7 @@ out_dir = "data/drafts"
 season = "Summer 2027"
 call_minutes = "15-20"
 # Word limits for the body (greeting to last line, without closing and signature).
-max_words = {inquiry = 150, informational = 150, linkedin-inquiry = 120, linkedin-informational = 100, followup = 80, thank-you = 110, recruiter = 140, linkedin-recruiter = 100}
+max_words = {inquiry = 150, informational = 150, applied-lead = 150, linkedin-applied-lead = 120, linkedin-inquiry = 120, linkedin-informational = 100, followup = 80, thank-you = 110, recruiter = 140, linkedin-recruiter = 100}
 # Never ask a contact if they are hiring (Brown networking guide).
 banned = ["are you hiring", "is your team hiring", "any openings", "job openings", "open positions"]
 # Brown cover letter guide: "avoid flowery or boastful language". Flagged, not removed.

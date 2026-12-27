@@ -17,6 +17,8 @@ config/people.example.yaml shows the format.
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -299,7 +301,8 @@ def add_candidate(conn, c: Candidate, cfg: dict, *, pool: str = "ready", scout_p
     row = _find_existing(conn, c, org_id)
     if row:
         fill = {k: v for k, v in (("email", c.email), ("role", c.role), ("found_url", c.found_url),
-                                  ("openalex_id", c.openalex_id)) if v and not row[k]}
+                                  ("openalex_id", c.openalex_id),
+                                  ("profile_url", c.linkedin_url)) if v and not row[k]}
         if c.found_via == "seed" and row["pool"] is None:
             fill = {}                  # unverified chat text never goes into one of your contacts
         if moved and row["pool"] == "ready" and row["in_tracker"] == 0:
@@ -318,7 +321,8 @@ def add_candidate(conn, c: Candidate, cfg: dict, *, pool: str = "ready", scout_p
         tracker._set(conn, "people", pid, tracker.PERSON_FIELDS, {
             "role": c.role or None, "email": c.email or None, "pasted_text": c.bio or None,
             "pool": pool, "in_tracker": 0, "found_via": c.found_via or None, "found_url": c.found_url or None,
-            "openalex_id": c.openalex_id or None, "evidence_json": dumps(ev)})
+            "openalex_id": c.openalex_id or None, "profile_url": c.linkedin_url or None,
+            "evidence_json": dumps(ev)})
     conn.commit()
     rescore(conn, pid, cfg, scout_profile, scout_cfg)
     return pid, created
@@ -408,7 +412,9 @@ def add_recruiter(conn, name: str, org: str, url: str, cfg: dict) -> int:
 
 
 def dismiss(conn, person_id: int) -> None:
-    conn.execute("UPDATE people SET pool = 'dismissed' WHERE id = ?", (person_id,))
+    """"Never": out of the pool, and out of the LinkedIn flow (no waiting request, no stored message)."""
+    conn.execute("UPDATE people SET pool = 'dismissed', li_request_at = NULL, li_accepted_at = NULL, "
+                 "li_message_path = NULL WHERE id = ?", (person_id,))
     conn.commit()
 
 
@@ -555,6 +561,73 @@ def recruiter_search_urls(org: str) -> list[str]:
             GOOGLE + quote_plus(f'site:linkedin.com/in ("talent acquisition" OR "recruiter") "{org}"')]
 
 
+# Words in a job title that say nothing about the team ("Camera Software Intern Summer 2027" -> "Camera Software").
+_TITLE_NOISE = re.compile(r"\b(intern(ship)?s?|co-?op|summer|fall|winter|spring|student|phd|ms|bs|msc|undergrad(uate)?|"
+                          r"graduate|20\d\d|remote|hybrid|part-time|full-time)\b", re.IGNORECASE)
+
+
+def team_words(title: str) -> str:
+    """The part of a job title that names the team, for search links. "" when nothing is left."""
+    t = re.sub(r"\([^)]*\)", " ", title or "")
+    t = _TITLE_NOISE.sub(" ", t)
+    t = re.sub(r"[^\w,&/ ]+", " ", t)                       # drop dashes, quotes and other punctuation
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"\s*,\s*", ", ", t).strip(" ,")
+    return re.sub(r"(, )+", ", ", t)
+
+
+def dive_search_urls(org: str, title: str) -> list[str]:
+    """Google searches for Dive Deeper when the app found nobody: team lead, people on the team, Brown alumni,
+    then recruiters. You open them in your browser; the app never visits LinkedIn (rule 2)."""
+    team = team_words(title)
+    lead = '("manager" OR "lead" OR "head" OR "director")'
+    urls = [GOOGLE + quote_plus(f'site:linkedin.com/in "{org}" ' + (f'"{team}" ' if team else "") + lead)]
+    if team:
+        urls.append(GOOGLE + quote_plus(f'site:linkedin.com/in "{org}" "{team}"'))
+    urls.append(GOOGLE + quote_plus(f'site:linkedin.com/in "{org}" "Brown University"'))
+    return urls + recruiter_search_urls(org)
+
+
+def search_label(url: str) -> str:
+    """What one search link looks for, for the page."""
+    from urllib.parse import parse_qs, urlparse
+    q = (parse_qs(urlparse(url).query).get("q") or [""])[0]
+    if "recruiter" in q:
+        return "Recruiters"
+    if "Brown University" in q:
+        return "Brown alumni"
+    if '"manager"' in q:
+        return "Team lead / manager"
+    return "People on the team"
+
+
+def add_found_person(conn, opportunity_id: int, name: str, role: str, url: str, cfg: dict) -> int:
+    """Someone you found yourself (e.g. from the search links) at this job's org. You typed the name and role;
+    a linkedin.com/in link is stored as their profile and never fetched. Ready to be picked."""
+    from .people_pages import LINKEDIN_IN
+    name, role, url = (name or "").strip(), (role or "").strip(), (url or "").strip()
+    if not name:
+        raise ValueError("a name is needed")
+    if url and not re.match(r"^https?://", url, re.IGNORECASE):
+        raise ValueError("the link must start with https://")
+    opp = conn.execute("""SELECT g.name FROM opportunities o JOIN organizations g ON g.id = o.org_id
+                          WHERE o.id = ?""", (opportunity_id,)).fetchone()
+    if not opp:
+        raise ValueError("this job has no organization")
+    profile = url if LINKEDIN_IN.match(url) else ""
+    # A person picked from the people search: their stored search snippet becomes evidence (e.g. Brown).
+    snip = conn.execute("SELECT snippet FROM search_hits WHERE opportunity_id = ? AND lower(url) = lower(?)",
+                        (opportunity_id, url)).fetchone() if url else None
+    pid, _ = add_candidate(conn, Candidate(name=name, org=opp["name"], role=role, found_via="manual",
+                                           found_url=url, linkedin_url=profile,
+                                           bio=(snip["snippet"] if snip else "")), cfg)
+    if profile:
+        conn.execute("UPDATE people SET profile_url = coalesce(nullif(profile_url, ''), ?) WHERE id = ?",
+                     (profile, pid))
+    conn.commit()
+    return pid
+
+
 # ---------------------------------------------------------------- daily list: 5 people + 1 recruiter
 
 from datetime import timedelta  # noqa: E402
@@ -565,7 +638,7 @@ RECRUITER_SLOT = 6
 def _today_rows(conn, day: str) -> list:
     """Current row of each slot for a day (a skipped pick's replacement is the newer row)."""
     return conn.execute("""SELECT * FROM daily_picks WHERE id IN
-                             (SELECT max(id) FROM daily_picks WHERE date = ? GROUP BY slot)
+                             (SELECT max(id) FROM daily_picks WHERE date = ? AND purpose = 'daily' GROUP BY slot)
                            ORDER BY slot""", (day,)).fetchall()
 
 
@@ -575,10 +648,20 @@ def _expire(conn, today: date) -> None:
     conn.commit()
 
 
-def _org_held(conn, org_id: int) -> bool:
-    """An unsent pick of a person or recruiter holds its org (a "find a recruiter" task does not)."""
-    return conn.execute("""SELECT 1 FROM daily_picks WHERE org_id = ? AND status = 'open'
-                           AND kind IN ('person', 'recruiter')""", (org_id,)).fetchone() is not None
+def _org_held(conn, org_id: int, today: date | None = None) -> bool:
+    """An unsent pick of a person or recruiter holds its org (a "find a recruiter" task does not). So does a
+    LinkedIn request that is still waiting (not accepted yet and under 21 days old), and an accepted request
+    whose message is not sent yet. Dismissed people ("Never") hold nothing."""
+    if conn.execute("""SELECT 1 FROM daily_picks WHERE org_id = ? AND status = 'open'
+                       AND kind IN ('person', 'recruiter')""", (org_id,)).fetchone():
+        return True
+    cutoff = ((today or date.today()) - timedelta(days=21)).isoformat()
+    return conn.execute("""SELECT 1 FROM people p WHERE p.org_id = ? AND coalesce(p.pool, '') != 'dismissed'
+                           AND p.li_request_at IS NOT NULL
+                           AND ((p.li_accepted_at IS NULL AND p.li_request_at > ?)
+                                OR (p.li_accepted_at IS NOT NULL AND NOT EXISTS (
+                                    SELECT 1 FROM events e WHERE e.person_id = p.id AND e.type = 'sent'
+                                    AND e.at >= p.li_accepted_at)))""", (org_id, cutoff)).fetchone() is not None
 
 
 def open_earlier(conn, today: date) -> list:
@@ -588,10 +671,8 @@ def open_earlier(conn, today: date) -> list:
                            AND date < ? AND date > ? ORDER BY date, slot""", (today.isoformat(), since)).fetchall()
 
 
-def next_person(conn, cfg: dict, today: date, used_orgs: set, recruiter: bool = False):
-    """Best eligible person, or None. Eligible: ready pool person or unmessaged contact, not dismissed, no open
-    pick, not skipped/expired in the last not_now_days, org not used today and not holding an open pick,
-    and tracker.can_contact() allows it (your 14-day org pacing)."""
+def _pool_rows(conn, today: date, recruiter: bool) -> list:
+    """Pool people who could be picked, best score first (org and pacing rules are checked by the caller)."""
     cutoff = (today - timedelta(days=int(_cfg().get("not_now_days", 30)))).isoformat()
     rows = conn.execute(
         """SELECT p.* FROM people p
@@ -600,13 +681,22 @@ def next_person(conn, cfg: dict, today: date, used_orgs: set, recruiter: bool = 
                              AND (d.status IN ('open', 'never', 'sent')
                                   OR (d.status IN ('not_now', 'expired') AND d.date > ?)))
            ORDER BY coalesce(p.pick_score, 0) DESC, p.id""", (1 if recruiter else 0, cutoff)).fetchall()
-    for p in rows:
+    return [p for p in rows if "excluded" not in json.loads(p["pick_parts"] or "{}")]   # outside locations / no work auth
+
+
+def next_person(conn, cfg: dict, today: date, used_orgs: set, recruiter: bool = False):
+    """Best eligible person, or None. Eligible: ready pool person or unmessaged contact, not dismissed, no open
+    pick, not skipped/expired in the last not_now_days, org not used today and not holding an open pick,
+    not an org you gave up on (follow-up chain), and tracker.can_contact() allows it (your 14-day org pacing)."""
+    from . import chain
+    given_up = chain.given_up_orgs(conn)
+    for p in _pool_rows(conn, today, recruiter):
         org = p["org_id"]
-        if "excluded" in json.loads(p["pick_parts"] or "{}"):
-            continue                                   # outside your locations, or an org you can't work at
+        if org and org in given_up:
+            continue
         if org and org in used_orgs:
             continue
-        if org and _org_held(conn, org):
+        if org and _org_held(conn, org, today):
             continue
         if not tracker.can_contact(conn, org, p["id"], today).ok:
             continue
@@ -630,7 +720,7 @@ def _best_org_for_recruiter(conn, today: date, used_orgs: set):
         org = r["org_id"]
         if org in used_orgs:
             continue
-        if _org_held(conn, org):
+        if _org_held(conn, org, today):
             continue
         if tracker.can_contact(conn, org, None, today).ok:
             return org
@@ -688,20 +778,35 @@ def _draft_pick(conn, pick_id: int, person, cfg: dict, draft_kw: dict, today: da
     """Draft one pick. False when the drafter blocked it (the caller refills the slot)."""
     from . import outreach
     profile = outreach.load_profile(draft_kw.get("profile_path"))
-    channel = "email" if person["email"] else "linkedin"
+    channel = "email" if outreach.valid_email(person["email"]) else "linkedin"
     warm = warm_signals(json.loads(person["evidence_json"] or "[]"), cfg)
     shared = next((s for s, _ in sorted(warm.items(), key=lambda kv: -kv[1]) if s in profile.shared), None)
     org_row = conn.execute("SELECT name FROM organizations WHERE id = ?", (person["org_id"],)).fetchone() \
         if person["org_id"] else None
     why, why_source = _why_from_evidence(person, profile.never_say, cfg, org_row["name"] if org_row else "")
+    applied_for, laidlaw = None, None                    # daily picks: no job; the org's summer list decides
+    job = conn.execute("""SELECT o.title, o.laidlaw, o.lists FROM daily_picks d JOIN opportunities o ON o.id = d.opportunity_id
+                          WHERE d.id = ? AND d.purpose = 'dive'""", (pick_id,)).fetchone()
+    if job:                                              # Dive Deeper: you applied to this job
+        applied_for = job["title"]
+        laidlaw = bool(job["laidlaw"]) and "summer" in (job["lists"] or "").split(",")
     r = outreach.draft(conn, person["id"], channel=channel, shared=shared, why=why, why_source=why_source,
-                       today=today, **draft_kw)
+                       today=today, applied_for=applied_for, laidlaw=laidlaw, **draft_kw)
     if r.blocked:
         return False
     org = conn.execute("SELECT name FROM organizations WHERE id = ?", (person["org_id"],)).fetchone() if person["org_id"] else None
-    links = [] if person["email"] else [linkedin_search_url(person["name"], org["name"] if org else "")]
+    rec = outreach.load_recipient(conn, person["id"])     # cleans spreadsheet text out of the email column
+    profile = rec.profile_url
+    if rec.email:
+        links = []
+    elif "linkedin.com/in/" in profile.lower():
+        links = [profile]                      # a direct profile link found on a page; labelled "Profile"
+    else:
+        links = [linkedin_search_url(person["name"], org["name"] if org else "")]
     conn.execute("UPDATE daily_picks SET draft_path = ?, links_json = ? WHERE id = ?",
                  (str(r.path), dumps(links), pick_id))
+    if channel == "linkedin":      # connect first; this message waits until they accept (linkedin_flow)
+        conn.execute("UPDATE people SET li_message_path = ? WHERE id = ?", (str(r.path), person["id"]))
     conn.commit()
     tracker.show_in_tracker(conn, person["id"])
     # Reviewer (stage 6): check the draft now; the app fixes what it made, the rest waits for you.
@@ -753,19 +858,73 @@ def _fill_slot(conn, cfg: dict, day: date, slot: int, used_orgs: set, draft_kw: 
     conn.commit()
 
 
-def make_today(conn, cfg: dict, *, today: date | None = None, draft_kw: dict | None = None) -> list:
-    """Today's list (made once per day; later calls return the same rows)."""
+def make_today(conn, cfg: dict, *, today: date | None = None, draft_kw: dict | None = None,
+               reply_check=None) -> list:
+    """Today's list (made once per day; later calls return the same rows). Due follow-up chain steps are
+    added as separate picks (purpose 'chain', slots from CHAIN_SLOT_BASE); reply_check is passed to the chain."""
     day = today or date.today()
     draft_kw = draft_kw or {}
     _expire(conn, day)
     rows = [r for r in _today_rows(conn, day.isoformat()) if r["slot"] > 0]
-    if rows:
-        return rows
-    used: set = set()
-    for slot in range(1, int(_cfg().get("people_per_day", 5)) + 1):
-        _fill_slot(conn, cfg, day, slot, used, draft_kw)
-    _fill_slot(conn, cfg, day, RECRUITER_SLOT, used, draft_kw)
-    return [r for r in _today_rows(conn, day.isoformat()) if r["slot"] > 0]
+    if not rows:
+        used: set = set()
+        for slot in range(1, int(_cfg().get("people_per_day", 5)) + 1):
+            _fill_slot(conn, cfg, day, slot, used, draft_kw)
+        _fill_slot(conn, cfg, day, RECRUITER_SLOT, used, draft_kw)
+        rows = [r for r in _today_rows(conn, day.isoformat()) if r["slot"] > 0]
+    add_chain_steps(conn, cfg, day, draft_kw, reply_check)
+    return rows
+
+
+CHAIN_SLOT_BASE = 200         # chain picks use slots from here up (daily 1-6, dive 100+)
+
+
+def purpose_rows(conn, day: date, purpose: str) -> list:
+    """Today's picks of one purpose ('dive' or 'chain'), in slot order."""
+    return conn.execute("SELECT * FROM daily_picks WHERE purpose = ? AND date = ? AND slot > 0 ORDER BY slot",
+                        (purpose, day.isoformat())).fetchall()
+
+
+def add_chain_steps(conn, cfg: dict, day: date, draft_kw: dict, reply_check=None) -> None:
+    """For each active chain: the due step becomes a drafted pick. One open chain pick per org, and an org
+    already handled today is not picked twice. A new_contact step with nobody left pauses the chain."""
+    from . import chain
+    for ch in conn.execute("SELECT org_id FROM org_chains WHERE status = 'active' ORDER BY org_id").fetchall():
+        org_id = ch["org_id"]
+        if conn.execute("""SELECT 1 FROM daily_picks WHERE purpose = 'chain' AND org_id = ?
+                           AND (status = 'open' OR date = ?)""", (org_id, day.isoformat())).fetchone():
+            continue
+        step = chain.next_step(conn, org_id, day, reply_check=reply_check)
+        if step is None:
+            continue
+        if step.kind == "followup":
+            person = conn.execute("SELECT * FROM people WHERE id = ?", (step.person_id,)).fetchone()
+            reason = f"follow-up due {step.due.isoformat()}"
+        else:
+            cands, why_not = _dive_candidates(conn, org_id, day)
+            if not cands:
+                if not why_not:
+                    name = conn.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()["name"]
+                    chain._set(conn, org_id, "paused", day, note=f"nobody left at {name}: run people discover")
+                continue
+            person = sorted(cands, key=lambda p: _dive_rank(p, cfg, ""))[0]
+            reason = f"next person at the org: {_reason(person)}"
+        used = {r["slot"] for r in conn.execute("SELECT slot FROM daily_picks WHERE date = ? AND slot >= ?",
+                                                (day.isoformat(), CHAIN_SLOT_BASE))}
+        slot = max(used | {CHAIN_SLOT_BASE - 1}) + 1
+        cur = conn.execute("""INSERT INTO daily_picks (date, slot, kind, person_id, org_id, reason, purpose)
+                              VALUES (?, ?, 'person', ?, ?, ?, 'chain')""",
+                           (day.isoformat(), slot, person["id"], org_id, reason))
+        conn.commit()
+        try:
+            ok = _draft_pick(conn, cur.lastrowid, person, cfg, draft_kw, day)
+        except Exception:
+            conn.execute("DELETE FROM daily_picks WHERE id = ?", (cur.lastrowid,))
+            conn.commit()
+            raise
+        if not ok:
+            conn.execute("DELETE FROM daily_picks WHERE id = ?", (cur.lastrowid,))   # drafter blocked it
+            conn.commit()
 
 
 def skip(conn, pick_id: int, cfg: dict, *, never: bool = False, today: date | None = None,
@@ -784,6 +943,8 @@ def skip(conn, pick_id: int, cfg: dict, *, never: bool = False, today: date | No
     if never and pick["person_id"]:
         dismiss(conn, pick["person_id"])
     conn.commit()
+    if pick["purpose"] != "daily":                     # a Dive Deeper / chain pick has no daily slot to refill
+        return conn.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
     day = date.fromisoformat(pick["date"])
     used = {r["org_id"] for r in _today_rows(conn, pick["date"]) if r["slot"] not in (pick["slot"], 0)
             and r["org_id"] and r["kind"] in ("person", "recruiter")}
@@ -804,3 +965,158 @@ def mark_sent(conn, pick_id: int, today: date | None = None) -> None:
     tracker.record_event(conn, "sent", person_id=pick["person_id"], at=today or date.today())
     conn.execute("UPDATE daily_picks SET status = 'sent' WHERE id = ?", (pick_id,))
     conn.commit()
+
+
+def look_for_email(conn, person_id: int, fetcher) -> str | None:
+    """Look for this person's address on pages we already stored for them (found_url, evidence URLs).
+    Never LinkedIn, never guessed. A found address is saved to people.email and returned."""
+    from .people_pages import find_email
+    p = conn.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+    if not p:
+        return None
+    urls = [p["found_url"] or ""]
+    try:
+        urls += [e.get("url") or "" for e in json.loads(p["evidence_json"] or "[]") if isinstance(e, dict)]
+    except ValueError:
+        pass
+    addr = find_email(fetcher, urls, p["name"])
+    if addr:
+        save_email(conn, person_id, addr)
+    return addr
+
+
+def save_email(conn, person_id: int, addr: str) -> None:
+    """Save an address found or typed for this person (by id, never by name). A person with an email is no
+    longer a LinkedIn pick: any request, acceptance and stored LinkedIn message are dropped."""
+    conn.execute("UPDATE people SET email = ?, li_request_at = NULL, li_accepted_at = NULL, "
+                 "li_message_path = NULL WHERE id = ?", (addr, person_id))
+    conn.commit()
+
+
+# ---------------------------------------------------------------- applied + Dive Deeper
+
+DIVE_SLOT_BASE = 100          # dive picks use slots from here up, so they never touch the daily 1-6
+WARM_FOR_DIVE = ("brown", "robert_college", "laidlaw")
+_STOP = {"with", "this", "that", "from", "have", "will", "your", "team", "work", "role", "about", "their"}
+
+
+def mark_applied(conn, opportunity_id: int, today: date) -> None:
+    """You applied to this job yourself: logged through tracker.record_event (status becomes 'applied')."""
+    tracker.record_event(conn, "applied", opportunity_id=opportunity_id, at=today)
+
+
+def job_fit(person, posting_text: str) -> float:
+    """0-1: share of the person's role / bio / evidence words that also appear in the posting."""
+    bits = [person["role"] or ""]
+    bits += [e.get("quote", "") for e in json.loads(person["evidence_json"] or "[]")
+             if e.get("signal") not in ("current_country",)]
+    words = []
+    for w in re.findall(r"[A-Za-z][A-Za-z\-]{3,}", " ".join(bits)):
+        if w.lower() not in _STOP and w.lower() not in (x.lower() for x in words):
+            words.append(w)
+    if not words:
+        return 0.0
+    return len(scout.hits(posting_text or "", words)) / len(words)
+
+
+def is_applied(conn, opportunity_id: int) -> bool:
+    """You marked this job applied (status at or past 'applied', or an 'applied' event)."""
+    o = conn.execute("SELECT status FROM opportunities WHERE id = ?", (opportunity_id,)).fetchone()
+    if not o:
+        return False
+    return tracker.RANK.get(o["status"], 0) >= tracker.RANK["applied"] or bool(conn.execute(
+        "SELECT 1 FROM events WHERE type = 'applied' AND opportunity_id = ?", (opportunity_id,)).fetchone())
+
+
+@dataclass
+class DiveResult:
+    pick_id: int | None
+    reason: str
+    links: list[str]
+
+
+def _dive_candidates(conn, org_id: int, today: date):
+    """(eligible people at the org, why none if empty). Same rules as next_person except the used-today rule."""
+    out, blocked = [], []
+    if _org_held(conn, org_id, today):
+        return [], "an unsent pick already holds this org"
+    for p in _pool_rows(conn, today, False):
+        if p["org_id"] != org_id:
+            continue
+        check = tracker.can_contact(conn, org_id, p["id"], today)
+        if check.ok:
+            out.append(p)
+        else:
+            blocked += check.reasons
+    return out, (blocked[0] if blocked else "")
+
+
+def _dive_rank(p, cfg: dict, posting: str):
+    """Sort key, best first: named in the posting, lead tier, warm link, pick score * (0.5 + job fit)."""
+    parts = json.loads(p["pick_parts"] or "{}")
+    tier = parts.get("role_tier") or role_tier(p["role"] or "", cfg.get("role_tiers"))[1]
+    named = bool(scout.hits(posting, [p["name"]]))
+    warm = set(warm_signals(json.loads(p["evidence_json"] or "[]"), cfg)) & set(WARM_FOR_DIVE)
+    score = float(p["pick_score"] or 0) * (0.5 + job_fit(p, posting))
+    return (0 if named else 1, 0 if tier in ("lead", "pi") else 1, 0 if warm else 1, -score, p["id"])
+
+
+def dive(conn, opportunity_id: int, cfg: dict, *, today: date, draft_kw: dict, discover_fn=None,
+         prefer_id: int | None = None) -> DiveResult:
+    """Dive Deeper: one person at this job's org, drafted. Only for a job marked applied (else no pick and the
+    reason). Never invents a person: with nobody found, no pick and search links instead (team lead, team, Brown
+    alumni, recruiters). A second click returns the pick that is already open. prefer_id: someone you added
+    yourself for this job goes first if they can be contacted."""
+    opp = conn.execute("""SELECT o.*, g.name AS org_name FROM opportunities o
+                          LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?""", (opportunity_id,)).fetchone()
+    if not opp:
+        raise ValueError(f"no opportunity with id {opportunity_id}")
+    # Rule 3: the draft says "I recently applied for <title>", so the job must be marked applied first.
+    if not is_applied(conn, opportunity_id):
+        return DiveResult(None, "Dive Deeper is for jobs you applied to: click \"I applied\" first", [])
+    org_id, org_name = opp["org_id"], opp["org_name"] or ""
+    if not org_id:
+        return DiveResult(None, "this job has no organization", [])
+    old = conn.execute("""SELECT id, links_json FROM daily_picks WHERE purpose = 'dive' AND opportunity_id = ?
+                          AND status = 'open' ORDER BY id LIMIT 1""", (opportunity_id,)).fetchone()
+    if old:
+        return DiveResult(old["id"], "already picked", json.loads(old["links_json"]))
+    posting = f"{opp['title']} {opp['posting_text'] or opp['notes'] or ''}"
+
+    cands, why_not = _dive_candidates(conn, org_id, today)
+    if not cands and not why_not:
+        (discover_fn or _default_discover)(conn, org_name)           # once, then look again
+        cands, why_not = _dive_candidates(conn, org_id, today)
+    links = dive_search_urls(org_name, opp["title"] or "")
+    if not cands:
+        if why_not:
+            return DiveResult(None, f"no one can be picked at {org_name}: {why_not}", links)
+        return DiveResult(None, f"nobody found at {org_name}", links)
+
+    for p in sorted(cands, key=lambda p: (p["id"] != prefer_id, _dive_rank(p, cfg, posting))):
+        used = {r["slot"] for r in conn.execute("SELECT slot FROM daily_picks WHERE date = ? AND slot >= ?",
+                                                (today.isoformat(), DIVE_SLOT_BASE))}
+        slot = max(used | {DIVE_SLOT_BASE - 1}) + 1
+        cur = conn.execute("""INSERT INTO daily_picks (date, slot, kind, person_id, org_id, reason, purpose, opportunity_id)
+                              VALUES (?, ?, 'person', ?, ?, ?, 'dive', ?)""",
+                           (today.isoformat(), slot, p["id"], org_id, _reason(p), opportunity_id))
+        conn.commit()
+        try:
+            ok = _draft_pick(conn, cur.lastrowid, p, cfg, draft_kw, today)
+        except Exception:
+            conn.execute("DELETE FROM daily_picks WHERE id = ?", (cur.lastrowid,))
+            conn.commit()
+            raise
+        if ok:
+            return DiveResult(cur.lastrowid, _reason(p), [])
+        conn.execute("DELETE FROM daily_picks WHERE id = ?", (cur.lastrowid,))   # drafter blocked: try the next
+        conn.commit()
+    return DiveResult(None, f"the drafter blocked everyone at {org_name}", links)
+
+
+def _default_discover(conn, org_name: str) -> None:
+    """Look for people at one org: its team pages and OpenAlex institution only (no topics, seed chat or mail)."""
+    from .scout_fetch import Fetcher
+    cfg = load_config()
+    cfg = {**cfg, "topics": [], "orgs": [o for o in cfg.get("orgs", []) if org_matches(o.get("name", ""), org_name)]}
+    discover(conn, Fetcher(), cfg, sources={"teams", "openalex"})

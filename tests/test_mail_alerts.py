@@ -24,6 +24,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "scout" / "alert_linkedin.eml"
 CFG = settings["scout"]
 PROFILE = {"big_tech": [], "alert_senders": ["jobalerts-noreply@linkedin.com"]}
 ACCOUNT = "you@example.com"
+# The only module allowed to use smtplib: it sends one draft after the owner approves it (CLAUDE.md rule 1).
+MAILER = ROOT / "src" / "jobsearch" / "agents" / "mailer.py"
 CLI_ACCOUNT = "tester@example.org"      # the CLI treats @example.com as the unset placeholder
 
 
@@ -171,15 +173,19 @@ class ReadOnlyTests(Base):
         for path in (ROOT / "src" / "jobsearch").rglob("*.py"):
             tree = ast.parse(path.read_text())
             mail_module = path.name == "mail_alerts.py"
+            sender_module = path == MAILER          # the one place allowed to send (approved draft, item C)
             for node in ast.walk(tree):
                 where = f"{path.name}:{getattr(node, 'lineno', '?')}"
-                if isinstance(node, ast.Import) and any(a.name.split(".")[0] == "smtplib" for a in node.names):
+                if not sender_module and isinstance(node, ast.Import) and any(
+                        a.name.split(".")[0] == "smtplib" for a in node.names):
                     problems.append(f"{where} import smtplib")
-                if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "smtplib":
+                if not sender_module and isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "smtplib":
                     problems.append(f"{where} from smtplib")
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                     continue
                 name, nargs = node.func.attr, len(node.args)
+                if name in ("send_message", "sendmail") and not sender_module:
+                    problems.append(f"{where} .{name}(")
                 recv = ast.unparse(node.func.value).lower()
                 if name in ("store", "expunge", "move", "delete"):
                     problems.append(f"{where} .{name}(")
@@ -206,7 +212,7 @@ class ReadOnlyTests(Base):
         hits = []
         for path in (ROOT / "src" / "jobsearch").rglob("*.py"):
             text = path.read_text()
-            hits += [f"{path.name}: {b}" for b in bad if b in text]
+            hits += [f"{path.name}: {b}" for b in bad if b in text and not (path == MAILER and b == "smtplib")]
         self.assertEqual(hits, [])
 
 

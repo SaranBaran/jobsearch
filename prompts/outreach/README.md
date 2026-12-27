@@ -14,8 +14,13 @@ Placeholders (`$name`):
 - `$shared`  opening line for a shared background (People finder warm signal), from `shared:` in
   data/outreach.yaml, plus a space; empty otherwise
 - `$why`  why them: text you pass with `--why`, from your own notes. Never generated.
+- `$applied`  "I recently applied for the <title> position. " when the draft is about a job you applied for,
+  else empty; `$applied_title` the job title (applied-lead only)
 - `$org`, `$season`, `$call_minutes`, `$availability`  from the tracker / config
 - `$subject_who`  "Laidlaw Scholar at Brown University" if the Laidlaw fact is set, else "Brown University Student"
+- `$laidlaw`  empty when the draft is told to leave it out (see `laidlaw` in `outreach.draft`); in the informational templates it is filled only for an applied job (Dive Deeper)
+- `applied-lead.txt` / `linkedin-applied-lead.txt`: you applied; goes to a team lead / hiring manager (role tier
+  "lead"); asks them to look at the application or a short call. Others get `informational` with `$applied`.
 - follow-up: `$sent_date`, `$topic`, `$original_subject`; thank-you: `$when`, `$point`, `$suggestions`
 
 Stage 5b: `recruiter.txt` / `linkedin-recruiter.txt` are for recruiters (asking about roles is fine there,

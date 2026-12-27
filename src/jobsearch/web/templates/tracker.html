@@ -12,6 +12,7 @@
   button { cursor: pointer; } input { padding: .25rem; }
 </style></head><body>
 <p><a href="/today">Today's 5 + 1 people</a> · <a href="/scout">Scout</a></p>
+{% if msg %}<p class="card">{{ msg }}</p>{% endif %}
 <h1>Daily digest</h1>
 <div class="digest">
   <div class="card"><b>Follow-ups due</b><ul>
@@ -38,6 +39,22 @@
     <td><form class="inline" method="post" action="/people/{{ p.id }}/event">
       <select name="etype">{% for e in events %}<option>{{ e }}</option>{% endfor %}</select>
       <button>Set</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>Follow-up chains</h2>
+<table>
+  <tr><th>Org</th><th>Chain</th><th></th></tr>
+  {% for ch in chains %}
+  <tr>
+    <td>{{ ch.org }}</td>
+    <td>{% if ch.status %}<span class="status">{{ ch.status }}</span>
+      {% if ch.status == 'active' and ch.step %} next step: {{ ch.step.kind }} on {{ ch.step.due }}
+      {% elif ch.note %} <span class="muted">{{ ch.note }}</span>{% endif %}
+      {% else %}<span class="muted">none</span>{% endif %}</td>
+    <td>{% if ch.status != 'active' %}<form class="inline" method="post" action="/orgs/{{ ch.org_id }}/chain/start"><button>Start chain</button></form>{% endif %}
+        {% if ch.status != 'given_up' %}<form class="inline" method="post" action="/orgs/{{ ch.org_id }}/chain/give-up"><button>Give up</button></form>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

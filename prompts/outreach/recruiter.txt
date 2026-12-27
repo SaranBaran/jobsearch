@@ -1,8 +1,8 @@
 Subject: $season Internship Interest – $subject_who
 
-Dear $salutation,
+Hello $salutation,
 
-My name is $name. $shared$intro $credibility
+My name is $name. $intro ${shared}$credibility
 
 I am interested in internship opportunities at $org for $season, and I would be grateful for your advice on which teams or roles might be a good fit. Would you be open to a brief $call_minutes min chat? I am available $availability.
 

@@ -64,7 +64,7 @@ def main(argv=None) -> int:
     p.add_argument("--when", help="thank-you: e.g. 'today' or 'on Tuesday'")
     p.add_argument("--suggestions", help="thank-you: e.g. 'and reach out to Dr. Chen'")
     p.add_argument("--fact", action="append", help="credibility fact id to use (repeat); default: best match")
-    p.add_argument("--salutation", help="what follows 'Dear', e.g. 'Professor Lopez' (saved for this person)")
+    p.add_argument("--salutation", help="what follows 'Hello', e.g. 'Professor Lopez' (saved for this person)")
     p.add_argument("--tone", choices=["formal", "warm"], help="saved for this person")
 
     # Cover letters (stage 4): Brown format, one page, approved CV facts only.
@@ -77,9 +77,10 @@ def main(argv=None) -> int:
     p.add_argument("--position", required=True, help="e.g. 'Summer Research Intern position'")
     p.add_argument("--why", help="why this job and org: your own specific sentence(s)")
     p.add_argument("--to", help="recipient, e.g. 'Dr. Ada Lopez' (default: Hiring Committee)")
-    p.add_argument("--salutation", help="what follows 'Dear' if not --to")
+    p.add_argument("--salutation", help="what follows 'Hello' if not --to")
     p.add_argument("--role", action="append", help="role fact id for paragraph 2, then 3 (default: best match)")
     p.add_argument("--relate", action="append", help="your sentence tying paragraph 2 (then 3) to the job")
+    p.add_argument("--opp", type=int, help="the saved job's id: its Laidlaw tick (summer jobs) adds the funding line")
 
     # Scout (stage 5): finds and ranks postings. Never applies or submits anything.
     sp = sub.add_parser("scout", help="find, screen and rank job postings (summer / long-term lists)")
@@ -364,10 +365,17 @@ def _cover(conn, a) -> int:
     from .agents import coverletter, tailor
     from .config import ROOT, settings
     out = ROOT / settings["cover"].get("out_dir", "data/covers") / f"{a.name}.docx"
+    laidlaw = False                     # spec goal 5: ticked Laidlaw on a summer job adds the funding sentence
+    if getattr(a, "opp", None):
+        o = conn.execute("SELECT laidlaw, lists FROM opportunities WHERE id = ?", (a.opp,)).fetchone()
+        if o is None:
+            print(f"ERROR: no saved job with id {a.opp}")
+            return 1
+        laidlaw = bool(o["laidlaw"]) and "summer" in (o["lists"] or "").split(",")
     try:
         r = coverletter.make(Path(a.job).read_text(encoding="utf-8"), out, org=a.org, position=a.position,
                              why=a.why, to=a.to, salutation=a.salutation, roles=a.role, relate=a.relate,
-                             conn=conn, posting_path=_save_posting(a.job, a.name))
+                             conn=conn, posting_path=_save_posting(a.job, a.name), laidlaw=laidlaw)
     except (coverletter.CoverError, tailor.TailorError, facts.FactBankError) as e:
         print("ERROR:", e)
         return 1

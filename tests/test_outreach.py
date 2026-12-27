@@ -73,7 +73,7 @@ class Choosing(OutreachBase):
         r = self.run_draft(self.prof, why="I read your paper on mesh segmentation")
         self.assertEqual((r.kind, r.channel), ("inquiry", "email"))
         t = self.text(r)
-        self.assertIn("Dear Professor Lopez,", t)
+        self.assertIn("Hello Professor Lopez,", t)
         self.assertIn("Subject: Summer 2027 Internship Inquiry – Laidlaw Scholar at Brown University", t)
         self.assertIn("Best regards,\nPat Example\nExample University, Class of 2028", t)
         self.assertIn("My résumé is attached", t)
@@ -83,7 +83,7 @@ class Choosing(OutreachBase):
         self.assertEqual(r.kind, "informational")
         t = self.text(r)
         self.assertIn("Subject: Career Inquiry from a Brown Student", t)
-        self.assertIn("Dear Sam Rivera,", t)                    # no Mr./Ms. guessed from a name
+        self.assertIn("Hello Sam,", t)                         # first name; no Mr./Ms. guessed
         self.assertIn("Warm regards,", t)
         self.assertNotIn("hiring", t.lower())
 
@@ -97,18 +97,20 @@ class Choosing(OutreachBase):
 
     def test_org_only_inquiry(self):
         r = self.run_draft(None, org_id=self.ngo, why="Your recent report on detention was important")
-        self.assertIn("Dear Example Rights Watch Team,", self.text(r))
+        self.assertIn("Hello Example Rights Watch Team,", self.text(r))
 
     def test_salutation_and_tone_are_stored(self):
         self.run_draft(self.alum, salutation="Dr. Rivera", tone="formal", why="x")
         row = self.conn.execute("SELECT salutation, tone FROM people WHERE id=?", (self.alum,)).fetchone()
         self.assertEqual((row["salutation"], row["tone"]), ("Dr. Rivera", "formal"))
         r = self.run_draft(self.alum, kind="informational", why="x")
-        self.assertIn("Dear Dr. Rivera,", self.text(r))
+        self.assertIn("Hello Dr. Rivera,", self.text(r))
 
 
 class Facts(OutreachBase):
     def test_credibility_matches_recipient_and_is_framed_verbatim(self):
+        tracker.add_opportunity(self.conn, self.lab, "Summer Intern")      # summer-list job: Laidlaw line is included
+        self.conn.commit()
         r = self.run_draft(self.prof, why="Your lab's mesh segmentation work")
         t = self.text(r)
         self.assertIn("As a Research Assistant at Example Vision Lab, I conduct research on 3D mesh "
@@ -144,10 +146,11 @@ class Facts(OutreachBase):
 
 
 class Checks(OutreachBase):
-    def test_missing_why_is_a_placeholder_to_fill(self):
+    def test_missing_why_uses_role_line_not_a_placeholder(self):
+        # Owner decision 2026-12-27: drafts are ready to send; with no notes the why-line comes from their role.
         r = self.run_draft(self.prof)
-        self.assertTrue(any("WHY THEM" in p for p in r.problems))
-        self.assertIn("FIX BEFORE SENDING", self.text(r))
+        self.assertFalse(any("WHY THEM" in p for p in r.problems))
+        self.assertNotIn("[WHY THEM", self.text(r))
 
     def test_banned_and_flowery_words_flagged(self):
         r = self.run_draft(self.alum, why="I am passionate about this and wonder: are you hiring")
@@ -238,7 +241,7 @@ class Stage5b(OutreachBase):
 
     def test_shared_line_inserted_and_cited(self):
         r = self.run_draft(self.prof, why="I read your paper on mesh segmentation", shared="alma_mater")
-        self.assertIn("My name is Pat Example. As a fellow Example High graduate, I wanted to reach out. I am a third-year",
+        self.assertIn("studying Computer Science. As a fellow Example High graduate, I wanted to reach out.",
                       self.text(r))
         self.assertEqual(self.facts_json(r)["cited_not_quoted"], ["edu-x"])
         self.assertIn("edu-x", r.facts)

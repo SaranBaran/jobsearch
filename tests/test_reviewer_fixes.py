@@ -34,7 +34,10 @@ class F1AcceptOnlyTruthItems(OutreachBase):
         self.assertEqual(rep.verdict, "needs_you")
 
     def test_accept_refuses_placeholder(self):
-        r = self.run_draft(self.prof)                         # no --why: placeholder left in
+        r = self.run_draft(self.prof)
+        # Drafts no longer leave a [WHY THEM] gap; put one in by hand (as an edited draft could have).
+        t = r.path.read_text(encoding="utf-8")
+        r.path.write_text(t.replace("My name is", "[WHY THEM: fill this] My name is", 1), encoding="utf-8")
         rep = reviewer.review(self.conn, r.path, **self.src())
         ph = [i for i in rep.blocking if i.code == "placeholder"][0]
         ph.fixable = False

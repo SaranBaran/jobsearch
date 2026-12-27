@@ -121,7 +121,7 @@ class CliTests(CliBase):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
         self.add()
-        c = TestClient(create_app(self.db))
+        c = TestClient(create_app(self.db, allowed_hosts=("testserver",)))
         r = c.get("/scout?list=long")
         self.assertEqual(r.status_code, 200)
         self.assertIn("Long-term", r.text)

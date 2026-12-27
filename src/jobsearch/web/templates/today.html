@@ -13,6 +13,7 @@
   <b>{{ x.row.date }} · slot {{ x.row.slot }}</b> <span class="muted">{{ x.row.kind }} · {{ x.row.status }}</span><br>
   {% if x.person %}
     <b>{{ x.person.name }}</b> · {{ x.person.org or '-' }} · {{ x.person.role or '' }}<br>
+    <div class="muted">{% if x.is_email %}Email to {{ x.person.email }}{% else %}No email: LinkedIn{% endif %}</div>
     {% for t in x.tags %}<span class="tag">{{ t }}</span>{% endfor %}
     {% if x.row.reason %}<div class="muted">why picked: {{ x.row.reason }}</div>{% endif %}
     {% for e in x.evidence %}<div class="muted">· {{ e.signal }}: “{{ e.quote }}”
@@ -20,14 +21,32 @@
   {% else %}
     <div>{{ x.row.reason or '' }}</div>
   {% endif %}
-  {% for u in x.links %}<div><a href="{{ u }}" target="_blank" rel="noopener">Search on Google (opens in your browser)</a></div>{% endfor %}
+  {% for u in x.links %}<div><a href="{{ u }}" target="_blank" rel="noopener">{{ 'Profile' if 'linkedin.com/in/' in u else 'Search' }}</a>
+    <span class="muted">{{ 'LinkedIn profile (opens in your browser)' if 'linkedin.com/in/' in u else 'Google search (opens in your browser)' }}</span></div>{% endfor %}
   {% if x.draft %}
+    {# No email: the LinkedIn message is stored for after they accept; the request itself goes without a note. #}
+    {% if not x.is_email %}<details><summary>Message for after they accept (don't add it as a connection note)</summary>{% endif %}
     <div class="{{ '' if x.verdict in ('pass', 'pass_with_ok') else 'warn' }}">Review: {{ {'pass': 'passed, ready to send', 'pass_with_ok': 'passed with your OK, ready to send', 'fail': 'failed, being fixed', 'needs_you': 'needs you (python -m jobsearch review file <draft> for the report)'}.get(x.verdict, 'not reviewed (edited since?)') }}</div>
     {% for w in x.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
-    <textarea readonly>{{ x.draft }}</textarea>
+    {% if x.row.status == 'open' and x.person %}
+    <form method="post" action="/today/{{ x.row.id }}/edit"><textarea name="text">{{ x.draft }}</textarea>
+      <button>Save edit and re-check</button></form>
+    {% else %}<textarea readonly>{{ x.draft }}</textarea>{% endif %}
+    {% if not x.is_email %}</details>{% endif %}
+  {% endif %}
+  {% if x.row.status == 'open' and x.person and not x.is_email %}
+    <form class="inline" method="post" action="/today/{{ x.row.id }}/find-email"><button>Look for email</button></form>
+    {% if x.person.li_request_at %}<div>Request sent on {{ x.person.li_request_at }}, waiting for them to accept. Your message appears under “People who connected back”.</div>
+    {% else %}<form class="inline" method="post" action="/today/{{ x.row.id }}/requested"><button>I sent the connection request</button></form>{% endif %}
+  {% endif %}
+  {% if x.row.status == 'open' and x.person and not x.person.email %}
+    <form method="post" action="/today/{{ x.row.id }}/email"><input name="email" type="email" placeholder="their email (only if you know it)">
+      <button>Save email and redraft</button></form>
+  {% endif %}
+  {% if x.row.status == 'open' and x.person and x.draft and x.is_email and x.verdict in ('pass', 'pass_with_ok') %}
+    <form class="inline" method="post" action="/today/{{ x.row.id }}/send"><input type="hidden" name="draft_hash" value="{{ x.draft_hash }}"><button>Approve &amp; send</button></form>
   {% endif %}
   {% if x.row.status == 'open' and x.person %}
-    <form class="inline" method="post" action="/today/{{ x.row.id }}/sent"><button>Sent</button></form>
     <form class="inline" method="post" action="/today/{{ x.row.id }}/not-now"><button>Not now</button></form>
     <form class="inline" method="post" action="/today/{{ x.row.id }}/never"><button>Never</button></form>
   {% endif %}
@@ -35,15 +54,46 @@
 {% endmacro %}
 <p><a href="/">← Tracker</a> · <a href="/scout">Scout</a></p>
 <h1>Today · {{ day }}</h1>
-<p class="note">Nothing here is sent. Copy each draft into Gmail or LinkedIn yourself, then click “Sent”.
+{% if msg %}<p class="note">{{ msg }}</p>{% endif %}
+<p class="note">Nothing here is sent by the app, except one email at a time when you click “Approve &amp; send”.
+Email people with a found address; for the rest, send a LinkedIn connection request (no note), click “I sent the
+connection request”, and send the stored message from “People who connected back” once they accept.
 Tags are for you only and never appear in a draft.</p>
 {% if not picks %}
   <form method="post" action="/today/make"><button>Make today's list</button></form>
 {% endif %}
+<h2>Today's people</h2>
 {% for x in picks %}{{ card(x) }}{% endfor %}
+<h2>People who connected back</h2>
+{% for r in connected %}
+<div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>
+  {% else %}<a href="{{ r.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
+  <textarea readonly>{{ r.message }}</textarea>
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button>I sent it on LinkedIn</button></form>
+</div>
+{% else %}<p class="muted">None yet. Acceptances are spotted in your Gmail when you click “Make today's list”.</p>{% endfor %}
+<h2>Waiting for LinkedIn acceptance</h2>
+{% for r in waiting %}
+<div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
+{% else %}<p class="muted">None.</p>{% endfor %}
+{% if no_answer %}
+<h3>No answer after 21 days</h3>
+{% for r in no_answer %}
+<div class="pick done"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
+{% endfor %}
+{% endif %}
+<h2>Applied jobs: Dive Deeper</h2>
+{% for x in dives %}{{ card(x) }}{% else %}<p class="muted">None. Use “Dive deeper” on a job you applied to in Scout.</p>{% endfor %}
+<h2>Chain steps due</h2>
+{% for x in chains %}{{ card(x) }}{% else %}<p class="muted">None due.</p>{% endfor %}
 {% if earlier %}
 <h2>Still open from earlier days</h2>
-<p class="muted">Sent one of these later? Click “Sent” so the follow-up reminder and org pacing are right.</p>
+<p class="muted">Sent one of these later? Use “I sent the connection request” (LinkedIn) or “Approve &amp; send” (email).</p>
 {% for x in earlier %}{{ card(x) }}{% endfor %}
 {% endif %}
 </body></html>

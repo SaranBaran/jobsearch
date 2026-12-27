@@ -69,7 +69,13 @@ def current_status(conn, path: Path) -> str | None:
     path = Path(path).resolve()
     if not path.exists():
         return None
-    h = file_hash(path)
+    return status_for_hash(conn, path, file_hash(path))
+
+
+def status_for_hash(conn, path: Path, h: str) -> str | None:
+    """Verdict of the latest review of `path` with content hash `h` (bytes the caller already read); None if
+    that content was never reviewed."""
+    path = Path(path).resolve()
     row = conn.execute("""SELECT verdict FROM reviews WHERE path = ? AND file_hash = ?
                           ORDER BY id DESC LIMIT 1""", (str(path), h)).fetchone()
     if not row:
@@ -101,7 +107,7 @@ import yaml  # noqa: E402
 from .. import facts as factbank  # noqa: E402
 from ..config import ROOT, settings  # noqa: E402
 from .. import llm  # noqa: E402
-from . import outreach, pagecheck, tailor  # noqa: E402
+from . import coverletter, outreach, pagecheck, tailor  # noqa: E402
 
 RULE = "-" * 60                     # outreach drafts: app notes above this line, the message below
 MONTHS = {m for m in ("January February March April May June July August September October November December "
@@ -204,7 +210,7 @@ def _tracker_text(conn, rec: dict) -> str:
             parts.append(o["name"])
     # Who it was addressed to, as recorded; for a cover letter also the org and position you named
     # (the packet check compares the org with the posting).
-    for key in ("to", "salutation", "org", "position"):
+    for key in ("to", "salutation", "org", "position", "applied_for"):
         parts.append(rec.get(key) or "")
     return "\n".join(x for x in parts if x)
 
@@ -229,7 +235,7 @@ def _glue_text(kind: str, rec: dict, profile_path: Path | None, base_path: Path 
         parts += [f.read_text(encoding="utf-8") for f in sorted(tdir.glob("*.txt"))]
         o = settings["outreach"]
         parts += [o.get("season", ""), o.get("call_minutes", ""), *outreach.SUBJECT_WHO,
-                  "Warm regards, Best regards,"]
+                  outreach.ROLE_WHY.replace("{role}", ""), "Warm regards, Best regards,"]
         try:
             prof = outreach.load_profile(profile_path)
             parts.append(prof.availability or "")
@@ -261,7 +267,11 @@ def sources(conn, rec: dict, kind: str, *, facts_path: Path | None = None, profi
         pp = pp if pp.is_absolute() else ROOT / pp
         posting = pp.read_text(encoding="utf-8") if pp.exists() else ""
     pending = set(rec.get("pending_facts") or [])          # drafted lines the CV lists for your approval
-    facts = [f for f in factbank.load(facts_path).facts if use in f.allowed_uses
+    # The one exception to "approved for this kind of file": a letter may quote the outreach-only Laidlaw
+    # sentence, when its own record cites it.
+    laidlaw = coverletter.LAIDLAW_FACT if kind == "cover" and coverletter.LAIDLAW_FACT in (rec.get("facts") or []) else None
+    facts = [f for f in factbank.load(facts_path).facts
+             if (use in f.allowed_uses or (f.id == laidlaw and "outreach" in f.allowed_uses))
              and (f.status == "approved" or f.id in pending)]
     return {"facts": "\n".join(f.text for f in facts),
             "glue": _glue_text(kind, rec, profile_path, base_path, templates, glue_path),
@@ -504,7 +514,7 @@ def _first_contact(path: Path, person_id) -> tuple[Path, dict] | None:
             r = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        if r.get("person_id") == person_id and r.get("kind") in ("inquiry", "informational"):
+        if r.get("person_id") == person_id and r.get("kind") in ("inquiry", "informational", "applied-lead"):
             best = (f, r)
     return best
 

@@ -150,7 +150,7 @@ class WebSmoke(unittest.TestCase):
         from jobsearch.web.app import create_app
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "t.db"
-            client = TestClient(create_app(path))
+            client = TestClient(create_app(path, allowed_hosts=("testserver",)))
             r = client.post("/people", data={"name": "Eve Test", "org": "Lab Z", "warm": "true"}, follow_redirects=False)
             self.assertEqual(r.status_code, 303)
             page = client.get("/").text

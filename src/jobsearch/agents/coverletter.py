@@ -33,6 +33,7 @@ from ..config import ROOT, settings
 from . import pagecheck, tailor
 from .outreach import PLACEHOLDER, _article, _end, _lcfirst, sentence_ready
 
+LAIDLAW_FACT = "outreach-laidlaw"      # the funding sentence, an approved outreach fact, added verbatim
 PROTO = {"date": 0, "recipient": 1, "gap": 2, "salutation": 3, "body": 4, "closing": 5, "signature": 6}
 
 
@@ -188,9 +189,12 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
          relate: list[str] | None = None, conn=None, today: date | None = None,
          facts_path: Path | None = None, base_path: Path | None = None, template: Path | None = None,
          glue_path: Path | None = None, check_pages: bool = True,
-         exclude_facts: list[str] | None = None, posting_path: Path | None = None) -> Letter:
+         exclude_facts: list[str] | None = None, posting_path: Path | None = None,
+         laidlaw: bool = False) -> Letter:
     """Write the letter and its citation file. exclude_facts: fact ids never to use (the Reviewer's
-    fixer); posting_path: the saved copy of the job posting (recorded for the Reviewer)."""
+    fixer); posting_path: the saved copy of the job posting (recorded for the Reviewer).
+    laidlaw: add the approved `outreach-laidlaw` sentence verbatim to the opening paragraph and cite it
+    (summer jobs where you ticked Laidlaw)."""
     cfg = _cfg()
     today = today or date.today()
     template = Path(template or ROOT / cfg.get("template", "templates/cover_letter.docx"))
@@ -231,6 +235,13 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
               "why": _end(why) if why else "[WHY THIS JOB AND THIS ORGANIZATION: specific details, from your own research]",
               "email": email.group(0) if email else "[EMAIL]", "phone": phone.group(0) if phone else "[PHONE]"}
     opening, closing = _fill(glue["opening"], values), _fill(glue["closing"], values)
+    laidlaw_text = ""
+    if laidlaw:
+        fact = {f.id: f.text for f in factbank.approved_facts("outreach", facts_path)}.get(LAIDLAW_FACT)
+        if not fact:
+            raise CoverError(f"{LAIDLAW_FACT} is not an approved outreach fact: add or approve it first")
+        laidlaw_text = _end(fact)
+        opening = f"{opening} {laidlaw_text}"
 
     n = [min(cfg.get("bullets_per_role", 2), len(b.bullets)) for b in blocks]
     while True:
@@ -251,6 +262,8 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
 
     used_bullets = [b for blk, k in zip(blocks, n) for b in blk.bullets[:k]]
     res.facts = [base.name, base.contact] + [b.role for b in blocks if b.role] + used_bullets
+    if laidlaw_text:
+        res.facts.append(LAIDLAW_FACT)
     res.bullets_used = n
 
     # Self-check: bullets verbatim; for role lines, the org and title parts.
@@ -286,7 +299,8 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
            "kind_file": "cover", "posting": str(posting_path) if posting_path else None,
            "made_hash": hashlib.sha256(Path(out_path).read_bytes()).hexdigest(),
            "inputs": {"org": org, "position": position, "why": why, "to": to, "salutation": salutation,
-                      "roles": roles, "relate": [r for r in relate if r], "exclude_facts": sorted(skip)}}
+                      "roles": roles, "relate": [r for r in relate if r], "exclude_facts": sorted(skip),
+                      "laidlaw": laidlaw}}
     out_path.with_suffix(".facts.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     res.path = out_path
     return res

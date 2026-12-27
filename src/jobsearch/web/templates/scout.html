@@ -7,15 +7,32 @@
   table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
   .ok { color: #166534; } .check { color: #b45309; } .skip { color: #991b1b; }
   .why { font-size: .85em; color: #555; } tr.skipped td { opacity: .55; }
+  .suggest { border: 1px solid #b6d4f5; border-radius: 6px; padding: .4rem .8rem; margin: .5rem 0; }
+  .suggest .hit { margin: .3rem 0; }
+  form.inline { display: inline; } .flash { background: #eef6ff; border: 1px solid #b6d4f5; padding: .4rem .8rem; border-radius: 6px; }
 </style></head><body>
 <p><a href="/">← Tracker</a></p>
 <h1>Scout</h1>
+{% if msg %}<p class="flash">{{ msg }}</p>{% endif %}
+{% if suggest %}<div class="suggest">
+<p>Pick who to write to. Links open their LinkedIn profile in your browser; the app never opens LinkedIn.</p>
+{% for h in suggest %}<div class="hit">
+  <a href="{{ h.url }}" target="_blank" rel="noopener"><b>{{ h.name }}</b></a>{% if h.headline %}, {{ h.headline }}{% endif %}
+  {% for u in h.other_urls %}<a class="why" href="{{ u }}" target="_blank" rel="noopener">(other profile)</a> {% endfor %}
+  <form class="inline" method="post" action="/scout/{{ pick }}/add-person"><input type="hidden" name="list" value="{{ lst }}">
+    <input type="hidden" name="name" value="{{ h.name }}"><input type="hidden" name="role" value="{{ h.headline }}">
+    <input type="hidden" name="url" value="{{ h.url }}"><button>Use this person</button></form>
+  <div class="why">{{ h.why }}</div></div>{% endfor %}
+</div>{% endif %}
+{% if links %}<p>Search on Google (opens in your browser; the app never visits LinkedIn). Found someone? Use
+“Add someone you found” on the job's row.</p>
+<ul>{% for label, u in links %}<li><a href="{{ u }}" target="_blank" rel="noopener">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
 <p class="tabs">
   <a href="/scout?list=summer" class="{{ 'on' if lst == 'summer' }}">Summer 2027</a>
   <a href="/scout?list=long" class="{{ 'on' if lst == 'long' }}">Long-term</a>
 </p>
 <table>
-  <tr><th>#</th><th>Score</th><th>Track</th><th>Screen</th><th>Org</th><th>Title</th><th>Location</th><th>Notes</th></tr>
+  <tr><th>#</th><th>Score</th><th>Track</th><th>Screen</th><th>Org</th><th>Title</th><th>Location</th><th>Notes</th><th>Actions</th></tr>
   {% for r in rows %}
   <tr class="{{ 'skipped' if r.screen == 'skip' }}">
     <td>{{ r.id }}</td>
@@ -30,9 +47,34 @@
         {% if r.converts %}→FT<br>{% endif %}{% if r.dupe_of %}dupe? #{{ r.dupe_of }}<br>{% endif %}
         {% if r.no_text %}<span class="muted">no text</span><br>{% endif %}
         {% if r.h1b_note %}{{ r.h1b_note }}{% endif %}</td>
+    <td>
+      {% set x = extra[r.id] %}
+      {% if x.applied %}<span class="ok">applied</span>
+      <form class="inline" method="post" action="/scout/{{ r.id }}/dive"><input type="hidden" name="list" value="{{ lst }}"><button>Dive deeper</button></form>
+      {% if x.hits and r.id != pick %}<details><summary>Suggested people ({{ x.hits|length }})</summary>
+        {% for h in x.hits %}<div>{{ {'lead': 'Lead', 'team': 'Team', 'alum': 'Brown alum'}[h.kind] }}:
+          <a href="{{ h.url }}" target="_blank" rel="noopener">{{ h.name }}</a>{% if h.headline %}, <span class="why">{{ h.headline }}</span>{% endif %}
+          <form class="inline" method="post" action="/scout/{{ r.id }}/add-person"><input type="hidden" name="list" value="{{ lst }}">
+            <input type="hidden" name="name" value="{{ h.name }}"><input type="hidden" name="role" value="{{ h.headline }}">
+            <input type="hidden" name="url" value="{{ h.url }}"><button>Use this person</button></form></div>{% endfor %}
+      </details>{% endif %}
+      <details><summary>Add someone you found</summary>
+        <form method="post" action="/scout/{{ r.id }}/add-person"><input type="hidden" name="list" value="{{ lst }}">
+          <label>Name <input name="name" required></label><br>
+          <label>Role <input name="role" placeholder="e.g. Camera Software Lead"></label><br>
+          <label>Profile link <input name="url" placeholder="https://www.linkedin.com/in/..."></label><br>
+          <button>Add and draft</button></form></details>
+      {% else %}
+      <form class="inline" method="post" action="/scout/{{ r.id }}/applied"><input type="hidden" name="list" value="{{ lst }}"><button>I applied</button></form>{% endif %}
+      {% if x.summer %}
+      <form method="post" action="/scout/{{ r.id }}/laidlaw"><input type="hidden" name="list" value="{{ lst }}">
+        <input type="hidden" name="on" value="0"><label><input type="checkbox" name="on" value="1" {{ 'checked' if x.laidlaw }}> Laidlaw</label>
+        <button>Save</button></form>
+      {% endif %}
+    </td>
   </tr>
   {% else %}
-  <tr><td colspan="8" class="muted">Nothing yet. Add postings with <code>scout add</code> or <code>scout lists</code>.</td></tr>
+  <tr><td colspan="9" class="muted">Nothing yet. Add postings with <code>scout add</code> or <code>scout lists</code>.</td></tr>
   {% endfor %}
 </table>
 </body></html>

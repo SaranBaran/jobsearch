@@ -1,5 +1,5 @@
 Subject: Thank you for your time
 
-Dear $salutation,
+Hello $salutation,
 
 Thank you very much for taking the time to speak with me$when. Our conversation was very helpful. $point I will follow up on your suggestions$suggestions. I hope to stay in touch.

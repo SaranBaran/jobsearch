@@ -2,8 +2,25 @@
 # Every id must be an APPROVED fact with "outreach" in allowed_uses (data/facts.yaml).
 name: profile-name                 # "Sarah Example"
 intro: outreach-intro              # one full sentence: year, school, concentrations
-laidlaw: outreach-laidlaw          # optional full sentence about Laidlaw funding (inquiry only); "" to skip
+laidlaw: outreach-laidlaw          # optional full sentence about Laidlaw funding; "" to skip. Per draft: Dive Deeper
+                                   # drafts include it only for a summer job with Laidlaw ticked (also added to that
+                                   # job's cover letter: cover make ... --opp <id>); daily drafts only when the org
+                                   # has a summer-list job.
+                                   # The subject line and signature mention Laidlaw whenever this is set.
 signature: [profile-name, outreach-signature-school, outreach-signature-laidlaw]   # one line each
+# Your own mail signature, used only when the app sends an email you approved ("Approve & send" on /today).
+# It replaces the draft's short signature below the closing line. Empty: the draft's signature is kept.
+email_signature: |
+  Your Name
+  Your University, Class of 20XX
+# Optional HTML signature file (e.g. your Gmail signature saved as HTML; images must be hosted links, nothing
+# is attached). Set: app-sent emails get an HTML version too (your reviewed text + this signature), with the
+# plain text above as the text version. Empty: plain text only.
+email_signature_html: ""           # e.g. data/signature/signature.html
+# Every app-sent email: replies go to these addresses (Reply-To) and a blind copy goes to bcc.
+# Empty: no Reply-To / Bcc header. A bad address here stops the send (nothing sent).
+reply_to: []                       # e.g. ["you@school.edu", "you.personal@gmail.com"]
+bcc: ""                            # e.g. "you@school.edu"
 # Times you can talk. Logistics, not a claim, so plain text here.
 availability: "Monday–Friday, 9 a.m.–5 p.m. ET"
 # Facts that may be used as credibility lines (globs). Default all approved outreach facts.

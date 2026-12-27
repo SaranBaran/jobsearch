@@ -6,6 +6,9 @@
 Message kinds (templates in prompts/outreach/, written from resources/):
     inquiry          Laidlaw cold email: labs, PIs, NGOs. Intro + 1-2 credibility facts + clear ask.
     informational    Brown alumni email: a 15-20 min call about their work. Never asks about hiring.
+                     With applied_for: one line "I recently applied for <title>", no request about it.
+    applied-lead     You applied for a job; goes to its team lead / hiring manager: fit lines from approved
+                     facts, asks them to look at the application or a short call. Never asks about hiring.
     followup         short nudge in the same thread when the tracker's follow-up date has come.
     thank-you        4-6 sentences after a call, with one point from the call that you type.
   Any of these goes out as a LinkedIn message (no subject, shorter) when no email is known.
@@ -39,9 +42,18 @@ from .. import tracker
 from ..config import ROOT, settings
 from .tailor import parse_role, rarity_weights, score, _stems
 
-KINDS = ("inquiry", "informational", "followup", "thank-you", "recruiter")
+KINDS = ("inquiry", "informational", "applied-lead", "followup", "thank-you", "recruiter")
 # Why-them line built from evidence (a recipient's recent paper, title verbatim). Fixed glue text you approved.
 EVIDENCE_WHY = 'I came across your recent paper, "{title}".'
+# With no paper and no notes about them, the why-line is built from their role (tracker data), so the draft is
+# ready to send without a placeholder (owner decision, 2026-12-27). No role either: the sentence is left out.
+ROLE_WHY = "I was interested to read about your role as {role}."
+_EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$", re.ASCII)
+
+
+def valid_email(text: str | None) -> bool:
+    """A real address, not spreadsheet text like "LinkedIn (to find)" or a profile URL in the email column."""
+    return bool(text and _EMAIL.match(text.strip()))
 
 CHANNELS = ("email", "linkedin")
 
@@ -59,6 +71,14 @@ class Profile(BaseModel):
     intro: str
     laidlaw: str = ""
     signature: list[str] = []
+    # Your own mail signature (plain text), used only when the app sends an approved email (mailer.py).
+    email_signature: str = ""
+    # HTML version of your mail signature (a file path, relative to the project or absolute). When set, an
+    # app-sent email has an HTML part too: the escaped draft text + this file's HTML. Empty: plain text only.
+    email_signature_html: str = ""
+    # Addresses replies go to (Reply-To header) and a blind copy of every app-sent email. Empty: no header.
+    reply_to: list[str] = []
+    bcc: str = ""
     availability: str = ""
     credibility: list[str] = ["*"]
     exclude: list[str] = []
@@ -134,8 +154,14 @@ def load_recipient(conn, person_id: int | None = None, org_id: int | None = None
         if not p:
             raise OutreachError(f"no person with id {person_id} (see: python -m jobsearch list)")
         ctx = " ".join(x or "" for x in (p["role"], p["pasted_text"], p["notes"], p["org_type"], p["org_notes"]))
+        email, profile = (p["email"] or "").strip(), p["profile_url"] or ""
+        if not valid_email(email):
+            # Spreadsheet text in the email column: a LinkedIn URL there is a profile link, anything else is dropped.
+            if "linkedin.com/in/" in email.lower() and not profile:
+                profile = email
+            email = ""
         return Recipient(person_id, p["org_id"], p["name"], p["org"] or "", p["role"] or "",
-                         p["relationship"] or "", p["email"] or "", p["profile_url"] or "", p["status"],
+                         p["relationship"] or "", email, profile, p["status"],
                          p["salutation"] or "", p["tone"] or "", ctx, bool(p["is_recruiter"]))
     if org_id:
         o = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
@@ -157,8 +183,14 @@ def default_tone(r: Recipient) -> str:
     return "formal" if _FORMAL.search(f"{r.role} {r.name}") else "warm"
 
 
+# Much more senior than a student: greeted by full name (owner decision, 2026-12-28). Mr./Ms. is never guessed.
+_SENIOR_ROLE = re.compile(r"\b(ceo|cto|coo|cfo|cso|chief|founder|co-founder|president|vp|vice president|svp|evp|"
+                          r"director|head|partner|chair|dean)\b", re.IGNORECASE)
+
+
 def default_salutation(r: Recipient) -> str:
-    """What follows "Dear". Uses titles from their role only; never guesses Mr./Ms. from a name."""
+    """What follows "Hello": first name; full name for someone senior (VP, director, founder, C-level...);
+    Professor / Dr. from their role. Never guesses Mr./Ms. from a name."""
     if not r.name:
         return f"{r.org} Team"
     parts = r.name.split()
@@ -169,7 +201,9 @@ def default_salutation(r: Recipient) -> str:
         return f"Professor {last}"
     if has_dr or re.search(r"\b(dr\.?|ph\.?d|phd)\b", r.role, re.I):
         return f"Dr. {last}"
-    return " ".join(bare)
+    if _SENIOR_ROLE.search(r.role or ""):
+        return " ".join(bare)
+    return bare[0]
 
 
 def choose_kind(r: Recipient, tone: str) -> str:
@@ -185,8 +219,27 @@ def choose_kind(r: Recipient, tone: str) -> str:
     return "inquiry"
 
 
+def is_lead(r: Recipient) -> bool:
+    """Role tier "lead" (professor, PI, director, head, manager ...): someone who can look at an application."""
+    from .people import role_tier          # lazy: people imports this module
+    return role_tier(r.role)[1] == "lead"
+
+
+def summer_org(conn, org_id: int | None) -> bool:
+    """The org has a job on your summer list that is not screened out: the Laidlaw funding line fits."""
+    if not org_id:
+        return False
+    for row in conn.execute("SELECT lists FROM opportunities WHERE org_id = ? AND coalesce(screen, '') != 'skip'",
+                            (org_id,)):
+        if "summer" in (row["lists"] or "").split(","):
+            return True
+    return False
+
+
 def choose_channel(r: Recipient) -> str:
-    return "linkedin" if not r.email and "linkedin.com" in r.profile_url.lower() else "email"
+    # No usable address: a LinkedIn message (profile link if known, else the app's search link), never an email
+    # with a "[NO EMAIL]" gap.
+    return "email" if r.email else "linkedin"
 
 
 # ---------------------------------------------------------------- facts as sentences
@@ -307,7 +360,7 @@ def check(key: str, body: str, glue_and_typed: str) -> list[str]:
     cfg = _cfg()
     problems = []
     limit = cfg.get("max_words", {}).get(key)
-    text = body.split("\n", 1)[1] if body.startswith("Dear") else body
+    text = body.split("\n", 1)[1] if re.match(r"(Dear|Hello|Hi)\b", body) else body
     if limit and _words(text) > limit:
         problems.append(f"{_words(text)} words; limit for {key} is {limit}. Shorten --why or use one fact (--fact).")
     if key == "thank-you" and not 4 <= _sentences(text) <= 6:
@@ -354,6 +407,15 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "draft"
 
 
+def _job_context(conn, org_id: int | None, title: str | None) -> str:
+    """Title and posting text of the job you applied for (to pick fit lines); empty without a title."""
+    if not title:
+        return ""
+    row = conn.execute("SELECT posting_text, notes FROM opportunities WHERE org_id IS ? AND title = ? ORDER BY id DESC",
+                       (org_id, title)).fetchone()
+    return " ".join(x or "" for x in (title, row["posting_text"] if row else "", row["notes"] if row else ""))
+
+
 def _previous_draft(out_dir: Path, person_id: int | None) -> dict | None:
     """Most recent first-contact draft for this person (its subject and kind feed the follow-up)."""
     if not person_id or not out_dir.exists():
@@ -364,7 +426,7 @@ def _previous_draft(out_dir: Path, person_id: int | None) -> dict | None:
             rec = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        if rec.get("person_id") == person_id and rec.get("kind") in ("inquiry", "informational"):
+        if rec.get("person_id") == person_id and rec.get("kind") in ("inquiry", "informational", "applied-lead"):
             best = rec
     return best
 
@@ -376,14 +438,21 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
           facts_path: Path | None = None, profile_path: Path | None = None,
           templates: Path | None = None, out_dir: Path | None = None, shared: str | None = None,
           why_source: str = "typed", exclude_facts: list[str] | None = None,
-          out_path: Path | None = None, log_event: bool = True) -> Draft:
+          out_path: Path | None = None, log_event: bool = True, applied_for: str | None = None,
+          laidlaw: bool | None = None) -> Draft:
     """Write one draft and its citation file. Returns what happened; nothing is sent.
 
     shared: a warm-signal name (People finder); if data/outreach.yaml maps it to a line, that line opens
     the message. why_source: "typed" (you wrote --why) or "evidence" (built from their paper title).
     exclude_facts: fact ids never to use (the Reviewer's fixer). out_path: overwrite this exact file
     instead of picking a new name (so a fixed draft keeps its path). log_event=False: no "drafted" event
-    (the Reviewer's fixer remaking a draft that was already logged)."""
+    (the Reviewer's fixer remaking a draft that was already logged).
+    applied_for: title of a job you applied for. A team lead / hiring manager gets the applied-lead message
+    (asks them to look at the application); anyone else gets the informational one with the single line
+    "I recently applied for the <title> position." and no request about it.
+    laidlaw: True = include the Laidlaw funding sentence, False = leave it out, None = include it only if
+    the org has a summer-list job (not screened out). An informational message carries it only with
+    applied_for (a Dive Deeper message). The subject line and signature never change."""
     cfg = _cfg()
     today = today or date.today()
     tdir = Path(templates or ROOT / cfg.get("templates", "prompts/outreach"))
@@ -401,6 +470,10 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
         res.notes.append(f"salutation '{sal}' is a default from their role; set it with --salutation")
 
     res.kind = kind or choose_kind(r, tone)
+    if applied_for and not kind and res.kind in ("inquiry", "informational"):
+        res.kind = "applied-lead" if is_lead(r) else "informational"
+    if res.kind == "applied-lead" and not applied_for:
+        raise OutreachError("an applied-lead message needs the job title: pass applied_for")
     if res.kind not in KINDS:
         raise OutreachError(f"unknown kind {res.kind!r}; expected one of {', '.join(KINDS)}")
     res.channel = channel or choose_channel(r)
@@ -420,7 +493,8 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
         # Only credibility facts can be left out; name, intro and signature are always needed.
         if fid not in (profile.name, profile.intro, profile.laidlaw, *profile.signature):
             usable.pop(fid, None)
-    key = (f"linkedin-{res.kind}" if res.channel == "linkedin" and res.kind in ("inquiry", "informational", "recruiter")
+    key = (f"linkedin-{res.kind}" if res.channel == "linkedin"
+           and res.kind in ("inquiry", "informational", "recruiter", "applied-lead")
            else res.kind)
     # Shared-background opener: your own sentence, backed by an approved fact that is cited, not quoted.
     shared_line, shared_ids = "", []
@@ -444,17 +518,21 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
             cred_ids = list(fact_ids)
         else:
             n = 1 if key.startswith("linkedin") else 2
-            cred_ids = pick_credibility(profile, usable, f"{why or ''} {r.context}", n)
+            cred_ids = pick_credibility(profile, usable, f"{why or ''} {r.context} {_job_context(conn, r.org_id, applied_for)}", n)
 
     prev = _previous_draft(out_dir, r.person_id)
     last_sent = conn.execute("SELECT max(at) AS at FROM events WHERE person_id=? AND type='sent'",
                              (r.person_id,)).fetchone()["at"] if r.person_id else None
     prev_kind = (prev or {}).get("kind") or ("informational" if tone == "warm" else "inquiry")
     topic = (f"your work at {r.org}" if prev_kind == "informational"
+             else f"my application at {r.org}" if prev_kind == "applied-lead"
              else f"research and internship opportunities at {r.org} for {cfg.get('season', '')}")
 
+    use_laidlaw = summer_org(conn, r.org_id) if laidlaw is None else laidlaw
+    if res.kind == "informational" and not applied_for:
+        use_laidlaw = False          # an informational chat is about their work; the line belongs to an applied job
     typed = {
-        "why": _end(why) if why else "[WHY THEM: one sentence from your own notes about their work]",
+        "why": _end(why) if why else (ROLE_WHY.format(role=r.role.strip()) if r.role.strip() else ""),
         "point": _end(point) if point else "[ONE SPECIFIC POINT FROM THE CALL, e.g. I especially enjoyed hearing about ...]",
         "when": f" {when.strip()}" if when else "",
         "suggestions": f" {suggestions.strip()}" if suggestions else "",
@@ -463,7 +541,9 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
         **typed,
         "salutation": sal, "org": r.org or "[ORGANIZATION]", "shared": shared_line,
         "name": usable[profile.name], "intro": _end(usable[profile.intro]),
-        "laidlaw": _end(usable[profile.laidlaw]) if profile.laidlaw else "",
+        "laidlaw": _end(usable[profile.laidlaw]) if profile.laidlaw and use_laidlaw else "",
+        "applied": f"I recently applied for the {applied_for} position. " if applied_for else "",
+        "applied_title": applied_for or "",
         "subject_who": SUBJECT_WHO[0] if profile.laidlaw else SUBJECT_WHO[1],
         "credibility": " ".join(frame(f, usable[f], usable) for f in cred_ids),
         "season": cfg.get("season", ""), "call_minutes": cfg.get("call_minutes", "15-20"),
@@ -489,7 +569,7 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
 
     # Self-check: every fact used is in the text, verbatim.
     slots = {"$name": profile.name, "$intro": profile.intro, "$laidlaw": profile.laidlaw}
-    used = [fid for ph, fid in slots.items() if fid and ph in body_tpl]
+    used = [fid for ph, fid in slots.items() if fid and ph in body_tpl and (ph != "$laidlaw" or values["laidlaw"])]
     used += cred_ids + [f for f in sig_ids if f not in used]
     full = f"{subject}\n{body}\n{signature}"
     missing = [f for f in used if not _verbatim_ok(usable[f], full)]
@@ -538,14 +618,15 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     rec = {"kind": res.kind, "template": key, "channel": res.channel, "person_id": r.person_id,
            "org_id": r.org_id, "to": to, "subject": subject, "facts": res.facts, "tone": tone,
            "salutation": sal, "warnings": res.warnings, "problems": res.problems,
-           "cited_not_quoted": shared_ids,
+           "cited_not_quoted": shared_ids, "applied_for": applied_for,
            "typed": {k: v for k, v in (("why", why), ("point", point)) if v},
            # For the Reviewer: everything needed to make this draft again, and the hash of what was written.
            "kind_file": "draft", "made_on": today.isoformat(), "made_hash": hashlib.sha256(path.read_bytes()).hexdigest(),
            "inputs": {"kind": res.kind, "channel": res.channel, "why": why, "point": point, "when": when,
                       "suggestions": suggestions, "fact_ids": fact_ids, "salutation": salutation,
                       "tone": tone, "shared": shared, "why_source": why_source,
-                      "exclude_facts": list(exclude_facts or [])}}
+                      "exclude_facts": list(exclude_facts or []),
+                      "applied_for": applied_for, "laidlaw": laidlaw}}
     path.with_suffix(".facts.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     res.path = path
 
