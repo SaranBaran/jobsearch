@@ -1,0 +1,118 @@
+"""One job's packet: tailored CV + cover letter + review, made in one go (no PDF, nothing sent).
+
+Same steps as the CLI (`tailor make`, `cover make`, auto-review), minus the PDF export.
+`make` never raises for an expected problem: it returns a Result with verdict 'failed'.
+"""
+import hashlib
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import facts, tracker
+from ..config import ROOT, settings
+from . import coverletter, reviewer, reviewer_fix, scout, scout_fetch, scout_sources, tailor
+
+
+@dataclass
+class Result:
+    name: str
+    cv: Path | None
+    cover: Path | None
+    verdict: str                      # 'pass' | 'needs_you' | 'failed'
+    problems: list[str] = field(default_factory=list)
+
+
+def packet_name(org: str, title: str, opp_id: int) -> str:
+    """Lowercase ascii slug 'org-title-<id>'; the slug part is at most 60 characters."""
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{org} {title}".lower()).strip("-")[:60].strip("-")
+    return f"{slug}-{opp_id}" if slug else str(opp_id)
+
+
+def _save_posting(text: str, name: str) -> str:
+    """Copy the posting to data/postings/<name>-<hash>.txt (the Reviewer reads it later); relative path."""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+    rel = Path(settings["scout"].get("postings_dir", "data/postings")) / f"{name}-{digest}.txt"
+    (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+    (ROOT / rel).write_text(text, encoding="utf-8")
+    return str(rel)
+
+
+# ---- the real makers (tests replace them) ----
+
+def _make_cv(*, job_text, name, kind, track, **_) -> Path:
+    cfg = settings.get("tailor", {})
+    if tailor.is_phd_level(job_text):
+        raise tailor.TailorError("this looks like a PhD or faculty-level posting, so no CV was made")
+    base_path, layout, _note = tailor.choose_base(job_text, cfg, settings.get("scout", {}), kind=kind, track=track)
+    plan = tailor.select(tailor.load_plan(base_path), job_text)
+    out = ROOT / cfg.get("out_dir", "data/cvs") / f"{name}.docx"
+    r = tailor.fit(plan, out, posting=_save_posting(job_text, name), base_path=base_path, layout=layout)
+    tailor.save_plan(r.pop("final_plan"), out.with_suffix(".plan.yaml"))
+    if r["pages"] is not None and r["pages"] > 1:
+        raise tailor.TailorError(f"the CV is still {r['pages']} pages after dropping what it could")
+    return out
+
+
+def _make_cover(*, job_text, name, org, position, why, laidlaw, conn, **_) -> Path:
+    out = ROOT / settings["cover"].get("out_dir", "data/covers") / f"{name}.docx"
+    r = coverletter.make(job_text, out, org=org, position=position, why=why, to="Hiring Committee",
+                         conn=conn, posting_path=_save_posting(job_text, name), laidlaw=laidlaw)
+    return r.path
+
+
+def _review(*, conn, name, cv, cover, **_) -> list:
+    """Fix what can be fixed on each file, then check the two together. Returns every Report."""
+    reports = [reviewer_fix.safe_loop(conn, Path(p)) for p in (cv, cover)]
+    reports += reviewer.review_packet(conn, name)
+    return reports
+
+
+def _fetch_text(conn, opp, fetcher) -> str:
+    """Get the posting text once and save it on the opportunity."""
+    got = scout_sources.fetch_posting(opp["url"], fetcher or scout_fetch.Fetcher())
+    cfg = settings.get("scout", {})
+    tracker._set(conn, "opportunities", opp["id"], tracker.OPP_FIELDS,
+                 {"posting_text": got.text, "term": scout.detect_term(f"{opp['title']}\n{got.text}"),
+                  "kind": scout.job_kind(opp["title"], got.text, cfg)})
+    conn.commit()
+    return got.text
+
+
+def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=None,
+         makers: dict | None = None) -> Result:
+    """Build the CV and letter for one saved job and review them. `why_source` is kept for Task 7."""
+    m = {"cv": _make_cv, "cover": _make_cover, "review": _review, **(makers or {})}
+    opp = conn.execute("SELECT o.*, g.name AS org_name FROM opportunities o "
+                       "LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?", (opp_id,)).fetchone()
+    if opp is None:
+        return Result("", None, None, "failed", [f"There is no saved job with id {opp_id}."])
+    name = packet_name(opp["org_name"] or "", opp["title"] or "", opp_id)
+    text = (opp["posting_text"] or "").strip()
+    try:
+        if not text:
+            if not (opp["url"] or "").strip():
+                raise scout_fetch.FetchError("no link")
+            try:
+                text = _fetch_text(conn, opp, fetcher).strip()
+            except scout_fetch.FetchError:
+                return Result(name, None, None, "failed", ["I couldn't get the posting text."])
+        # Laidlaw counts only on a summer job (same rule as the CLI).
+        laidlaw = bool(opp["laidlaw"]) and "summer" in (opp["lists"] or "").split(",")
+        cv = m["cv"](job_text=text, name=name, kind=opp["kind"], track=opp["track"])
+        cover = m["cover"](job_text=text, name=name, org=opp["org_name"] or "", position=opp["title"] or "",
+                           why=why, laidlaw=laidlaw, conn=conn)
+        reports = m["review"](conn=conn, name=name, cv=cv, cover=cover)
+    except (tailor.TailorError, coverletter.CoverError, facts.FactBankError, reviewer.ReviewError,
+            scout_fetch.FetchError) as e:
+        return Result(name, None, None, "failed", [_one_sentence(str(e))])
+    bad = [r for r in reports if r.verdict not in ("pass", "pass_with_ok")]
+    if not bad:
+        return Result(name, cv, cover, "pass")
+    problems = [i.message + (f" ({i.where})" if i.where else "") for r in bad for i in r.blocking]
+    return Result(name, cv, cover, "needs_you", problems or ["The review needs you to look at it."])
+
+
+def _one_sentence(msg: str) -> str:
+    """First line of an error, as a plain sentence (no traceback)."""
+    s = (msg.strip().splitlines() or ["Something went wrong."])[0].strip() or "Something went wrong."
+    return s if s[-1] in ".!?" else s + "."

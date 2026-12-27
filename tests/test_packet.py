@@ -1,0 +1,120 @@
+"""Task 4: one job's packet (CV + letter + review) with fake makers: no network, no soffice, no real DB."""
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from jobsearch import db, tracker
+from jobsearch.agents import packet, tailor
+from jobsearch.agents.scout_fetch import FetchError
+
+
+def report(verdict, *msgs):
+    return SimpleNamespace(verdict=verdict, blocking=[SimpleNamespace(message=m, where="") for m in msgs])
+
+
+class PacketTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(str(Path(self.tmp.name) / "t.db"))
+        db.migrate(self.conn)
+        self.calls = []
+        self.reports = [report("pass"), report("pass_with_ok")]
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def opp(self, text="Posting text", url="https://example.org/j", lists="summer", laidlaw=0):
+        org = tracker.get_or_create_org(self.conn, "Lab X / ETH")
+        oid = tracker.add_opportunity(self.conn, org, "Research Intern, Vision", url=url, posting_text=text,
+                                      lists=lists)
+        self.conn.execute("UPDATE opportunities SET laidlaw = ? WHERE id = ?", (laidlaw, oid))
+        self.conn.commit()
+        return oid
+
+    def makers(self, cv_error=None):
+        def cv(**kw):
+            self.calls.append(("cv", kw))
+            if cv_error:
+                raise cv_error
+            return Path("cv.docx")
+
+        def cover(**kw):
+            self.calls.append(("cover", kw))
+            return Path("cover.docx")
+
+        return {"cv": cv, "cover": cover, "review": lambda **kw: self.reports}
+
+    def run_make(self, oid, **kw):
+        return packet.make(self.conn, oid, why=None, why_source=None, makers=kw.pop("makers", self.makers()), **kw)
+
+    def test_packet_name(self):
+        self.assertEqual(packet.packet_name("Lab X / ETH", "Research Intern, Vision", 42),
+                         "lab-x-eth-research-intern-vision-42")
+        self.assertLessEqual(len(packet.packet_name("a" * 50, "b" * 50, 7)), 60 + len("-7"))
+
+    def test_all_pass_is_pass(self):
+        r = self.run_make(self.opp())
+        self.assertEqual((r.verdict, r.problems), ("pass", []))
+        self.assertEqual((r.cv, r.cover), (Path("cv.docx"), Path("cover.docx")))
+
+    def test_one_needs_you_is_needs_you(self):
+        self.reports = [report("pass"), report("needs_you", "Unknown number 40%", "Name not in facts")]
+        r = self.run_make(self.opp())
+        self.assertEqual(r.verdict, "needs_you")
+        self.assertEqual(r.problems, ["Unknown number 40%", "Name not in facts"])
+
+    def test_cv_error_is_failed(self):
+        r = self.run_make(self.opp(), makers=self.makers(cv_error=tailor.TailorError("No fact fits\nTraceback...")))
+        self.assertEqual(r.verdict, "failed")
+        self.assertEqual(r.problems, ["No fact fits."])
+        self.assertIsNone(r.cv)
+
+    def test_fetches_missing_text_once(self):
+        oid = self.opp(text="")
+        got = []
+
+        class F:
+            pass
+
+        import jobsearch.agents.scout_sources as ss
+        orig = ss.fetch_posting
+        ss.fetch_posting = lambda url, fetcher: got.append(url) or SimpleNamespace(text="Fetched body")
+        try:
+            r = self.run_make(oid, fetcher=F())
+        finally:
+            ss.fetch_posting = orig
+        self.assertEqual(r.verdict, "pass")
+        self.assertEqual(got, ["https://example.org/j"])
+        self.assertEqual(self.conn.execute("SELECT posting_text FROM opportunities WHERE id=?", (oid,)).fetchone()[0],
+                         "Fetched body")
+        self.assertEqual(self.calls[0][1]["job_text"], "Fetched body")
+
+    def test_fetch_failure_is_failed(self):
+        oid = self.opp(text="")
+        import jobsearch.agents.scout_sources as ss
+        orig = ss.fetch_posting
+
+        def boom(url, fetcher):
+            raise FetchError("404")
+        ss.fetch_posting = boom
+        try:
+            r = self.run_make(oid, fetcher=object())
+        finally:
+            ss.fetch_posting = orig
+        self.assertEqual(r.verdict, "failed")
+        self.assertIn("couldn't get the posting text", r.problems[0])
+        self.assertEqual(self.calls, [])
+
+    def test_laidlaw_passed(self):
+        self.run_make(self.opp(laidlaw=1))
+        self.assertIs(self.calls[1][1]["laidlaw"], True)
+
+    def test_laidlaw_ignored_on_long(self):
+        self.run_make(self.opp(laidlaw=1, lists="long"))
+        self.assertIs(self.calls[1][1]["laidlaw"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()
