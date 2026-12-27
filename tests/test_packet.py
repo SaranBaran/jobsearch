@@ -71,6 +71,25 @@ class PacketTest(unittest.TestCase):
         self.assertEqual(r.problems, ["No fact fits."])
         self.assertIsNone(r.cv)
 
+    def test_unexpected_error_is_failed(self):
+        r = self.run_make(self.opp(), makers=self.makers(cv_error=OSError("disk full /secret/path")))
+        self.assertEqual(r.verdict, "failed")
+        self.assertEqual(len(r.problems), 1)
+        self.assertIn("OSError", r.problems[0])
+        self.assertNotIn("secret", r.problems[0])
+
+    def test_cv_too_long_is_needs_you_and_still_reviews(self):
+        e = packet.CVTooLong(Path("cv.docx"), 2, Path("cv.plan.yaml"))
+        r = self.run_make(self.opp(), makers=self.makers(cv_error=e))
+        self.assertEqual((r.verdict, r.cv, r.cover), ("needs_you", Path("cv.docx"), Path("cover.docx")))
+        self.assertEqual(r.problems, ["CV is 2 pages: edit the plan (cv.plan.yaml) and remake."])
+        self.assertEqual([c[0] for c in self.calls], ["cv", "cover"])
+
+    def test_no_reports_is_needs_you(self):
+        self.reports = []
+        r = self.run_make(self.opp())
+        self.assertEqual((r.verdict, r.problems), ("needs_you", ["Not reviewed."]))
+
     def test_fetches_missing_text_once(self):
         oid = self.opp(text="")
         got = []

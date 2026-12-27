@@ -22,6 +22,13 @@ class Result:
     problems: list[str] = field(default_factory=list)
 
 
+class CVTooLong(Exception):
+    """The CV is still over one page after dropping what it could. The file exists; the owner edits the plan."""
+    def __init__(self, path: Path, pages: int, plan: Path):
+        super().__init__(f"CV is {pages} pages")
+        self.path, self.pages, self.plan = path, pages, plan
+
+
 def packet_name(org: str, title: str, opp_id: int) -> str:
     """Lowercase ascii slug 'org-title-<id>'; the slug part is at most 60 characters."""
     slug = re.sub(r"[^a-z0-9]+", "-", f"{org} {title}".lower()).strip("-")[:60].strip("-")
@@ -49,7 +56,7 @@ def _make_cv(*, job_text, name, kind, track, **_) -> Path:
     r = tailor.fit(plan, out, posting=_save_posting(job_text, name), base_path=base_path, layout=layout)
     tailor.save_plan(r.pop("final_plan"), out.with_suffix(".plan.yaml"))
     if r["pages"] is not None and r["pages"] > 1:
-        raise tailor.TailorError(f"the CV is still {r['pages']} pages after dropping what it could")
+        raise CVTooLong(out, r["pages"], out.with_suffix(".plan.yaml"))
     return out
 
 
@@ -98,18 +105,27 @@ def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=
                 return Result(name, None, None, "failed", ["I couldn't get the posting text."])
         # Laidlaw counts only on a summer job (same rule as the CLI).
         laidlaw = bool(opp["laidlaw"]) and "summer" in (opp["lists"] or "").split(",")
-        cv = m["cv"](job_text=text, name=name, kind=opp["kind"], track=opp["track"])
+        extra = []
+        try:
+            cv = m["cv"](job_text=text, name=name, kind=opp["kind"], track=opp["track"])
+        except CVTooLong as e:             # keep the file; the letter and review still run
+            cv = e.path
+            extra = [f"CV is {e.pages} pages: edit the plan ({e.plan}) and remake."]
         cover = m["cover"](job_text=text, name=name, org=opp["org_name"] or "", position=opp["title"] or "",
                            why=why, laidlaw=laidlaw, conn=conn)
         reports = m["review"](conn=conn, name=name, cv=cv, cover=cover)
     except (tailor.TailorError, coverletter.CoverError, facts.FactBankError, reviewer.ReviewError,
             scout_fetch.FetchError) as e:
         return Result(name, None, None, "failed", [_one_sentence(str(e))])
+    except Exception as e:                 # anything else (disk, LLM connection, database): never leave a row stuck
+        return Result(name, None, None, "failed", [f"Something went wrong ({type(e).__name__}); try again."])
     bad = [r for r in reports if r.verdict not in ("pass", "pass_with_ok")]
-    if not bad:
-        return Result(name, cv, cover, "pass")
-    problems = [i.message + (f" ({i.where})" if i.where else "") for r in bad for i in r.blocking]
-    return Result(name, cv, cover, "needs_you", problems or ["The review needs you to look at it."])
+    problems = extra + [i.message + (f" ({i.where})" if i.where else "") for r in bad for i in r.blocking]
+    if not reports:
+        problems.append("Not reviewed.")
+    if bad and not problems:
+        problems = ["The review needs you to look at it."]
+    return Result(name, cv, cover, "needs_you" if problems else "pass", problems)
 
 
 def _one_sentence(msg: str) -> str:
