@@ -106,17 +106,21 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
     quota = dict(zip(LISTS, season_counts(day, rcfg)))
     ever = {r["opportunity_id"] for r in conn.execute("SELECT opportunity_id FROM rundown_items")}
 
-    # Rows that already use up places: carried-over undecided ones and everything first shown today.
+    # Rows that already use up places: carried-over undecided ones (unless the job has since been applied to,
+    # closed or passed its deadline) and everything first shown today.
     used: dict[str, list] = {L: [] for L in LISTS}
-    for r in conn.execute("SELECT * FROM rundown_items WHERE first_shown = ? OR (status = 'shown' AND first_shown < ?)",
+    for r in conn.execute(_SELECT + "WHERE i.first_shown = ? OR (i.status = 'shown' AND i.first_shown < ?)",
                           (d, d)):
-        used[r["list"]].append(r)
+        if not _stale(r, day):
+            used[r["list"]].append(r)
 
-    # Eligible new jobs per list, best order first. A job eligible in both lists stays with summer.
-    ranked, meta, seen = {}, {}, set()
+    # Eligible new jobs per list, best order first. Lists overlap (a job can be in both), so nothing is removed
+    # here; a job summer actually takes is removed from long below.
+    ranked, scores = {}, {}
     for L in LISTS:
-        rows = [r for r in rank_fn(conn, L, profile, cfg, write=False)
-                if r.screen != "skip" and r.final >= rcfg["min_fit"] and r.id not in ever and r.id not in seen]
+        raw = rank_fn(conn, L, profile, cfg, write=False)
+        scores.update({(L, r.id): r.final for r in raw})
+        rows = [r for r in raw if r.screen != "skip" and r.final >= rcfg["min_fit"] and r.id not in ever]
         info = {m["id"]: m for m in conn.execute(
             f"SELECT id, status FROM opportunities WHERE id IN ({','.join('?' * len(rows))})",
             [r.id for r in rows])} if rows else {}
@@ -130,33 +134,42 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
             keep.append((not soon, due if soon else 0, -r.final, r.id, r))
         keep.sort(key=lambda x: x[:4])
         ranked[L] = [x[4] for x in keep]
-        seen |= {r.id for r in ranked[L]}
 
-    # A short list gives its places to the other list.
-    total = {L: quota[L] for L in LISTS}
-    for a, b in (("summer", "long"), ("long", "summer")):
-        have = len(used[a]) + len(ranked[a])
-        if have < total[a]:
-            total[b] += total[a] - have
-            total[a] = have
-
-    why = {}
-    for L in LISTS:
-        places = total[L] - len(used[L])
-        want_t, want_g = target_split(total[L], rcfg["target_share"].get(L, 0.5))
+    def choose(L, total, pool):
+        """The rows list L takes to reach `total` places (carried rows already count)."""
+        want_t, want_g = target_split(total, rcfg["target_share"].get(L, 0.5))
         want_t -= sum(1 for r in used[L] if _kind(r["kind"]) == "target")
         want_g -= sum(1 for r in used[L] if _kind(r["kind"]) == "generic")
-        targets = [r for r in ranked[L] if _kind(r.kind) == "target"]
-        generics = [r for r in ranked[L] if _kind(r.kind) == "generic"]
-        for r in _fill(places, want_t, want_g, targets, generics):
+        return _fill(total - len(used[L]), want_t, want_g,
+                     [r for r in pool if _kind(r.kind) == "target"], [r for r in pool if _kind(r.kind) == "generic"])
+
+    # A short list gives its places to the other list. Summer fills first; what it takes is no longer
+    # available to long, so long's count is taken after that. Repeat until the split settles.
+    total = dict(quota)
+    for _ in range(3):
+        have_s = len(used["summer"]) + len(ranked["summer"])
+        taken = {r.id for r in choose("summer", min(have_s, total["summer"]), ranked["summer"])}
+        have_l = len(used["long"]) + len([r for r in ranked["long"] if r.id not in taken])
+        new = {"summer": min(have_s, quota["summer"] + max(0, quota["long"] - have_l)),
+               "long": min(have_l, quota["long"] + max(0, quota["summer"] - have_s))}
+        if new == total:
+            break
+        total = new
+    summer_rows = choose("summer", total["summer"], ranked["summer"])
+    taken = {r.id for r in summer_rows}
+    long_rows = choose("long", total["long"], [r for r in ranked["long"] if r.id not in taken])
+
+    why = {}
+    for L, picked in (("summer", summer_rows), ("long", long_rows)):
+        for r in picked:
             cur = conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
                                "VALUES (?, ?, ?, ?)", (r.id, L, _kind(r.kind), d))
             why[cur.lastrowid] = _why_fit(r)
     conn.commit()
-    return _load(conn, day, why, rcfg["deadline_days"])
+    return _load(conn, day, why, rcfg["deadline_days"], scores)
 
 
-_SELECT = ("SELECT i.*, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org, "
+_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org, "
            "(SELECT s.why FROM llm_scores s WHERE s.opportunity_id = i.opportunity_id AND s.list = i.list) AS llm_why "
            "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
            "LEFT JOIN organizations g ON g.id = o.org_id ")
@@ -170,20 +183,35 @@ def _item(r: sqlite3.Row, day: date, why: dict | None = None) -> Item:
                 packet_name=r["packet_name"], error=r["error"], first_shown=r["first_shown"])
 
 
-def _sorted(its: list[Item], day: date, window: int) -> list[Item]:
-    """Per list: due soon (by deadline) first, then carried-over rows, then the rest in the order added."""
+def _stale(r: sqlite3.Row, day: date) -> bool:
+    """A carried-over undecided row whose job has since been applied to, closed or passed its deadline."""
+    if r["status"] != "shown" or r["first_shown"] >= day.isoformat():
+        return False
+    due = _due_days(r["deadline"], day)
+    return tracker.RANK.get(r["opp_status"], 0) >= tracker.RANK["applied"] or (due is not None and due < 0)
+
+
+def _sorted(its: list[Item], day: date, window: int, scores: dict | None = None) -> list[Item]:
+    """Per list: due soon (by deadline) first, then carried-over rows (by deadline, none last, then current
+    score; unscored last), then the rest in the order added."""
+    scores = scores or {}
+
     def key(it: Item):
         soon = it.due_days is not None and 0 <= it.due_days <= window
-        return (LISTS.index(it.list), not soon, it.due_days if soon else 0, it.first_shown == day.isoformat(), it.id)
+        carried = it.first_shown != day.isoformat()
+        sc = scores.get((it.list, it.opportunity_id))
+        rest = ((it.due_days is None, it.due_days or 0, sc is None, -(sc or 0)) if carried else (False, 0, False, 0))
+        return (LISTS.index(it.list), not soon, it.due_days if soon else 0, not carried, *rest, it.id)
     return sorted(its, key=key)
 
 
-def _load(conn, day: date, why: dict | None = None, window: int = DEFAULTS["deadline_days"]) -> list[Item]:
-    """The rows pick() returns: first shown today, plus earlier ones still undecided."""
+def _load(conn, day: date, why: dict | None = None, window: int = DEFAULTS["deadline_days"],
+          scores: dict | None = None) -> list[Item]:
+    """The rows pick() returns: first shown today, plus earlier ones still undecided and still open."""
     d = day.isoformat()
     rows = conn.execute(_SELECT + "WHERE i.first_shown = ? OR (i.status = 'shown' AND i.first_shown < ?)",
                         (d, d)).fetchall()
-    return _sorted([_item(r, day, why) for r in rows], day, window)
+    return _sorted([_item(r, day, why) for r in rows if not _stale(r, day)], day, window, scores)
 
 
 def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
@@ -195,6 +223,6 @@ def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
     step = {"shown": "decide", "making": "making", "failed": "making", "ready": "submit",
             "needs_you": "submit", "applied": "done", "skipped": "done"}
     out: dict[str, list[Item]] = {"decide": [], "making": [], "submit": [], "done": []}
-    for it in _sorted([_item(r, day) for r in rows], day, DEFAULTS["deadline_days"]):
+    for it in _sorted([_item(r, day) for r in rows if not _stale(r, day)], day, DEFAULTS["deadline_days"]):
         out[step[it.status]].append(it)
     return out

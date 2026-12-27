@@ -191,6 +191,60 @@ class PickTest(unittest.TestCase):
         self.assertEqual(got[0].due_days, 5)
         self.assertIsNone(got[-1].due_days)
 
+    def both(self, kind="target", final=0.8):
+        """One opportunity ranked in both lists (lists = 'summer,long'); returns its id."""
+        oid = self.add("summer", kind, final=final)
+        r = self.rows["summer"][-1]
+        self.rows["long"].append(Ranked(**{**r.__dict__, "lst": "long"}))
+        return oid
+
+    def test_overlap_job_lands_in_long_when_summer_has_no_places(self):
+        oid = self.both(final=0.99)
+        for i in range(10):
+            self.add("long", "target", final=0.8 - i * 0.01)
+        got = self.pick(date(2027, 5, 2))
+        self.assertEqual(len(got), 10)
+        self.assertEqual({i.list for i in got}, {"long"})
+        self.assertIn(oid, [i.opportunity_id for i in got])
+
+    def test_overlap_job_taken_by_summer_is_not_shown_twice(self):
+        oid = self.both()
+        got = self.pick(date(2027, 1, 10))
+        self.assertEqual([(i.opportunity_id, i.list) for i in got], [(oid, "summer")])
+
+    def test_overlap_surplus_goes_to_long(self):
+        ids = [self.both(final=0.9 - i * 0.01) for i in range(10)]
+        got = self.pick(date(2027, 1, 10))
+        self.assertEqual(sorted(i.opportunity_id for i in got), sorted(ids))
+        self.assertEqual(sum(1 for i in got if i.list == "summer"), 7)
+        self.assertEqual(sum(1 for i in got if i.list == "long"), 3)
+
+    def test_carried_order_is_deadline_then_score(self):
+        day1 = date(2027, 5, 2)
+        a = self.add("long", "target", final=0.5)
+        b = self.add("long", "target", final=0.9)
+        c = self.add("long", "target", final=0.7, deadline=(day1 + timedelta(days=60)).isoformat())
+        e = self.add("long", "target", final=0.8, deadline=(day1 + timedelta(days=40)).isoformat())
+        self.pick(day1)
+        got = self.pick(day1 + timedelta(days=1))
+        # Deadline first (earliest), then no deadline by score high to low.
+        self.assertEqual([i.opportunity_id for i in got], [e, c, b, a])
+
+    def test_stale_carried_rows_are_dropped(self):
+        day1 = date(2027, 5, 2)
+        applied = self.add("long", "target")
+        passed = self.add("long", "target", deadline=(day1 + timedelta(days=1)).isoformat())
+        closed = self.add("long", "target")
+        ok = self.add("long", "target")
+        self.assertEqual(len(self.pick(day1)), 4)
+        self.conn.execute("UPDATE opportunities SET status='applied' WHERE id=?", (applied,))
+        self.conn.execute("UPDATE opportunities SET status='rejected' WHERE id=?", (closed,))
+        day2 = day1 + timedelta(days=3)                      # past `passed`'s deadline
+        self.assertEqual([i.opportunity_id for i in self.pick(day2)], [ok])
+        self.assertEqual([i.opportunity_id for i in rundown.items(self.conn, day2)["decide"]], [ok])
+        # The rows themselves are untouched.
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM rundown_items WHERE status='shown'").fetchone()[0], 4)
+
     def test_due_days_counts_from_day(self):
         day = date(2027, 1, 10)
         self.add("summer", "target", deadline=(day + timedelta(days=5)).isoformat() + "T23:59")
