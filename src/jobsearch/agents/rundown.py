@@ -241,9 +241,10 @@ def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | 
 
 
 def finish(conn: sqlite3.Connection, item_id: int, res: "packet.Result") -> None:
-    """Store a packet result: pass -> ready, needs_you -> needs_you, anything else -> failed."""
+    """Store a packet result: pass -> ready, needs_you -> needs_you, anything else -> failed.
+    Only a row still 'making' changes (one skipped or applied meanwhile is not revived)."""
     status = res.verdict if res.verdict in ("pass", "needs_you") else "failed"
-    conn.execute("UPDATE rundown_items SET status = ?, packet_name = ?, error = ? WHERE id = ?",
+    conn.execute("UPDATE rundown_items SET status = ?, packet_name = ?, error = ? WHERE id = ? AND status = 'making'",
                  ("ready" if status == "pass" else status, res.name or None,
                   " ".join(res.problems) or None, item_id))
     conn.commit()

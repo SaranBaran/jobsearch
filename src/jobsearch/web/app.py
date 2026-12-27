@@ -94,6 +94,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     rundown.reset_stale(boot, datetime.now())       # a packet cut off by a server stop must not stay 'making'
     boot.close()
 
+    threads: list = []          # packet threads started (tests join them)
+
     def _thread_runner(item_id: int):
         """Default packet runner: a daemon thread with its own DB connection (SQLite connections are per thread)."""
         from ..agents import packet
@@ -101,13 +103,19 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         def run():
             c = db.connect(db_path)
             try:
-                r = c.execute("SELECT opportunity_id, why, why_source FROM rundown_items WHERE id = ?",
-                              (item_id,)).fetchone()
-                res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"])
+                try:
+                    r = c.execute("SELECT opportunity_id, why, why_source FROM rundown_items WHERE id = ?",
+                                  (item_id,)).fetchone()
+                    res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"])
+                except Exception as e:      # never leave the row 'making'
+                    res = packet.Result("", None, None, "failed",
+                                        [f"Something went wrong ({type(e).__name__}); try again."])
                 rundown.finish(c, item_id, res)
             finally:
                 c.close()
-        threading.Thread(target=run, daemon=True).start()
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
     start_packet = packet_runner or _thread_runner
 
     def conn():
@@ -370,25 +378,26 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def job_applied(item_id: int, dive: str = Form("")):
         c = conn()
         try:
-            if not c.execute("SELECT 1 FROM rundown_items WHERE id = ?", (item_id,)).fetchone():
-                return _jobs_back("no such job")
+            row = c.execute("SELECT list FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+            if not row:
+                return _jobs_back("No such job.", "/today#step-4", "Back to jobs")
             opp_id = rundown.applied(c, item_id, _day(), dive=bool(dive))
             if not dive:
                 return _jobs_back()
             res, out = _dive(c, opp_id)
         finally:
             c.close()
-        if out and out[0] == "error":
-            return _jobs_back(f"Marked applied. {res.reason}. {out[1]}")
+        # Every message links onward. Without a pick, the Scout page for this job carries the suggestions or
+        # the Google backup links (same as the Scout Dive button).
+        scout_q = {"list": _lst(row["list"]), "link": list(res.links)}
         if out and out[0] == "suggest":
             return _jobs_back(f"Marked applied. Suggested people at {out[1]}: pick one",
-                              f"/scout?pick={opp_id}", "Choose a person")
-        if out:
-            return _jobs_back(f"Marked applied. {res.reason}; the search found nobody either")
-        # The step-5 link only when a person was actually picked.
+                              "/scout?" + urlencode({**scout_q, "pick": opp_id}, doseq=True), "Choose a person")
         if res.pick_id:
             return _jobs_back(f"Marked applied. {res.reason}", "/today#step-5", "Open Today")
-        return _jobs_back(f"Marked applied. {res.reason}")
+        why = f"{res.reason}. {out[1]}" if out and out[0] == "error" else (
+            f"{res.reason}; the search found nobody either" if out else res.reason)
+        return _jobs_back(f"Marked applied. {why}", "/scout?" + urlencode(scout_q, doseq=True), "Find people myself")
 
     @app.get("/today/job/{item_id}/{kind}")
     def job_file(item_id: int, kind: str):
@@ -661,4 +670,5 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _go("/status")
 
+    app.state.packet_threads = threads
     return app

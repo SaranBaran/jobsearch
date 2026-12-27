@@ -318,6 +318,7 @@ class ActionsTest(unittest.TestCase):
     def test_finish_verdicts(self):
         for verdict, want in (("pass", "ready"), ("needs_you", "needs_you"), ("failed", "failed")):
             it = self.one() if verdict == "pass" else self.fresh()
+            rundown.approve(self.conn, it.id, "", None, self.NOW)
             rundown.finish(self.conn, it.id, packet.Result("pk", None, None, verdict, ["a.", "b."]))
             row = self.status(it.id)
             self.assertEqual((row["status"], row["packet_name"], row["error"]), (want, "pk", "a. b."))
@@ -325,6 +326,13 @@ class ActionsTest(unittest.TestCase):
     def fresh(self):
         self.add("summer", "target")
         return [i for i in self.pick(date(2027, 1, 10)) if self.status(i.id)["status"] == "shown"][0]
+
+    def test_finish_does_not_revive_skipped(self):
+        it = self.one()
+        rundown.approve(self.conn, it.id, "", None, self.NOW)
+        rundown.skip(self.conn, it.id, date(2027, 1, 10))
+        rundown.finish(self.conn, it.id, packet.Result("pk", None, None, "pass", []))
+        self.assertEqual(self.status(it.id)["status"], "skipped")
 
     def test_skip_marks_decided(self):
         it = self.one()

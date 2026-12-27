@@ -73,11 +73,13 @@ class TodayJobs(WebBase):
             c.close()
         return run
 
-    def client_with(self, runner):
+    def client_with(self, runner, search=None):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
-        app = create_app(self.db_path, draft_kw=self.kw, today=lambda: date(2027, 1, 4), allowed_hosts=("testserver",),
-                         packet_runner=runner)
+        from tests.test_people_score import CFG
+        app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: date(2027, 1, 4),
+                         allowed_hosts=("testserver",), packet_runner=runner, people_search=search,
+                         discover=lambda conn, org: None)
         return TestClient(app, follow_redirects=False)
 
     def test_web_approve_twice_starts_once(self):
@@ -125,6 +127,10 @@ class TodayJobs(WebBase):
         self.client_with(self.runner()).post(f"/today/job/{self.item}/skip")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "skipped")
 
+    def _nextlink(self, r):
+        from urllib.parse import parse_qs, urlparse
+        return parse_qs(urlparse(r.headers["location"]).query)
+
     def test_web_applied_with_dive(self):
         c = self.client_with(self.runner())
         c.post(f"/today/job/{self.item}/approve", data={"why": ""})
@@ -133,10 +139,77 @@ class TodayJobs(WebBase):
         self.assertEqual(self.conn.execute("SELECT status FROM opportunities WHERE id=?", (self.opp,)).fetchone()[0],
                          "applied")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "applied")
-        picked = self.conn.execute("SELECT count(*) FROM daily_picks WHERE purpose='dive'").fetchone()[0]
-        # Next link only when a pick was made.
-        self.assertEqual("nextlabel=Open+Today" in r.headers["location"], bool(picked))
-        self.assertIn("msg=", r.headers["location"])
+        # Org A has people in the pool, so a dive pick is made and the message links to step 5.
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks WHERE purpose='dive'").fetchone()[0], 1)
+        q = self._nextlink(r)
+        self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-5"], ["Open Today"]))
+
+    def _empty_org_item(self):
+        org = tracker.get_or_create_org(self.conn, "Lumen Optics", in_tracker=0)
+        opp = tracker.add_opportunity(self.conn, org, "Camera Software Intern", lists="summer")
+        item = self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, first_shown) VALUES (?, 'summer', ?)",
+                                 (opp, "2027-01-04")).lastrowid
+        self.conn.commit()
+        return opp, item
+
+    def test_applied_dive_nobody_found_links_to_scout_with_backup_links(self):
+        opp, item = self._empty_org_item()
+        r = self.client_with(self.runner(), search=lambda o, t: []).post(f"/today/job/{item}/applied",
+                                                                         data={"dive": "1"})
+        q = self._nextlink(r)
+        self.assertTrue(q["next"][0].startswith("/scout?"))
+        self.assertIn("google.com", q["next"][0])           # the backup search links travel with it
+        self.assertIn("nobody either", q["msg"][0])
+
+    def test_applied_dive_search_error_links_to_scout(self):
+        from jobsearch.agents import people_search as ps
+        opp, item = self._empty_org_item()
+
+        def boom(o, t):
+            raise ps.NoKey("no key")
+        r = self.client_with(self.runner(), search=boom).post(f"/today/job/{item}/applied", data={"dive": "1"})
+        q = self._nextlink(r)
+        self.assertTrue(q["next"][0].startswith("/scout?"))
+        self.assertTrue(q["nextlabel"][0])
+
+    def test_applied_dive_suggestions_link_to_scout_pick(self):
+        from jobsearch.agents import people_search as ps
+        opp, item = self._empty_org_item()
+        hit = ps.Hit("team", "Alex Example", "Engineer", "https://www.linkedin.com/in/alex")
+        r = self.client_with(self.runner(), search=lambda o, t: [hit]).post(f"/today/job/{item}/applied",
+                                                                           data={"dive": "1"})
+        self.assertIn(f"pick={opp}", self._nextlink(r)["next"][0])
+
+    def test_applied_unknown_job_has_next_link(self):
+        r = self.client_with(self.runner()).post("/today/job/9999/applied")
+        q = self._nextlink(r)
+        self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-4"], ["Back to jobs"]))
+
+    def _default_runner_client(self):
+        from fastapi.testclient import TestClient
+        from jobsearch.web.app import create_app
+        app = create_app(self.db_path, draft_kw=self.kw, today=lambda: date(2027, 1, 4), allowed_hosts=("testserver",))
+        return app, TestClient(app, follow_redirects=False)
+
+    def test_default_runner_makes_packet_in_thread(self):
+        app, c = self._default_runner_client()
+        res = packet.Result("Org-A", None, None, "pass", [])
+        with mock.patch.object(packet, "make", return_value=res) as m:
+            c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
+            for t in app.state.packet_threads:
+                t.join(5)
+        self.assertEqual(m.call_args.kwargs["why"], "w")
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")
+
+    def test_default_runner_failure_becomes_failed(self):
+        app, c = self._default_runner_client()
+        with mock.patch.object(packet, "make", side_effect=RuntimeError("boom")):
+            c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
+            for t in app.state.packet_threads:
+                t.join(5)
+        row = self.conn.execute("SELECT status, error FROM rundown_items").fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("RuntimeError", row["error"])
 
 
 if __name__ == "__main__":
