@@ -25,3 +25,15 @@ priorities:
 gmail_address: you@example.com
 # Senders whose emails are read as job alerts.
 alert_senders: [jobalerts-noreply@linkedin.com]
+# Today page rundown (optional; the code has these defaults, copy and change them in data/scout.yaml).
+# season: which day-counts to show per list, by date. "until" is MM-DD, the first date the row applies to.
+# target_share: share of each list's rundown the summer and long lists aim for, rounded half-up.
+# min_fit: rows scored below this fit are left off the rundown. deadline_days: deadline badge window.
+rundown:
+  season:
+    - {until: "02-28", summer: 7, long: 3}
+    - {until: "04-30", summer: 4, long: 6}
+    - {until: "12-31", summer: 0, long: 10}
+  target_share: {summer: 0.5, long: 0.4}
+  min_fit: 0.3
+  deadline_days: 14
