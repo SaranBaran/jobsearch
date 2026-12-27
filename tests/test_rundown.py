@@ -2,9 +2,12 @@
 import sqlite3
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 
 from jobsearch import db
+from jobsearch.agents import rundown
+from jobsearch.agents.scout import Ranked
 
 
 class MigrationTest(unittest.TestCase):
@@ -57,6 +60,176 @@ class MigrationTest(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.conn.execute(
                 "INSERT INTO reply_hits (person_id, found_at, source) VALUES (?, 'x', 'linkedin')", (person,))
+
+
+class PickTest(unittest.TestCase):
+    """pick() with a fake rank_fn that returns hand-made Ranked rows (nothing is scored for real)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(str(Path(self.tmp.name) / "t.db"))
+        db.migrate(self.conn)
+        self.rows = {"summer": [], "long": []}
+        self.n = 0
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def add(self, lst, kind, final=0.8, deadline=None, screen="ok", status="new", notes=None, llm_why=None):
+        """Insert an opportunity and a matching Ranked row; returns the opportunity id."""
+        self.n += 1
+        self.conn.execute(
+            "INSERT INTO opportunities (title, url, track, status, deadline) VALUES (?, ?, 'ai_for_good', ?, ?)",
+            (f"Job {self.n}", f"https://example.org/{self.n}", status, deadline))
+        oid = self.conn.execute("SELECT max(id) FROM opportunities").fetchone()[0]
+        self.rows[lst].append(Ranked(
+            id=oid, org=f"Org {self.n}", title=f"Job {self.n}", location="Berlin", deadline=deadline, lst=lst,
+            screen=screen, screen_why="", notes=notes or [], track="ai_for_good", rule_score=final, llm_score=None,
+            llm_track=None, llm_why=llm_why, final=final, converts=False, dupe_of=None, no_text=False,
+            h1b_note=None, kind=kind))
+        return oid
+
+    def fake_rank(self, conn, lst, profile, cfg, write=True, **kw):
+        assert write is False
+        return sorted(self.rows[lst], key=lambda r: -r.final)
+
+    def pick(self, day):
+        return rundown.pick(self.conn, day, {}, {}, rank_fn=self.fake_rank)
+
+    def fill(self, per_list=10):
+        for lst in ("summer", "long"):
+            for i in range(per_list):
+                self.add(lst, "target", final=0.9 - i * 0.01)
+                self.add(lst, "generic", final=0.8 - i * 0.01)
+
+    def test_season_counts(self):
+        rc = rundown.settings_from({})
+        self.assertEqual(rundown.season_counts(date(2027, 1, 10), rc), (7, 3))
+        self.assertEqual(rundown.season_counts(date(2027, 2, 28), rc), (7, 3))
+        self.assertEqual(rundown.season_counts(date(2027, 3, 1), rc), (4, 6))
+        self.assertEqual(rundown.season_counts(date(2027, 5, 2), rc), (0, 10))
+
+    def test_settings_merge_over_defaults(self):
+        rc = rundown.settings_from({"rundown": {"min_fit": 0.5, "target_share": {"long": 0.2}}})
+        self.assertEqual(rc["min_fit"], 0.5)
+        self.assertEqual(rc["target_share"], {"summer": 0.5, "long": 0.2})
+        self.assertEqual(rc["deadline_days"], 14)
+
+    def test_target_split(self):
+        for n, share, want in [(7, 0.5, (4, 3)), (3, 0.4, (1, 2)), (6, 0.4, (2, 4)), (10, 0.4, (4, 6)),
+                               (0, 0.5, (0, 0))]:
+            self.assertEqual(rundown.target_split(n, share), want, (n, share))
+
+    def test_pick_counts_and_kinds(self):
+        self.fill()
+        got = self.pick(date(2027, 1, 10))
+        counts = {}
+        for it in got:
+            counts[(it.list, it.kind)] = counts.get((it.list, it.kind), 0) + 1
+        self.assertEqual(counts, {("summer", "target"): 4, ("summer", "generic"): 3,
+                                  ("long", "target"): 1, ("long", "generic"): 2})
+
+    def test_none_kind_counts_as_generic(self):
+        self.add("long", None)
+        got = self.pick(date(2027, 5, 2))
+        self.assertEqual([(i.list, i.kind) for i in got], [("long", "generic")])
+
+    def test_short_kind_gives_places_to_other_kind(self):
+        for i in range(10):
+            self.add("summer", "generic", final=0.9 - i * 0.01)
+        got = self.pick(date(2027, 1, 10))
+        # No targets exist and the long list is empty, so all 10 places go to summer generics.
+        self.assertEqual(len(got), 10)
+
+    def test_short_list_gives_places(self):
+        for lst, n in (("summer", 2), ("long", 20)):
+            for i in range(n):
+                self.add(lst, "target" if i % 2 else "generic", final=0.9 - i * 0.01)
+        got = self.pick(date(2027, 1, 10))
+        self.assertEqual(sorted(i.list for i in got), ["long"] * 8 + ["summer"] * 2)
+
+    def test_idempotent_and_never_twice(self):
+        self.fill()
+        day = date(2027, 1, 10)
+        first = [i.id for i in self.pick(day)]
+        self.assertEqual(len(first), 10)
+        self.assertEqual([i.id for i in self.pick(day)], first)
+        # Skipping one today does not refill the day, and the row still shows in the day's pick.
+        self.conn.execute("UPDATE rundown_items SET status='skipped', decided_at=? WHERE id=?",
+                          (day.isoformat(), first[0]))
+        self.assertEqual(sorted(i.id for i in self.pick(day)), sorted(first))
+        # Next day the skipped job never returns; the rest carry over.
+        skipped_opp = self.conn.execute("SELECT opportunity_id FROM rundown_items WHERE id=?", (first[0],)).fetchone()[0]
+        nxt = self.pick(day + timedelta(days=1))
+        self.assertNotIn(skipped_opp, [i.opportunity_id for i in nxt])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM rundown_items WHERE opportunity_id=?", (skipped_opp,)).fetchone()[0], 1)
+
+    def test_carry_over(self):
+        self.fill()
+        day1 = date(2027, 1, 10)
+        day1_items = self.pick(day1)
+        keep = [i.id for i in day1_items][:3]
+        self.conn.execute(f"UPDATE rundown_items SET status='skipped', decided_at=? WHERE id NOT IN ({','.join('?' * 3)})",
+                          (day1.isoformat(), *keep))
+        day2 = self.pick(day1 + timedelta(days=1))
+        self.assertEqual(len(day2), 10)
+        self.assertEqual({i.id for i in day2 if i.first_shown == day1.isoformat()}, set(keep))
+        # Carried-over rows come first inside their own list.
+        for lst in ("summer", "long"):
+            flags = [i.first_shown == day1.isoformat() for i in day2 if i.list == lst]
+            self.assertEqual(flags, sorted(flags, reverse=True))
+
+    def test_deadline_first(self):
+        day = date(2027, 1, 10)
+        self.add("long", "target", final=0.9)
+        due = self.add("long", "target", final=0.4, deadline=(day + timedelta(days=5)).isoformat())
+        self.add("long", "target", final=0.8, deadline="rolling")
+        got = [i for i in self.pick(day) if i.list == "long"]
+        self.assertEqual(got[0].opportunity_id, due)
+        self.assertEqual(got[0].due_days, 5)
+        self.assertIsNone(got[-1].due_days)
+
+    def test_due_days_counts_from_day(self):
+        day = date(2027, 1, 10)
+        self.add("summer", "target", deadline=(day + timedelta(days=5)).isoformat() + "T23:59")
+        got = self.pick(day)
+        self.assertEqual(got[0].due_days, 5)
+
+    def test_filters(self):
+        day = date(2027, 1, 10)
+        self.add("summer", "target", screen="skip")
+        self.add("summer", "target", final=0.29)
+        self.add("summer", "target", status="applied")
+        self.add("summer", "target", deadline=(day - timedelta(days=1)).isoformat())
+        ok = self.add("summer", "target", final=0.3)
+        self.assertEqual([i.opportunity_id for i in self.pick(day)], [ok])
+
+    def test_why_fit_and_item_fields(self):
+        a = self.add("summer", "target", llm_why="Vision research lab")
+        b = self.add("summer", "generic", notes=["Berlin"], final=0.7)
+        c = self.add("summer", "generic", final=0.6)
+        got = {i.opportunity_id: i for i in self.pick(date(2027, 1, 10))}
+        self.assertEqual(got[a].why_fit, "Vision research lab")
+        self.assertEqual(got[b].why_fit, "Berlin")
+        self.assertEqual(got[c].why_fit, "ai_for_good")
+        self.assertEqual(got[a].url, "https://example.org/1")
+        self.assertEqual(got[a].status, "shown")
+
+    def test_items_groups_by_step(self):
+        day = date(2027, 1, 10)
+        for _ in range(5):
+            self.add("summer", "target")
+        ids = [i.id for i in self.pick(day)]
+        for rid, st in zip(ids, ("making", "failed", "ready", "applied", "shown")):
+            self.conn.execute("UPDATE rundown_items SET status=?, decided_at=? WHERE id=?", (st, day.isoformat(), rid))
+        got = rundown.items(self.conn, day)
+        self.assertEqual({k: len(v) for k, v in got.items()}, {"decide": 1, "making": 2, "submit": 1, "done": 1})
+        # Yesterday's applied row is not on today's done list.
+        later = rundown.items(self.conn, day + timedelta(days=1))
+        self.assertEqual(len(later["done"]), 0)
+        self.assertEqual(len(later["making"]), 2)
 
 
 if __name__ == "__main__":
