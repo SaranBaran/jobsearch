@@ -126,7 +126,7 @@ class TailorRules(unittest.TestCase):
         counter = lambda paths: [2, 2] + [1] * (len(paths) - 2)
         real, tailor.render = tailor.render, lambda p, out, *a, **k: {"job": p.job, "cv": "x", "facts": p.fact_ids()}
         try:            # no template needed: rendering is faked, only the drop/choose logic is tested
-            r = tailor.fit(plan, Path(self.tmp.name) / "cv.docx", self.facts, counter=counter)
+            r = tailor.fit(plan, Path(self.tmp.name) / "cv.docx", self.facts, counter=counter, slack_lines=0)
         finally:
             tailor.render = real
         self.assertEqual(r["pages"], 1)

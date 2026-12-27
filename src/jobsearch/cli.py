@@ -40,7 +40,12 @@ def main(argv=None) -> int:
     tsub = tp.add_subparsers(dest="tailor_cmd", required=True)
     p = tsub.add_parser("make", help="pick bullets for a job, render, fit to one page")
     p.add_argument("name", help="short name for the files, e.g. eth-cv-lab")
-    p.add_argument("--job", required=True, help="text file with the job posting")
+    p.add_argument("--job", help="text file with the job posting (or use --opp)")
+    p.add_argument("--opp", type=int, help="a saved posting's id (scout show): its text, kind and track")
+    p.add_argument("--layout", choices=["cs", "default"], help="force a CV layout (default: chosen from the job)")
+    p.add_argument("--drafts", action="store_true",
+                   help="may use drafted (pending) facts; they are listed in <name>.changes.md for you to approve")
+    p.add_argument("--force", action="store_true", help="make a CV even for a PhD/faculty-level posting")
     p = tsub.add_parser("render", help="render an edited plan file (fits to one page)")
     p.add_argument("plan"); p.add_argument("--out", help="default: next to the plan, .docx")
     p = tsub.add_parser("pages", help="count pages of a .docx with LibreOffice"); p.add_argument("docx")
@@ -253,19 +258,31 @@ def _tailor(a) -> int:
             n = pagecheck.page_count(Path(a.docx))
             print(f"{n} page(s)" if n is not None else "soffice not found: install LibreOffice to check pages")
             return 0
+        base_path = layout = None
         if a.tailor_cmd == "make":
-            base = tailor.load_plan(ROOT / cfg.get("base", "data/cv_base.yaml"))
-            plan = tailor.select(base, Path(a.job).read_text(encoding="utf-8"))
+            job_file, kind, track = _tailor_job(a)
+            job_text = Path(job_file).read_text(encoding="utf-8")
+            if tailor.is_phd_level(job_text) and not a.force:
+                print("PhD/faculty-level posting: no CV made (use --force to make one).")
+                return 1
+            base_path, layout, note = tailor.choose_base(job_text, cfg, settings.get("scout", {}),
+                                                         layout=a.layout, kind=kind, track=track)
+            if note:
+                print(note)
+            print(f"Layout: {layout} ({Path(base_path).name})")
+            base = tailor.load_plan(base_path)
+            base.drafts = a.drafts
+            plan = tailor.select(base, job_text)
             out = ROOT / cfg.get("out_dir", "data/cvs") / f"{a.name}.docx"
+            posting = _save_posting(job_file, a.name)
         else:
             plan = tailor.load_plan(Path(a.plan))
             out = Path(a.out) if a.out else Path(a.plan).with_suffix(".docx")
-        if a.tailor_cmd == "make":
-            posting = _save_posting(a.job, a.name)
-        else:                                   # re-render keeps the posting the CV was made for
+            # Re-render keeps the posting and the layout file the CV was made from.
             old = out.with_suffix(".facts.json")
-            posting = json.loads(old.read_text(encoding="utf-8")).get("posting") if old.exists() else None
-        r = tailor.fit(plan, out, posting=posting)
+            prev = json.loads(old.read_text(encoding="utf-8")) if old.exists() else {}
+            posting, base_path, layout = prev.get("posting"), prev.get("base_path"), prev.get("layout")
+        r = tailor.fit(plan, out, posting=posting, base_path=base_path, layout=layout)
         if a.tailor_cmd == "make":
             # Save the plan as it was rendered, so you can edit it and run `tailor render`.
             tailor.save_plan(r.pop("final_plan"), out.with_suffix(".plan.yaml"))
@@ -273,9 +290,18 @@ def _tailor(a) -> int:
         else:
             r.pop("final_plan")
         print("CV:  ", out)
+        if r["pages"] == 1 and out.exists():
+            # PDF from a copy whose heading lines LibreOffice draws the way Word does (pagecheck.pdf_ready)
+            from .agents import pagecheck
+            pdf = pagecheck.export_pdf(out, out.with_suffix(".pdf"))
+            print("PDF: ", pdf if pdf else "not made (soffice not found)")
         print("Facts cited:", len(r["facts"]), "->", out.with_suffix(".facts.json"))
         for d in r["dropped"]:
             print("  dropped to fit:", d)
+        if r.get("pending_facts"):
+            print(f"{len(r['pending_facts'])} drafted line(s) to approve:", out.with_suffix(".changes.md"))
+        if r.get("slack_ok") is False:
+            print("Fits 1 page, but with under 4 lines to spare: it may spill over in Google Docs.")
         if r["pages"] is None:
             print("PAGES NOT CHECKED: soffice not found. Install LibreOffice, then: python -m jobsearch tailor pages", out)
         elif r["pages"] > 1:
@@ -291,6 +317,31 @@ def _tailor(a) -> int:
         print("ERROR:", e)
         return 1
     return 0
+
+
+def _tailor_job(a) -> tuple[str, str | None, str | None]:
+    """(posting text file, kind, track) for `tailor make`: --job, or --opp's saved posting."""
+    from .agents import tailor
+    from .config import ROOT, settings
+    if not a.opp:
+        if not a.job:
+            raise tailor.TailorError("give --job <posting file> or --opp <posting id>")
+        return a.job, None, None
+    conn = db.connect(a.db)
+    db.migrate(conn)
+    r = conn.execute("SELECT id, kind, track, posting_text FROM opportunities WHERE id = ?", (a.opp,)).fetchone()
+    if r is None:
+        raise tailor.TailorError(f"no saved posting with id {a.opp}")
+    job_file = a.job
+    if not job_file:
+        f = ROOT / settings.get("scout", {}).get("postings_dir", "data/postings") / f"{a.opp}.txt"
+        if not f.exists():
+            if not (r["posting_text"] or "").strip():
+                raise tailor.TailorError(f"posting {a.opp} has no text yet: run scout fetch-text, or give --job")
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(r["posting_text"], encoding="utf-8")
+        job_file = str(f)
+    return job_file, r["kind"], r["track"]
 
 
 def _save_posting(job_file: str, name: str) -> str:

@@ -26,8 +26,13 @@ org_sheets = ["Organizations"]
 # Template CV: every generated paragraph is a copy of one of its paragraphs. Brown's resume template
 # (public, in resources/); its page 1 is instructions and is never copied.
 template = "resources/Brown Fillable Resume Template -- MAKE A COPY!(1).docx"
+# Your own CV format (name/contact in the body, dates on a right tab stop at 7.7"). Used instead of the
+# template above when the file exists. Personal, so in data/.
+own_template = "data/cv_template.docx"
 # Base plan: which roles/bullets are candidates, and either/or groups. Personal, so in data/.
 base = "data/cv_base.yaml"
+# CS layout (projects about half the page), used for CS-oriented jobs: tailor make picks it per job.
+base_cs = "data/cv_base_cs.yaml"
 out_dir = "data/cvs"
 # Path to soffice if it is not on PATH or in /Applications/LibreOffice.app. Empty = search.
 soffice = ""
@@ -37,7 +42,7 @@ soffice = ""
 headings = ["EDUCATION", "EXPERIENCE", "RESEARCH EXPERIENCE", "TECHNICAL EXPERIENCE",
             "RESEARCH & TECHNICAL EXPERIENCE", "ANALYTICAL EXPERIENCE", "COMMUNICATION EXPERIENCE",
             "LEADERSHIP EXPERIENCE", "WRITING & MEDIA EXPERIENCE", "COMMUNITY EXPERIENCE",
-            "PROJECTS", "WRITING, MEDIA & COMMUNITY", "COMMUNITY INVOLVEMENT (350+ HOURS)",
+            "PROJECTS", "TECHNICAL PROJECTS", "WRITING, MEDIA & COMMUNITY", "COMMUNITY INVOLVEMENT (350+ HOURS)",
             "SKILLS & INTERESTS", "CERTIFICATES/AWARDS"]
 
 [outreach]

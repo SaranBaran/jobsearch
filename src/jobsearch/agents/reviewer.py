@@ -40,6 +40,7 @@ class Report:
     blocking: list[Item] = field(default_factory=list)
     suggestions: list[str] = field(default_factory=list)
     accepted: list[Item] = field(default_factory=list)   # items you OK'd
+    warnings: list[Item] = field(default_factory=list)   # layout notes (line fill, widows): never block
     file_hash: str = ""
     round: int = 1
     packet: str = ""
@@ -259,7 +260,10 @@ def sources(conn, rec: dict, kind: str, *, facts_path: Path | None = None, profi
         pp = Path(rec["posting"])
         pp = pp if pp.is_absolute() else ROOT / pp
         posting = pp.read_text(encoding="utf-8") if pp.exists() else ""
-    return {"facts": "\n".join(f.text for f in factbank.approved_facts(use, facts_path)),
+    pending = set(rec.get("pending_facts") or [])          # drafted lines the CV lists for your approval
+    facts = [f for f in factbank.load(facts_path).facts if use in f.allowed_uses
+             and (f.status == "approved" or f.id in pending)]
+    return {"facts": "\n".join(f.text for f in facts),
             "glue": _glue_text(kind, rec, profile_path, base_path, templates, glue_path),
             "tracker": _tracker_text(conn, rec),
             "evidence": _evidence_text(conn, rec),
@@ -298,12 +302,24 @@ def _fact_present(fid: str, ftext: str, text: str, kind: str = "cv") -> bool:
     return all(" ".join(x.split()) in flat for x in need if x)
 
 
+def record_base(rec: dict | None, base_path: Path | None) -> Path | None:
+    """The layout file to check either/or groups against: the caller's, else the one the file was made
+    from (its citation record), else None (the default from settings)."""
+    if base_path is not None:
+        return Path(base_path)
+    b = (rec or {}).get("base_path")
+    if not b:
+        return None
+    return Path(b) if Path(b).is_absolute() else ROOT / b
+
+
 def review(conn, path: Path, *, check_pages: bool = True, suggest: bool = False,
            facts_path: Path | None = None, profile_path: Path | None = None, base_path: Path | None = None,
            templates: Path | None = None, glue_path: Path | None = None) -> Report:
     """Review one file. Does not save (run_loop and the CLI save)."""
     path = Path(path).resolve()                      # reviews are keyed by the full path
     text, rec = read_file(path)
+    base_path = record_base(rec, base_path)
     kind = _kind(path, rec)
     h = file_hash(path)
     rep = Report(path=str(path), kind=kind, verdict="pass", file_hash=h)
@@ -326,7 +342,7 @@ def review(conn, path: Path, *, check_pages: bool = True, suggest: bool = False,
     def add(code, message, where="", token="", fact_id=""):
         in_typed = token and (token in typed_words or token in typed_numbers)
         fixable = not edited and not in_typed and code not in ("no_record", "pages_unchecked", "posting_missing", "followup_mismatch",
-                                                         "never_say_unchecked")
+                                                         "never_say_unchecked", "pending_fact")
         items.append(Item(code, message, where, token, fixable, fact_id))
 
     # 1. Every name, number and date traces to a source.
@@ -350,10 +366,20 @@ def review(conn, path: Path, *, check_pages: bool = True, suggest: bool = False,
 
     # 2. Cited facts appear unchanged (keeps planned work in future tense).
     all_facts = {f.id: f for f in factbank.load(facts_path).facts}
+    items_of = rec.get("items") or {}
     for fid in rec.get("facts") or []:
         f = all_facts.get(fid)
-        if f is None or f.status != "approved":
+        if f is not None and f.status == "pending" and fid in (rec.get("pending_facts") or []):
+            add("pending_fact", f"{fid}: drafted line, not approved yet (see the .changes.md file): {f.text}",
+                fact_id=fid)
+            shown = _items_ok(f.text, items_of[fid], text) if fid in items_of else _fact_present(fid, f.text, text, kind)
+            if not shown:
+                add("fact_changed", f"{fid}: its drafted text is not in the file word for word", fact_id=fid)
+        elif f is None or f.status != "approved":
             add("fact_changed", f"{fid}: cited but not an approved fact", fact_id=fid)
+        elif fid in items_of:
+            if not _items_ok(f.text, items_of[fid], text):
+                add("fact_changed", f"{fid}: its items are not the approved ones", fact_id=fid)
         elif fid not in (rec.get("cited_not_quoted") or []) and not _fact_present(fid, f.text, text, kind):
             add("fact_changed", f"{fid}: its approved text is not in the file word for word", fact_id=fid)
 
@@ -408,7 +434,39 @@ def review(conn, path: Path, *, check_pages: bool = True, suggest: bool = False,
     rep.accepted = [i for i in items if i.token and i.token in oks and not i.fixable and i.code in OK_CODES]
     rep.blocking = [i for i in items if i not in rep.accepted]
     rep.verdict = _verdict(rep)
+    if kind == "cv" and path.suffix == ".docx":
+        rep.warnings = layout_warnings(path)
     return rep
+
+
+def _items_ok(ftext: str, items: list[str], text: str) -> bool:
+    """Skills reordered / courses picked: every item is one of the fact's and all are in the file."""
+    label, allowed = tailor.split_items(ftext)
+    flat = " ".join(text.split())
+    return set(items) <= set(allowed) and (label + ": " + ", ".join(items)) in flat
+
+
+def layout_warnings(path: Path) -> list[Item]:
+    """The owner's line rules for bullets: one line filled 92-99%, or two lines with the second 90-98% full;
+    no widow (1-2 words alone on the last line). Shown, never blocking."""
+    out = []
+    for n, p in enumerate(docx.Document(str(path)).paragraphs, 1):
+        is_bullet = (p._p.pPr is not None and p._p.pPr.numPr is not None) or "list" in p.style.name.lower()
+        t = p.text.strip()
+        if not is_bullet or not t:
+            continue
+        r, last = tailor.line_fill(t)
+        where = f"paragraph {n}"
+        if r <= 1.0 and not 0.92 <= r <= 0.99:
+            out.append(Item("line_fill", f"bullet fills {r:.0%} of its line (aim 92-99%): {t[:60]}", where))
+        elif 1.0 < r <= 2.0:
+            if not 1.90 <= r <= 1.98:
+                out.append(Item("line_fill", f"second line {r - 1:.0%} full (aim 90-98%): {t[:60]}", where))
+            if last <= 2:
+                out.append(Item("widow", f"{last} word(s) alone on the last line: {t[:60]}", where))
+        elif r > 2.0:
+            out.append(Item("line_fill", f"bullet runs past 2 lines: {t[:60]}", where))
+    return out
 
 
 def _recipient_check(conn, rec: dict, text: str, add) -> None:

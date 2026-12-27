@@ -41,6 +41,7 @@ class Fact(BaseModel):
     source: str
     allowed_uses: list[Use] = Field(min_length=1)
     status: Status = "pending"
+    inferred: str = ""            # drafted facts: what was guessed (shown to you before you approve)
 
     @field_validator("id")
     @classmethod

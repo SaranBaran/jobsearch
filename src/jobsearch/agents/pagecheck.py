@@ -62,3 +62,65 @@ def page_counts(docx_paths: list[Path], timeout: int = 600) -> list[int | None]:
 
 def page_count(docx_path: Path, timeout: int = 180) -> int | None:
     return page_counts([Path(docx_path)], timeout)[0]
+
+
+# ---------------------------------------------------------------- PDF export
+
+_VML_O = "urn:schemas-microsoft-com:office:office"
+
+
+def pdf_ready(doc) -> None:
+    """Make a python-docx Document look in LibreOffice the way it looks in Word.
+
+    Google Docs templates draw each heading's line as an inline horizontal rule (a VML rect with o:hr)
+    inside the heading paragraph, at half line height. Word draws it under the text; LibreOffice pulls it
+    up through the text. Here each such rule becomes a plain grey bottom border at single line height.
+    Only for the PDF copy: the .docx the owner opens is never changed."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    for p in doc.paragraphs:
+        rules = [r for r in p._p.findall(qn("w:r"))
+                 if any(el.get(f"{{{_VML_O}}}hr") == "t" for el in r.iter())]
+        if not rules:
+            continue
+        color = "A0A0A0"
+        for r in rules:
+            for el in r.iter():
+                if el.get("fillcolor"):
+                    color = el.get("fillcolor").lstrip("#").upper()
+            p._p.remove(r)
+        p.paragraph_format.line_spacing = 1.0
+        pPr = p._p.get_or_add_pPr()
+        border = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        for k, v in (("val", "single"), ("sz", "12"), ("space", "1"), ("color", color)):
+            bottom.set(qn(f"w:{k}"), v)
+        border.append(bottom)
+        # pBdr comes before shd/tabs/spacing in a pPr (OOXML order); after pStyle/keepNext etc.
+        later = [el for el in pPr if el.tag in {qn(t) for t in
+                 ("w:shd", "w:tabs", "w:suppressAutoHyphens", "w:spacing", "w:ind", "w:jc", "w:rPr")}]
+        if later:
+            later[0].addprevious(border)
+        else:
+            pPr.append(border)
+
+
+def export_pdf(docx_path: Path, pdf_path: Path, timeout: int = 180) -> Path | None:
+    """Write pdf_path from a pdf_ready() copy of docx_path. None when soffice is not installed."""
+    import docx
+
+    soffice = find_soffice()
+    if not soffice:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / (Path(pdf_path).stem + ".docx")
+        doc = docx.Document(str(docx_path))
+        pdf_ready(doc)
+        doc.save(str(copy))
+        profile = Path(tmp, "profile").as_uri()
+        subprocess.run([soffice, f"-env:UserInstallation={profile}", "--headless",
+                        "--convert-to", "pdf", "--outdir", tmp, str(copy)],
+                       check=True, capture_output=True, timeout=timeout)
+        shutil.copyfile(Path(tmp) / (copy.stem + ".pdf"), pdf_path)
+    return Path(pdf_path)

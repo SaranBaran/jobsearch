@@ -48,7 +48,8 @@ def fix(conn, path: Path, report: Report, **src) -> bool:
     _, rec = read_file(path)
     if rec is None:
         return False
-    facts_path, base_path = src.get("facts_path"), src.get("base_path")
+    from .reviewer import record_base
+    facts_path, base_path = src.get("facts_path"), record_base(rec, src.get("base_path"))
     bad = _bad_fact_ids(path, rec, report, facts_path, base_path)
     needs_pages = any(i.fixable and i.code == "pages" for i in report.blocking)
     if not bad and not needs_pages:
@@ -87,7 +88,8 @@ def fix(conn, path: Path, report: Report, **src) -> bool:
             e.bullets = [b for b in e.bullets if b not in bad]
             e.details = [d for d in e.details if d not in bad]
     kw = {"counter": src["counter"]} if src.get("counter") else {}
-    r = tailor.fit(plan, path, facts_path, posting=posting, **kw)
+    r = tailor.fit(plan, path, facts_path, posting=posting, base_path=rec.get("base_path"),
+                   layout=rec.get("layout"), **kw)
     tailor.save_plan(r.pop("final_plan"), plan_path)
     return True
 
