@@ -1,13 +1,6 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Today</title>
-<style>
-  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 1000px; padding: 0 1rem; color: #1a1a1a; }
-  h1 { font-size: 1.4rem; } .muted { color: #777; } .note { background: #fff7e6; border: 1px solid #f0d9a8; padding: .5rem .8rem; border-radius: 6px; }
-  .pick { border: 1px solid #ddd; border-radius: 8px; padding: .8rem 1rem; margin: 1rem 0; background: #fafafa; }
-  .pick.done { opacity: .6; } .tag { display: inline-block; padding: 0 7px; margin-right: 4px; border-radius: 10px; background: #eef; font-size: .85em; }
-  .warn { color: #991b1b; font-weight: 600; } textarea { width: 100%; height: 14rem; font: 13px/1.4 ui-monospace, monospace; }
-  form.inline { display: inline; } button { cursor: pointer; margin-right: .4rem; }
-</style></head><body>
+{% extends "base.html" %}
+{% block title %}Today{% endblock %}
+{% block content %}
 {% macro card(x) %}
 <div class="pick {{ 'done' if x.row.status != 'open' }}">
   <b>{{ x.row.date }} · slot {{ x.row.slot }}</b> <span class="muted">{{ x.row.kind }} · {{ x.row.status }}</span><br>
@@ -52,9 +45,7 @@
   {% endif %}
 </div>
 {% endmacro %}
-<p><a href="/">← Tracker</a> · <a href="/scout">Scout</a></p>
 <h1>Today · {{ day }}</h1>
-{% if msg %}<p class="note">{{ msg }}</p>{% endif %}
 <p class="note">Nothing here is sent by the app, except one email at a time when you click “Approve &amp; send”.
 Email people with a found address; for the rest, send a LinkedIn connection request (no note), click “I sent the
 connection request”, and send the stored message from “People who connected back” once they accept.
@@ -64,7 +55,7 @@ Tags are for you only and never appear in a draft.</p>
 {% endif %}
 <h2>Today's people</h2>
 {% for x in picks %}{{ card(x) }}{% endfor %}
-<h2>People who connected back</h2>
+<h2 id="step-3">People who connected back</h2>
 {% for r in connected %}
 <div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
   {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>
@@ -73,21 +64,7 @@ Tags are for you only and never appear in a draft.</p>
   <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button>I sent it on LinkedIn</button></form>
 </div>
 {% else %}<p class="muted">None yet. Acceptances are spotted in your Gmail when you click “Make today's list”.</p>{% endfor %}
-<h2>Waiting for LinkedIn acceptance</h2>
-{% for r in waiting %}
-<div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
-  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
-  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
-{% else %}<p class="muted">None.</p>{% endfor %}
-{% if no_answer %}
-<h3>No answer after 21 days</h3>
-{% for r in no_answer %}
-<div class="pick done"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
-  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
-  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
-{% endfor %}
-{% endif %}
-<h2>Applied jobs: Dive Deeper</h2>
+<h2 id="step-5">Applied jobs: Dive Deeper</h2>
 {% for x in dives %}{{ card(x) }}{% else %}<p class="muted">None. Use “Dive deeper” on a job you applied to in Scout.</p>{% endfor %}
 <h2>Chain steps due</h2>
 {% for x in chains %}{{ card(x) }}{% else %}<p class="muted">None due.</p>{% endfor %}
@@ -96,4 +73,4 @@ Tags are for you only and never appear in a draft.</p>
 <p class="muted">Sent one of these later? Use “I sent the connection request” (LinkedIn) or “Approve &amp; send” (email).</p>
 {% for x in earlier %}{{ card(x) }}{% endfor %}
 {% endif %}
-</body></html>
+{% endblock %}

@@ -153,7 +153,7 @@ class WebSmoke(unittest.TestCase):
             client = TestClient(create_app(path, allowed_hosts=("testserver",)))
             r = client.post("/people", data={"name": "Eve Test", "org": "Lab Z", "warm": "true"}, follow_redirects=False)
             self.assertEqual(r.status_code, 303)
-            page = client.get("/").text
+            page = client.get("/status").text
             self.assertIn("Eve Test", page)
             self.assertIn("Not messaged yet", page)
             c = db.connect(path)

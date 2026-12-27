@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{% block title %}Job search{% endblock %}</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin: 1.5rem 0 .4rem; }
+  .muted { color: #777; }
+  nav.main { margin-bottom: 1rem; } nav.main a { margin-right: 1.2rem; color: #1a1a1a; }
+  nav.main a.on { font-weight: 700; text-decoration: none; }
+  .note, .flash { background: #fff7e6; border: 1px solid #f0d9a8; padding: .5rem .8rem; border-radius: 6px; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: .7rem 1rem; background: #fafafa; }
+  .card ul { margin: .3rem 0 0; padding-left: 1.1rem; }
+  .digest { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+  .pick { border: 1px solid #ddd; border-radius: 8px; padding: .8rem 1rem; margin: 1rem 0; background: #fafafa; }
+  .pick.done { opacity: .6; } .tag { display: inline-block; padding: 0 7px; margin-right: 4px; border-radius: 10px; background: #eef; font-size: .85em; }
+  .warn { color: #991b1b; font-weight: 600; } textarea { width: 100%; height: 14rem; font: 13px/1.4 ui-monospace, monospace; }
+  table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
+  .status { padding: 1px 8px; border-radius: 10px; background: #eef; font-size: .85em; }
+  .warm { color: #b45309; font-weight: 600; }
+  .tabs a { margin-right: 1rem; } .tabs a.on { font-weight: 700; text-decoration: none; color: #1a1a1a; }
+  .ok { color: #166534; } .check { color: #b45309; } .skip { color: #991b1b; }
+  .why { font-size: .85em; color: #555; } tr.skipped td { opacity: .55; }
+  .suggest { border: 1px solid #b6d4f5; border-radius: 6px; padding: .4rem .8rem; margin: .5rem 0; }
+  .suggest .hit { margin: .3rem 0; }
+  form.inline { display: inline; } button { cursor: pointer; margin-right: .4rem; } input { padding: .25rem; }
+</style></head><body>
+<nav class="main">
+  <a href="/today" class="{{ 'on' if nav == 'today' }}">Today</a>
+  <a href="/status" class="{{ 'on' if nav == 'status' }}">Status</a>
+  <a href="/scout" class="{{ 'on' if nav == 'jobs' }}">Jobs</a>
+</nav>
+{% if msg %}<p class="note">{{ msg }}{% if next %} <a href="{{ next }}">{{ nextlabel or 'Open' }}</a>{% endif %}</p>{% endif %}
+{% block content %}{% endblock %}
+</body></html>

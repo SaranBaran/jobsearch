@@ -1,18 +1,6 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Job search tracker</title>
-<style>
-  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #1a1a1a; }
-  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin: 1.5rem 0 .4rem; }
-  .digest { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
-  .card { border: 1px solid #ddd; border-radius: 8px; padding: .7rem 1rem; background: #fafafa; }
-  .card ul { margin: .3rem 0 0; padding-left: 1.1rem; } .muted { color: #777; }
-  table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; }
-  .status { padding: 1px 8px; border-radius: 10px; background: #eef; font-size: .85em; }
-  .warm { color: #b45309; font-weight: 600; } form.inline { display: inline; }
-  button { cursor: pointer; } input { padding: .25rem; }
-</style></head><body>
-<p><a href="/today">Today's 5 + 1 people</a> · <a href="/scout">Scout</a></p>
-{% if msg %}<p class="card">{{ msg }}</p>{% endif %}
+{% extends "base.html" %}
+{% block title %}Status{% endblock %}
+{% block content %}
 <h1>Daily digest</h1>
 <div class="digest">
   <div class="card"><b>Follow-ups due</b><ul>
@@ -59,10 +47,25 @@
   {% endfor %}
 </table>
 
+<h2>Waiting for LinkedIn acceptance</h2>
+{% for r in waiting %}
+<div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
+{% else %}<p class="muted">None.</p>{% endfor %}
+{% if no_answer %}
+<h3>No answer after 21 days</h3>
+{% for r in no_answer %}
+<div class="pick done"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
+{% endfor %}
+{% endif %}
+
 <h2>Add person</h2>
 <form method="post" action="/people">
   <input name="name" placeholder="Name" required> <input name="org" placeholder="Organization">
   <input name="role" placeholder="Role"> <input name="profile_url" placeholder="Profile URL (stored only)">
   <label><input type="checkbox" name="warm" value="true"> warm lead</label> <button>Add</button>
 </form>
-</body></html>
+{% endblock %}

@@ -73,7 +73,7 @@ class OldSentGone(C2Base):
         self.assertEqual(self.conn.execute("SELECT status FROM daily_picks WHERE id=?", (pick["id"],)).fetchone()[0], "open")
         self.assertNotIn("/sent\"", c.get("/today").text)
         self.assertNotIn("<button>Sent</button>", c.get("/today").text)
-        self.assertNotIn("/sent", c.get("/").text)
+        self.assertNotIn("/sent", c.get("/status").text)
 
 
 class FindEmailRoute(C2Base):
@@ -131,7 +131,7 @@ class LinkedInRoutes(C2Base):
     def test_waiting_section_and_accepted_button(self):
         c = self.made()
         linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1)
-        page = c.get("/today").text
+        page = c.get("/status").text      # the waiting lists live on Status now
         self.assertIn("Waiting for LinkedIn acceptance", page)
         self.assertIn(f"/people/{self.ids['Rob']}/accepted", page)
         r = c.post(f"/people/{self.ids['Rob']}/accepted")
@@ -142,7 +142,7 @@ class LinkedInRoutes(C2Base):
     def test_no_answer_after_21_days(self):
         c = self.made()
         linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1 - timedelta(days=30))
-        page = c.get("/today").text
+        page = c.get("/status").text
         self.assertIn("No answer after 21 days", page)
         self.assertIn("Rob Recruiter", page)
 
@@ -267,5 +267,5 @@ class FinalFixes(C2Base):
         linkedin_flow.mark_requested(self.conn, rob, DAY1)
         linkedin_flow.mark_accepted(self.conn, rob, DAY1)
         page = c.get("/today").text
-        section = page.split("People who connected back", 1)[1].split("Waiting for LinkedIn acceptance", 1)[0]
+        section = page.split("People who connected back", 1)[1].split("Applied jobs", 1)[0]
         self.assertIn(people.linkedin_search_url("Rob Recruiter", "Org S"), section)

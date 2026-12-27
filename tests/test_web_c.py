@@ -100,7 +100,7 @@ class ChainButtons(WebBase):
         r = c.post(f"/orgs/{self.org_a}/chain/start")
         self.assertEqual(r.status_code, 303)
         self.assertEqual(self.conn.execute("SELECT status FROM org_chains").fetchone()[0], "active")
-        page = c.get("/").text
+        page = c.get("/status").text
         self.assertIn("Org A", page)
         self.assertIn("next step: new_contact", page)
         r = c.post(f"/orgs/{self.org_a}/chain/give-up")
@@ -341,7 +341,7 @@ class HostCheck(WebBase):
     def test_foreign_host_refused_on_get_and_post(self):
         c = self.client()
         self.assertEqual(c.get("/today", headers={"Host": "evil.example"}).status_code, 403)
-        self.assertEqual(c.get("/", headers={"Host": "evil.example:80"}).status_code, 403)
+        self.assertEqual(c.get("/status", headers={"Host": "evil.example:80"}).status_code, 403)
         r = c.post(f"/scout/{self.opp}/applied", headers={"Host": "evil.example"})
         self.assertEqual(r.status_code, 403)
         self.assertEqual(self.conn.execute("SELECT status FROM opportunities WHERE id=?", (self.opp,)).fetchone()[0],

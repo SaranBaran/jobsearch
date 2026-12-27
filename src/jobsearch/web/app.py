@@ -17,10 +17,24 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 _EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
 
 
-def _back(path: str, msg: str = "", **extra) -> RedirectResponse:
-    """303 back to a page, with an optional one-line message (shown at the top of the page)."""
-    q = {k: v for k, v in {"msg": msg, **extra}.items() if v}
-    return RedirectResponse(path + ("?" + urlencode(q, doseq=True) if q else ""), status_code=303)
+def _go(path: str, anchor: str = "", msg: str = "", next_href: str = "", next_label: str = "",
+        **extra) -> RedirectResponse:
+    """303 to a page (+ #anchor). A message is only for errors or results that need her attention;
+    next_href/next_label add one link after it (e.g. "Open Today")."""
+    q = {k: v for k, v in {"msg": msg, "next": next_href, "nextlabel": next_label, **extra}.items() if v}
+    return RedirectResponse(path + ("?" + urlencode(q, doseq=True) if q else "") + (f"#{anchor}" if anchor else ""),
+                            status_code=303)
+
+
+def _safe_next(href: str) -> str:
+    """Only a path on this site may be a message's next link (the value arrives in the URL)."""
+    return href if href.startswith("/") and not href.startswith("//") else ""
+
+
+def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx: dict):
+    """Render a page inside base.html: nav highlight + the message box."""
+    ctx = {**ctx, "nav": nav, "msg": msg, "next": _safe_next(next), "nextlabel": nextlabel}
+    return TEMPLATES.TemplateResponse(request, name, ctx)
 
 
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
@@ -97,7 +111,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return out
 
     @app.get("/")
-    def home(request: Request, msg: str = ""):
+    def home():
+        return _go("/today")
+
+    @app.get("/status")
+    def status_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
+        from ..agents import linkedin_flow
         c = conn()
         try:
             ctx = {
@@ -107,15 +126,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 "unmessaged": tracker.unmessaged_contacts(c, 8),
                 "events": tracker.EVENT_TYPES,
                 "chains": _chain_rows(c),
+                "waiting": [_li_row(c, p) for p in linkedin_flow.pending(c, _day())],
+                "no_answer": [_li_row(c, p) for p in linkedin_flow.no_answer(c, _day())],
             }
         finally:
             c.close()
-        ctx["msg"] = msg
-        return TEMPLATES.TemplateResponse(request, "tracker.html", ctx)
+        return _page(request, "tracker.html", "status", msg, next, nextlabel, ctx)
 
     @app.get("/scout")
     def scout_page(request: Request, list: str = "summer", msg: str = "", link: list[str] = Query(default=[]),
-                   pick: int = 0):
+                   pick: int = 0, next: str = "", nextlabel: str = ""):
         # Read-only ranked lists (stage 5). Same scoring as `scout rank`.
         from ..agents import scout
         from ..agents import people_search as ps
@@ -144,15 +164,14 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         from ..agents.people import search_label
         links = [(search_label(u), u) for u in link if u.startswith("https://www.google.com/search?q=")]
-        return TEMPLATES.TemplateResponse(request, "scout.html", {"rows": rows, "lst": lst, "extra": extra,
-                                                                   "msg": msg, "links": links,
-                                                                   "suggest": suggest, "pick": pick})
+        return _page(request, "scout.html", "jobs", msg, next, nextlabel,
+                     {"rows": rows, "lst": lst, "extra": extra, "links": links, "suggest": suggest, "pick": pick})
 
     def _lst(lst: str) -> str:
         return lst if lst in ("summer", "long") else "summer"
 
-    def _scout_back(lst: str, msg: str = "", links=()):
-        return _back("/scout", msg, list=_lst(lst), link=list(links))
+    def _scout_back(lst: str, msg: str = "", links=(), next_href: str = "", next_label: str = ""):
+        return _go("/scout", msg=msg, next_href=next_href, next_label=next_label, list=_lst(lst), link=list(links))
 
     @app.post("/scout/{opp_id}/applied")
     def scout_applied(opp_id: int, list: str = Form("summer")):
@@ -162,7 +181,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             people.mark_applied(c, opp_id, _day())
         finally:
             c.close()
-        return _scout_back(list, "marked applied")
+        return _scout_back(list)        # the row updates in place
 
     @app.post("/scout/{opp_id}/dive")
     def scout_dive(opp_id: int, list: str = Form("summer")):
@@ -182,12 +201,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                     return _scout_back(list, f"{res.reason}. {e}", res.links)
                 ps.save_hits(c, opp_id, hits, _day().isoformat())
                 if hits:
-                    return _back("/scout", f"Suggested people at {o['name']}: pick one", list=_lst(list),
-                                 pick=opp_id)
+                    return _go("/scout", msg=f"Suggested people at {o['name']}: pick one", list=_lst(list), pick=opp_id)
                 return _scout_back(list, f"{res.reason}; the search found nobody either", res.links)
         finally:
             c.close()
-        return _scout_back(list, res.reason, res.links)
+        return _scout_back(list, res.reason, res.links, "/today#step-5", "Open Today")
 
     @app.post("/scout/{opp_id}/add-person")
     def scout_add_person(opp_id: int, name: str = Form(""), role: str = Form(""), url: str = Form(""),
@@ -198,7 +216,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         c = conn()
         try:
             if not people.is_applied(c, opp_id):
-                return _scout_back(list, 'click "I applied" first')
+                return _scout_back(list, 'click "✓ I applied on their site" first')
             try:
                 pid = people.add_found_person(c, opp_id, name, role, url, _pcfg())
             except ValueError as e:
@@ -210,10 +228,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         finally:
             c.close()
         if picked:
-            return _scout_back(list, f"added {name.strip()}: their draft is on Today (Applied jobs)")
+            return _scout_back(list, f"added {name.strip()}: their draft is on Today (Applied jobs)",
+                               next_href="/today#step-5", next_label="Open Today")
         if res.reason == "already picked":
             return _scout_back(list, f"added {name.strip()}. Another person's Dive draft is still open: "
-                                     "skip it on Today, then click Dive deeper again")
+                                     "skip it on Today, then click Dive deeper again",
+                               next_href="/today#step-5", next_label="Open Today")
         return _scout_back(list, f"added {name.strip()}, not drafted: {res.reason}")
 
     @app.post("/scout/{opp_id}/laidlaw")
@@ -234,7 +254,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             chain.start(c, org_id, _day())
         finally:
             c.close()
-        return _back("/")
+        return _go("/status")
 
     @app.post("/orgs/{org_id}/chain/give-up")
     def chain_give_up(org_id: int):
@@ -244,7 +264,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             chain.give_up(c, org_id, _day())
         finally:
             c.close()
-        return _back("/")
+        return _go("/status")
 
     # ---------- People finder: today's 5 + 1 (stage 5b). Nothing is ever sent from here.
     import json
@@ -258,8 +278,23 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _day():
         return today() if today else _date.today()
 
+    def _li_row(c, p):
+        """A LinkedIn-flow person for a list: stored message text, profile link or a Google search link."""
+        from ..agents import people
+        text = ""
+        if p["li_message_path"]:
+            path = _Path(p["li_message_path"]).resolve()
+            if path.parent == _drafts_dir() and path.exists():
+                text = path.read_text(encoding="utf-8", errors="replace")
+        org = c.execute("SELECT name FROM organizations WHERE id = ?", (p["org_id"],)).fetchone() \
+            if p["org_id"] else None
+        url = next((u for u in (p["profile_url"], p["email"]) if u and "linkedin.com/in/" in u.lower()), "")
+        # No direct /in/ link: a Google search for their profile (built, never fetched).
+        search = people.linkedin_search_url(p["name"], org["name"] if org else "")
+        return {"p": p, "org": org["name"] if org else "", "message": text, "url": url, "search": search}
+
     @app.get("/today")
-    def today_page(request: Request, msg: str = ""):
+    def today_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
         from ..agents import people
         c = conn()
         try:
@@ -295,27 +330,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             earlier = [view(r) for r in earlier_rows]
             from ..agents import linkedin_flow
 
-            def li(p):
-                text = ""
-                if p["li_message_path"]:
-                    path = _Path(p["li_message_path"]).resolve()
-                    if path.parent == _drafts_dir() and path.exists():
-                        text = path.read_text(encoding="utf-8", errors="replace")
-                org = c.execute("SELECT name FROM organizations WHERE id = ?", (p["org_id"],)).fetchone() \
-                    if p["org_id"] else None
-                url = next((u for u in (p["profile_url"], p["email"]) if u and "linkedin.com/in/" in u.lower()), "")
-                # No direct /in/ link: a Google search for their profile (built, never fetched).
-                search = people.linkedin_search_url(p["name"], org["name"] if org else "")
-                return {"p": p, "org": org["name"] if org else "", "message": text, "url": url, "search": search}
-            connected = [li(p) for p in linkedin_flow.connected_back(c)]
-            waiting = [li(p) for p in linkedin_flow.pending(c, day)]
-            no_answer = [li(p) for p in linkedin_flow.no_answer(c, day)]
+            connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c)]
         finally:
             c.close()
-        return TEMPLATES.TemplateResponse(request, "today.html",
-                                          {"picks": picks, "dives": dives, "chains": chains, "earlier": earlier,
-                                           "connected": connected, "waiting": waiting, "no_answer": no_answer,
-                                           "day": day.isoformat(), "msg": msg})
+        return _page(request, "today.html", "today", msg, next, nextlabel,
+                     {"picks": picks, "dives": dives, "chains": chains, "earlier": earlier,
+                      "connected": connected, "day": day.isoformat()})
 
     reply_failures: list = []
 
@@ -362,32 +382,32 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         try:
             pick, path = _own_draft(c, pick_id)
             if path is None:
-                return _back("/today", "no open draft for this pick in the drafts folder")
+                return _go("/today", "step-5", "no open draft for this pick in the drafts folder")
             path.write_text(text.replace("\r\n", "\n"), encoding="utf-8")     # new text: the old approval no longer matches
             src = {k: (draft_kw or {})[k] for k in ("facts_path", "profile_path", "templates") if (draft_kw or {}).get(k)}
             rep = reviewer_fix.safe_loop(c, path, check_pages=False, suggest=False, **src)
         finally:
             c.close()
-        return _back("/today", f"saved; review: {rep.verdict}")
+        return _go("/today", "step-5", f"saved; review: {rep.verdict}")
 
     @app.post("/today/{pick_id}/email")
     def today_email(pick_id: int, email: str = Form("")):
         from ..agents import people
         email = email.strip()
         if not _EMAIL.match(email):
-            return _back("/today", "that does not look like an email address")
+            return _go("/today", "step-5", "that does not look like an email address")
         c = conn()
         try:
             pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
             person = c.execute("SELECT * FROM people WHERE id = ?", (pick["person_id"],)).fetchone() if pick else None
             if not person or pick["status"] != "open":
-                return _back("/today", "this pick is no longer open")
+                return _go("/today", "step-5", "this pick is no longer open")
             people.save_email(c, person["id"], email)     # by id; also leaves the LinkedIn flow
             person = c.execute("SELECT * FROM people WHERE id = ?", (person["id"],)).fetchone()
             ok = people._draft_pick(c, pick_id, person, _pcfg(), draft_kw or {}, _day())
         finally:
             c.close()
-        return _back("/today", "email saved; drafted as email" if ok else "email saved; the drafter blocked a new draft")
+        return _go("/today", "step-5", "" if ok else "email saved; the drafter blocked a new draft")
 
     @app.post("/today/{pick_id}/send")
     def today_send(pick_id: int, draft_hash: str = Form("")):
@@ -395,16 +415,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         # draft_hash = the text the page showed; a different file now (or no hash) sends nothing.
         from ..agents import mailer
         if not draft_hash:
-            return _back("/today", "no draft text was shown with this click: reload the page")
+            return _go("/today", "step-5", "no draft text was shown with this click: reload the page")
         c = conn()
         try:
             pick, path = _own_draft(c, pick_id)
             if path is None:
-                return _back("/today", "no open draft for this pick in the drafts folder")
+                return _go("/today", "step-5", "no open draft for this pick in the drafts folder")
             res = mailer.approve_and_send(c, path, today=_day(), expected_hash=draft_hash, **(send_kw or {}))
         finally:
             c.close()
-        return _back("/today", res.reason)
+        return _go("/today", "step-5", res.reason)
 
     @app.post("/today/{pick_id}/find-email")
     def today_find_email(pick_id: int):
@@ -414,19 +434,19 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         try:
             pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
             if not pick or not pick["person_id"] or pick["status"] != "open":
-                return _back("/today", "this pick is no longer open")
+                return _go("/today", "step-5", "this pick is no longer open")
             fetch = fetcher
             if fetch is None:
                 from ..agents.scout_fetch import Fetcher
                 fetch = Fetcher()
             addr = people.look_for_email(c, pick["person_id"], fetch)
             if not addr:
-                return _back("/today", "no email found on the pages we have for them; use LinkedIn")
+                return _go("/today", "step-5", "no email found on the pages we have for them; use LinkedIn")
             person = c.execute("SELECT * FROM people WHERE id = ?", (pick["person_id"],)).fetchone()
             ok = people._draft_pick(c, pick_id, person, _pcfg(), draft_kw or {}, _day())
         finally:
             c.close()
-        return _back("/today", f"found {addr}; drafted as email" if ok else f"found {addr}; the drafter blocked a new draft")
+        return _go("/today", "step-5", "" if ok else f"found {addr}; the drafter blocked a new draft")
 
     @app.post("/today/{pick_id}/requested")
     def today_requested(pick_id: int):
@@ -435,11 +455,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         try:
             pick = c.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
             if not pick or not pick["person_id"] or pick["status"] != "open":
-                return _back("/today", "this pick is no longer open")
+                return _go("/today", "step-5", "this pick is no longer open")
             linkedin_flow.mark_requested(c, pick["person_id"], _day())
         finally:
             c.close()
-        return _back("/today", "request noted; the message waits until they accept")
+        return _go("/today", "step-5")        # the card updates in place
 
     @app.post("/people/{person_id}/accepted")
     def person_accepted(person_id: int):
@@ -448,11 +468,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         try:
             p = c.execute("SELECT li_request_at FROM people WHERE id = ?", (person_id,)).fetchone()
             if not p or not p["li_request_at"]:        # e.g. an email was saved since: no LinkedIn request open
-                return _back("/today", "no LinkedIn request noted for them")
+                return _go("/status", msg="no LinkedIn request noted for them")
             linkedin_flow.mark_accepted(c, person_id, _day())
         finally:
             c.close()
-        return _back("/today")
+        return _go("/today", "step-3")        # their message now waits under "People who connected back"
 
     @app.post("/people/{person_id}/messaged")
     def person_messaged(person_id: int):
@@ -462,17 +482,17 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             p = c.execute("SELECT li_accepted_at, li_request_at, email FROM people WHERE id = ?",
                           (person_id,)).fetchone()
             if not p:
-                return _back("/today", "no such person")
+                return _go("/today", "step-3", "no such person")
             from ..agents import outreach
             if not p["li_request_at"] and outreach.valid_email(p["email"]):
                 # An email pick: it is sent with Approve & send, never logged from the LinkedIn list.
-                return _back("/today", "they have an email: use Approve & send")
+                return _go("/today", "step-3", "they have an email: use Approve & send")
             if not p["li_accepted_at"]:
                 linkedin_flow.mark_accepted(c, person_id, _day())
-            done = linkedin_flow.mark_messaged(c, person_id, _day())
+            linkedin_flow.mark_messaged(c, person_id, _day())
         finally:
             c.close()
-        return _back("/today", "logged as sent" if done else "already logged as sent")
+        return _go("/today", "step-3")        # the row updates in place
 
     @app.post("/today/make")
     def today_make():
@@ -484,7 +504,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             safe_accept_check(c)
         finally:
             c.close()
-        return _back("/today", "; ".join(reply_failures))
+        return _go("/today", "step-1", "; ".join(reply_failures))
 
     @app.post("/today/{pick_id}/{action}")
     def today_action(pick_id: int, action: str):
@@ -494,10 +514,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             if action in ("not-now", "never"):
                 people.skip(c, pick_id, _pcfg(), never=action == "never", today=_day(), draft_kw=draft_kw or {})
             else:
-                return RedirectResponse("/today", status_code=303)
+                return _go("/today", "step-5")
         finally:
             c.close()
-        return RedirectResponse("/today", status_code=303)
+        return _go("/today", "step-5")
 
     @app.post("/people/{person_id}/event")
     def mark(person_id: int, etype: str = Form(...)):
@@ -506,7 +526,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             tracker.record_event(c, etype, person_id=person_id)  # ValueError -> 500 for unknown types
         finally:
             c.close()
-        return RedirectResponse("/", status_code=303)
+        return _go("/status")
 
     @app.post("/people")
     def add_person(name: str = Form(...), org: str = Form(""), role: str = Form(""),
@@ -520,6 +540,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.commit()
         finally:
             c.close()
-        return RedirectResponse("/", status_code=303)
+        return _go("/status")
 
     return app
