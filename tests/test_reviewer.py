@@ -155,6 +155,26 @@ class CoverReview(CoverBase):
         rep = self.review(r.path)
         self.assertEqual((rep.verdict, codes(rep)), ("pass", []))
 
+    def test_llm_why_not_typed(self):
+        # An Auto-filled why names an org that is not in the posting: checked like app text -> not a pass.
+        p = self.posting(tc.CV_JOB + " Join the Mesh Group at Example Lab.")
+        r = self.make(why="I admire the Zorbex Group", why_source="llm", posting_path=p)
+        rec = json.loads(r.path.with_suffix(".facts.json").read_text())
+        self.assertEqual(rec["llm_why"], "I admire the Zorbex Group")
+        self.assertNotIn("why", rec["typed"])
+        rep = self.review(r.path)
+        self.assertNotEqual(rep.verdict, "pass")
+        z = [i for i in rep.blocking if i.token == "Zorbex"]
+        self.assertTrue(z and z[0].fixable)         # app text: the fixer may change it (not her words)
+
+    def test_typed_why_unchanged(self):
+        # Same text typed by her: flagged as before, but marked as her words (not fixable by the app).
+        p = self.posting(tc.CV_JOB + " Join the Mesh Group at Example Lab.")
+        r = self.make(why="I admire the Zorbex Group", why_source="typed", posting_path=p)
+        rep = self.review(r.path)
+        z = [i for i in rep.blocking if i.token == "Zorbex"]
+        self.assertTrue(z and not z[0].fixable)
+
     def test_number_only_in_posting_is_unknown(self):
         p = self.posting(tc.CV_JOB + " The lab has 12 robots.")
         r = self.make(why="Your lab has 12 robots", posting_path=p)

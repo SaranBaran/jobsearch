@@ -130,6 +130,56 @@ class TodayJobs(WebBase):
         self.assertEqual(self.started, [self.item, self.item])      # failed -> making again keeps the stored why
         self.assertEqual(self.conn.execute("SELECT why FROM rundown_items").fetchone()[0], "x")
 
+    def client_chat(self, chat_fn):
+        from fastapi.testclient import TestClient
+        from jobsearch.web.app import create_app
+        from tests.test_people_score import CFG
+        app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: date(2027, 1, 4),
+                         allowed_hosts=("testserver",), packet_runner=self.runner(), chat_fn=chat_fn,
+                         discover=lambda conn, org: None, rundown_pick=lambda conn, day: [],
+                         reply_scan=lambda wanted: set())
+        return TestClient(app, follow_redirects=False)
+
+    def stored(self):
+        return tuple(self.conn.execute("SELECT why, why_source FROM rundown_items WHERE id=?", (self.item,)).fetchone())
+
+    def test_autofill_stores_llm_text_and_prefills(self):
+        c = self.client_chat(lambda messages: " I like the research at Org A. ")
+        r = c.post(f"/today/job/{self.item}/autofill")
+        self.assertEqual(r.headers["location"], f"/today#job-{self.item}")
+        self.assertEqual(self.stored(), ("I like the research at Org A.", "llm"))
+        page = c.get("/today").text
+        self.assertIn("I like the research at Org A.</textarea>", page)
+        self.assertIn(f'/today/job/{self.item}/autofill', page)
+
+    def test_autofill_without_llm(self):
+        import httpx
+
+        def down(messages):
+            raise httpx.ConnectError("refused")
+        r = self.client_chat(down).post(f"/today/job/{self.item}/autofill")
+        self.assertIn("Auto-fill+needs+the+local+model+%28Ollama%29+running%3B+type+it+instead.", r.headers["location"])
+        self.assertEqual(self.stored(), (None, None))
+
+    def test_autofill_refuses_remote_model(self):
+        called = []
+        c = self.client_chat(lambda m: called.append(1) or "x")
+        with mock.patch.dict("jobsearch.config.settings", {"llm": {"base_url": "https://api.example.com/v1"}}):
+            c.post(f"/today/job/{self.item}/autofill")
+        self.assertEqual((called, self.stored()), ([], (None, None)))
+
+    def test_edit_makes_typed(self):
+        c = self.client_chat(lambda m: "I like Org A.")
+        c.post(f"/today/job/{self.item}/autofill")
+        c.post(f"/today/job/{self.item}/approve", data={"why": "I like Org A a lot.", "why_source": "llm"})
+        self.assertEqual(self.stored(), ("I like Org A a lot.", "typed"))
+
+    def test_unedited_llm_stays_llm(self):
+        c = self.client_chat(lambda m: "I like Org A.")
+        c.post(f"/today/job/{self.item}/autofill")
+        c.post(f"/today/job/{self.item}/approve", data={"why": "I like Org A.", "why_source": "typed"})
+        self.assertEqual(self.stored(), ("I like Org A.", "llm"))
+
     def test_web_skip(self):
         self.client_with(self.runner()).post(f"/today/job/{self.item}/skip")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "skipped")

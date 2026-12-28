@@ -42,6 +42,8 @@ class Item:
     packet_name: str | None
     error: str | None
     first_shown: str
+    why: str | None = None          # the Why box text (typed or Auto-filled)
+    why_source: str | None = None   # 'typed' | 'llm' | None
 
 
 def settings_from(profile: dict) -> dict:
@@ -180,7 +182,8 @@ def _item(r: sqlite3.Row, day: date, why: dict | None = None) -> Item:
                 org=r["org"] or "", title=r["title"] or "", location=r["location"] or "", url=r["url"] or "",
                 deadline=r["deadline"], due_days=_due_days(r["deadline"], day),
                 why_fit=(why or {}).get(r["id"]) or r["llm_why"] or r["track"] or "",
-                packet_name=r["packet_name"], error=r["error"], first_shown=r["first_shown"])
+                packet_name=r["packet_name"], error=r["error"], first_shown=r["first_shown"],
+                why=r["why"], why_source=r["why_source"])
 
 
 def _stale(r: sqlite3.Row, day: date) -> bool:

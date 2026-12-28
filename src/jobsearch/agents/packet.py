@@ -66,9 +66,9 @@ def _make_cv(*, job_text, name, kind, track, **_) -> Path:
     return out
 
 
-def _make_cover(*, job_text, name, org, position, why, laidlaw, conn, **_) -> Path:
+def _make_cover(*, job_text, name, org, position, why, why_source=None, laidlaw, conn, **_) -> Path:
     out = ROOT / settings["cover"].get("out_dir", "data/covers") / f"{name}.docx"
-    r = coverletter.make(job_text, out, org=org, position=position, why=why, to="Hiring Committee",
+    r = coverletter.make(job_text, out, org=org, position=position, why=why, why_source=why_source, to="Hiring Committee",
                          conn=conn, posting_path=_save_posting(job_text, name), laidlaw=laidlaw)
     return r.path
 
@@ -93,7 +93,7 @@ def _fetch_text(conn, opp, fetcher) -> str:
 
 def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=None,
          makers: dict | None = None) -> Result:
-    """Build the CV and letter for one saved job and review them. `why_source` is kept for Task 7."""
+    """Build the CV and letter for one saved job and review them. `why_source` ('typed' | 'llm') goes to the letter."""
     m = {"cv": _make_cv, "cover": _make_cover, "review": _review, **(makers or {})}
     opp = conn.execute("SELECT o.*, g.name AS org_name FROM opportunities o "
                        "LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?", (opp_id,)).fetchone()
@@ -118,7 +118,7 @@ def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=
             cv = e.path
             extra = [f"CV is {e.pages} pages: edit the plan ({e.plan}) and remake."]
         cover = m["cover"](job_text=text, name=name, org=opp["org_name"] or "", position=opp["title"] or "",
-                           why=why, laidlaw=laidlaw, conn=conn)
+                           why=why, why_source=why_source, laidlaw=laidlaw, conn=conn)
         reports = m["review"](conn=conn, name=name, cv=cv, cover=cover)
     except (tailor.TailorError, coverletter.CoverError, facts.FactBankError, reviewer.ReviewError,
             scout_fetch.FetchError) as e:

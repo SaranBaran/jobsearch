@@ -285,8 +285,11 @@ def sources(conn, rec: dict, kind: str, *, facts_path: Path | None = None, profi
 
 def _typed_text(rec: dict) -> str:
     vals = []
-    for d in (rec.get("typed") or {}, {k: v for k, v in (rec.get("inputs") or {}).items()
-                                       if k in ("why", "point", "relate", "when", "suggestions")}):
+    inputs = rec.get("inputs") or {}
+    # An app-written (Auto-filled) why is not her typing: its words get checked like any app text.
+    skip = {"why"} if inputs.get("why_source") == "llm" else set()
+    for d in (rec.get("typed") or {}, {k: v for k, v in inputs.items()
+                                       if k in ("why", "point", "relate", "when", "suggestions") and k not in skip}):
         for v in d.values():
             vals += v if isinstance(v, list) else [v]
     return "\n".join(str(v) for v in vals if v)

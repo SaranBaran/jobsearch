@@ -43,7 +43,7 @@ def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, discover=None, packet_runner=None, rundown_pick=None,
-               reply_scan=None) -> FastAPI:
+               reply_scan=None, chat_fn=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -58,7 +58,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     rundown_pick: "Start today"'s job pick, called as rundown_pick(conn, day) (default: rundown.pick with the scout
     profile and settings; tests pass a no-op). reply_scan: the Gmail replies check for step 2, called as
     reply_scan({address: since}) -> set of addresses (default: one read-only IMAP login).
-    allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
+    chat_fn: the local model call for the Why box's Auto-fill, called as chat_fn(messages) (default: llm.chat;
+    tests pass a fake). allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
     extra_hosts = {h.lower() for h in (allowed_hosts or ())}
@@ -353,11 +354,47 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def job_approve(item_id: int, why: str = Form(""), why_source: str = Form("")):
         c = conn()
         try:
-            _start(c, item_id, why.strip(), why_source if why_source in ("typed", "llm") else
-                   ("typed" if why.strip() else None))
+            why = why.strip()
+            # Her text is 'llm' only if it is exactly the stored Auto-fill; any edit makes it hers ('typed').
+            # The form's why_source field is ignored.
+            r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+            same = bool(r and why and r["why_source"] == "llm" and r["why"] == why)
+            _start(c, item_id, why, "llm" if same else ("typed" if why else None))
         finally:
             c.close()
         return _jobs_back()
+
+    @app.post("/today/job/{item_id}/autofill")
+    def job_autofill(item_id: int):
+        """Suggest a 'Why this job?' sentence with the LOCAL model only; nothing changes if it can't run."""
+        import httpx
+        from .. import llm
+        from ..config import ROOT, settings
+        c = conn()
+        try:
+            r = c.execute("SELECT i.status, o.title, o.posting_text, g.name AS org FROM rundown_items i "
+                          "JOIN opportunities o ON o.id = i.opportunity_id "
+                          "LEFT JOIN organizations g ON g.id = o.org_id WHERE i.id = ?", (item_id,)).fetchone()
+            if not r or r["status"] not in ("shown", "failed"):
+                return _go("/today", f"job-{item_id}")
+            host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
+            if host not in ("localhost", "127.0.0.1"):
+                return _go("/today", f"job-{item_id}", "Auto-fill only uses a model running on this computer; type it instead.")
+            prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
+            posting = f"{r['org'] or ''}: {r['title'] or ''}\n\n{(r['posting_text'] or '')[:6000]}"
+            try:
+                text = (chat_fn or llm.chat)([{"role": "system", "content": prompt},
+                                              {"role": "user", "content": posting}])
+            except (httpx.HTTPError, llm.LLMUnavailable, OSError):
+                return _go("/today", f"job-{item_id}", "Auto-fill needs the local model (Ollama) running; type it instead.")
+            text = " ".join((text or "").split()).strip("\"' ")
+            if not text:
+                return _go("/today", f"job-{item_id}", "Auto-fill needs the local model (Ollama) running; type it instead.")
+            c.execute("UPDATE rundown_items SET why = ?, why_source = 'llm' WHERE id = ?", (text, item_id))
+            c.commit()
+        finally:
+            c.close()
+        return _go("/today", f"job-{item_id}")
 
     @app.post("/today/job/{item_id}/retry")
     def job_retry(item_id: int):
