@@ -17,7 +17,7 @@ from . import packet, people, scout
 DEFAULTS = {
     "season": [{"until": "02-28", "summer": 7, "long": 3},
                {"until": "04-30", "summer": 4, "long": 6},
-               {"until": "12-31", "summer": 0, "long": 10}],
+               {"until": "08-31", "summer": 0, "long": 10}],
     "target_share": {"summer": 0.5, "long": 0.4},
     "min_fit": 0.3,
     "deadline_days": 14,
@@ -60,13 +60,14 @@ def settings_from(profile: dict) -> dict:
 
 
 def season_counts(day: date, rcfg: dict) -> tuple[int, int]:
-    """(summer, long) places for `day`: the first season row whose `until` (MM-DD) is on or after the day."""
+    """(summer, long) places for `day`: the first season row whose `until` (MM-DD) is on or after the day.
+    The season is a yearly cycle, so a date after the last row's `until` wraps to the first row."""
     rows = (rcfg or {}).get("season") or DEFAULTS["season"]
     md = f"{day.month:02d}-{day.day:02d}"
     for r in rows:
         if md <= str(r["until"]):
             return int(r["summer"]), int(r["long"])
-    return int(rows[-1]["summer"]), int(rows[-1]["long"])      # past the last row: keep the last split
+    return int(rows[0]["summer"]), int(rows[0]["long"])        # past the last row: the year wraps to the first
 
 
 def target_split(n: int, share: float) -> tuple[int, int]:
@@ -132,10 +133,9 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
             due = _due_days(r.deadline, day)
             if due is not None and due < 0:
                 continue                                     # deadline passed
-            soon = due is not None and due <= rcfg["deadline_days"]
-            keep.append((not soon, due if soon else 0, -r.final, r.id, r))
-        keep.sort(key=lambda x: x[:4])
-        ranked[L] = [x[4] for x in keep]
+            keep.append(r)
+        # Selection is by score only; a near deadline only reorders the rows already chosen (_sorted).
+        ranked[L] = sorted(keep, key=lambda r: (-r.final, r.id))
 
     def choose(L, total, pool):
         """The rows list L takes to reach `total` places (carried rows already count)."""

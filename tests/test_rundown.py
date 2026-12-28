@@ -109,6 +109,9 @@ class PickTest(unittest.TestCase):
         self.assertEqual(rundown.season_counts(date(2027, 2, 28), rc), (7, 3))
         self.assertEqual(rundown.season_counts(date(2027, 3, 1), rc), (4, 6))
         self.assertEqual(rundown.season_counts(date(2027, 5, 2), rc), (0, 10))
+        self.assertEqual(rundown.season_counts(date(2027, 8, 31), rc), (0, 10))
+        self.assertEqual(rundown.season_counts(date(2027, 9, 1), rc), (7, 3))
+        self.assertEqual(rundown.season_counts(date(2026, 12, 28), rc), (7, 3))
 
     def test_settings_merge_over_defaults(self):
         rc = rundown.settings_from({"rundown": {"min_fit": 0.5, "target_share": {"long": 0.2}}})
@@ -244,6 +247,22 @@ class PickTest(unittest.TestCase):
         self.assertEqual([i.opportunity_id for i in rundown.items(self.conn, day2)["decide"]], [ok])
         # The rows themselves are untouched.
         self.assertEqual(self.conn.execute("SELECT count(*) FROM rundown_items WHERE status='shown'").fetchone()[0], 4)
+
+    def test_selection_by_score_not_deadline(self):
+        day = date(2027, 1, 10)
+        for i in range(10):
+            self.add("summer", "target", final=0.9 - i * 0.01)
+        low = self.add("summer", "target", final=0.31, deadline=(day + timedelta(days=3)).isoformat())
+        got = self.pick(day)
+        self.assertNotIn(low, [i.opportunity_id for i in got])
+
+    def test_due_soon_picked_row_sorts_first(self):
+        day = date(2027, 1, 10)
+        for i in range(5):
+            self.add("summer", "target", final=0.9 - i * 0.01)
+        due = self.add("summer", "target", final=0.6, deadline=(day + timedelta(days=3)).isoformat())
+        got = self.pick(day)
+        self.assertEqual(got[0].opportunity_id, due)
 
     def test_due_days_counts_from_day(self):
         day = date(2027, 1, 10)
