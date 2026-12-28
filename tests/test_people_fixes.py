@@ -119,7 +119,7 @@ class I6EarlierOpenPicksShown(TodayBase):
         c = TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1 + timedelta(days=1),
                                          allowed_hosts=("testserver",)))
         r = c.get("/today")
-        self.assertIn("Still open from earlier days", r.text)
+        self.assertIn("Still open from earlier", r.text)
         first = self.conn.execute("SELECT id FROM daily_picks WHERE slot=1").fetchone()[0]
         self.assertIn(f"/today/{first}/not-now", r.text)
         self.assertNotIn(f"/today/{first}/sent", r.text)

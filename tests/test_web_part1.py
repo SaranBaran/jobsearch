@@ -30,9 +30,15 @@ class NavAndRedirects(WebBase):
         self.assertNotIn(">I applied<", body)
 
     def test_message_carries_next_link(self):
-        body = self.client().get("/today?msg=x&next=/scout&nextlabel=Open%20jobs").text
-        self.assertIn("x", body)
+        body = self.client().get("/today?msg=Zebra%20note%2042&next=/scout&nextlabel=Open%20jobs").text
+        self.assertIn("Zebra note 42", body)
         self.assertIn('<a href="/scout">Open jobs</a>', body)
+
+    def test_safe_next_refuses_backslash(self):
+        from jobsearch.web.app import _safe_next
+        self.assertEqual(_safe_next("/\\evil.example"), "")
+        self.assertEqual(_safe_next("//evil.example"), "")
+        self.assertEqual(_safe_next("/today#step-4"), "/today#step-4")
 
     def test_status_shows_waiting_lists(self):
         pid = tracker.upsert_person(self.conn, "Waiting Wendy", self.org_a)
@@ -79,7 +85,8 @@ class TodayJobs(WebBase):
         from tests.test_people_score import CFG
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: date(2027, 1, 4),
                          allowed_hosts=("testserver",), packet_runner=runner, people_search=search,
-                         discover=lambda conn, org: None)
+                         discover=lambda conn, org: None, rundown_pick=lambda conn, day: [],
+                         reply_scan=lambda wanted: set())
         return TestClient(app, follow_redirects=False)
 
     def test_web_approve_twice_starts_once(self):
@@ -188,7 +195,8 @@ class TodayJobs(WebBase):
     def _default_runner_client(self):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
-        app = create_app(self.db_path, draft_kw=self.kw, today=lambda: date(2027, 1, 4), allowed_hosts=("testserver",))
+        app = create_app(self.db_path, draft_kw=self.kw, today=lambda: date(2027, 1, 4), allowed_hosts=("testserver",),
+                         rundown_pick=lambda conn, day: [], reply_scan=lambda wanted: set())
         return app, TestClient(app, follow_redirects=False)
 
     def test_default_runner_makes_packet_in_thread(self):
@@ -210,6 +218,152 @@ class TodayJobs(WebBase):
         row = self.conn.execute("SELECT status, error FROM rundown_items").fetchone()
         self.assertEqual(row["status"], "failed")
         self.assertIn("RuntimeError", row["error"])
+
+
+class TodaySteps(WebBase):
+    """The five-step Today page, Start today, replies and the one-person-once rule."""
+    DAY = date(2027, 1, 4)
+
+    def client_with(self, scan=None, accept=None, reply=None, pick=None):
+        from fastapi.testclient import TestClient
+        from jobsearch.web.app import create_app
+        from tests.test_people_score import CFG
+        app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: self.DAY,
+                         allowed_hosts=("testserver",), reply_check=reply or self.reply,
+                         accept_check=accept or (lambda conn, today: []),
+                         rundown_pick=pick or (lambda conn, day: []), reply_scan=scan or (lambda wanted: set()))
+        return TestClient(app, follow_redirects=False)
+
+    def step(self, body, n):
+        """The HTML of one step section."""
+        start = body.index(f'<section id="step-{n}"')
+        return body[start:body.index("</section>", start)]
+
+    def connected(self, name, message="Hello there, thanks for connecting."):
+        pid = tracker.upsert_person(self.conn, name, self.org_a)
+        path = Path(self.kw["out_dir"])
+        path.mkdir(parents=True, exist_ok=True)
+        (path / f"{pid}.txt").write_text(message, encoding="utf-8")
+        self.conn.execute("UPDATE people SET li_request_at=?, li_accepted_at=?, li_message_path=? WHERE id=?",
+                          ("2027-01-01", "2027-01-03", str(path / f"{pid}.txt"), pid))
+        self.conn.commit()
+        return pid
+
+    def test_steps_in_order(self):
+        body = self.client_with().get("/today").text
+        at = [body.index(f'id="step-{n}"') for n in range(1, 6)]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("Auto-submit isn't built yet.", self.step(body, 1))
+        self.assertIn("Start today", body)
+
+    def test_empty_step_collapses(self):
+        body = self.client_with().get("/today").text
+        s2 = self.step(body, 2)
+        self.assertIn("No replies waiting ✓", s2)
+        self.assertNotIn("<form", s2)
+        self.assertIn("No new connections ✓", self.step(body, 3))
+        self.assertIn("No jobs yet — click Start today", self.step(body, 4))
+        self.assertIn("No people for today ✓", self.step(body, 5))
+
+    def test_start_today_with_failing_gmail(self):
+        ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
+        tracker.record_event(self.conn, "sent", person_id=ann, at=date(2027, 1, 1))
+        self.conn.commit()
+
+        def boom(*a):
+            raise OSError("down")
+        picked = []
+        c = self.client_with(scan=boom, accept=boom, reply=boom, pick=lambda conn, day: picked.append(day) or [])
+        r = c.post("/today/start")
+        self.assertEqual(r.status_code, 303)
+        self.assertTrue(r.headers["location"].startswith("/today?msg="))
+        self.assertTrue(r.headers["location"].endswith("#step-1"))
+        self.assertIn("Gmail+check+failed%3A+OSError", r.headers["location"])
+        self.assertEqual(picked, [self.DAY])
+        body = c.get("/today").text
+        for n in range(1, 6):
+            self.assertIn(f'id="step-{n}"', body)
+        self.assertIn("Gmail check failed: OSError", self.step(body, 2))
+        self.assertNotIn("down", self.step(body, 2))
+
+    def test_start_today_rundown_error_is_a_line(self):
+        def boom(conn, day):
+            raise ValueError("bad profile")
+        r = self.client_with(pick=boom).post("/today/start")
+        self.assertIn("Job+list+failed%3A+ValueError", r.headers["location"])
+
+    def test_old_make_route_still_works(self):
+        r = self.client_with().post("/today/make")
+        self.assertEqual(r.status_code, 303)
+        self.assertTrue(r.headers["location"].endswith("#step-1"))
+        self.assertTrue(self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0] > 0)
+
+    def test_person_shown_once(self):
+        pid = self.connected("Zed Unique")
+        self.conn.execute("INSERT INTO daily_picks (date, slot, kind, person_id, org_id, purpose) "
+                          "VALUES (?, 200, 'person', ?, ?, 'chain')", (self.DAY.isoformat(), pid, self.org_a))
+        self.conn.commit()
+        body = self.client_with().get("/today").text
+        self.assertEqual(body.count("Zed Unique"), 1)
+        self.assertIn("Zed Unique", self.step(body, 3))
+
+    def test_copy_button_present(self):
+        pid = self.connected("Cora Copy")
+        s3 = self.step(self.client_with().get("/today").text, 3)
+        self.assertIn(f'data-copy="msg-{pid}"', s3)
+        self.assertIn(f'id="msg-{pid}"', s3)
+        self.assertIn("navigator.clipboard.writeText", s3)
+        self.assertIn("✓ I sent it on LinkedIn", s3)
+
+    def test_reply_row_and_buttons(self):
+        from jobsearch.agents import replies
+        ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
+        replies.add_manual(self.conn, ann, self.DAY)
+        self.conn.execute("UPDATE reply_hits SET source='gmail'")
+        self.conn.commit()
+        c = self.client_with()
+        s2 = self.step(c.get("/today").text, 2)
+        self.assertIn("Ann Example", s2)
+        self.assertIn("replied by email", s2)
+        self.assertIn("https://mail.google.com/mail/u/0/#search/from%3Aann%40example.org", s2)
+        hit = replies.open_hits(self.conn)[0]["id"]
+        r = c.post(f"/replies/{hit}/answered")
+        self.assertEqual(r.headers["location"], "/today#step-2")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type='replied'").fetchone()[0], 1)
+        s2 = self.step(c.get("/today").text, 2)
+        self.assertIn("No replies waiting ✓", s2)
+        self.assertIn("Done today (1)", s2)
+
+    def test_dismiss_route(self):
+        from jobsearch.agents import replies
+        ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
+        replies.add_manual(self.conn, ann, self.DAY)
+        r = self.client_with().post(f"/replies/{replies.open_hits(self.conn)[0]['id']}/dismiss")
+        self.assertEqual(r.headers["location"], "/today#step-2")
+        self.assertEqual(replies.open_hits(self.conn), [])
+
+    def test_they_replied_button_on_status(self):
+        pid = tracker.upsert_person(self.conn, "Tess Tracker", self.org_a)
+        self.conn.commit()
+        c = self.client_with()
+        self.assertIn(f'action="/people/{pid}/replied"', c.get("/status").text)
+        r = c.post(f"/people/{pid}/replied")
+        self.assertEqual(r.headers["location"], "/status")
+        self.assertIn("Tess Tracker", self.step(c.get("/today").text, 2))
+
+    def test_jobs_done_fold(self):
+        item = self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
+                                 "VALUES (?, 'summer', 'target', ?)", (self.opp, self.DAY.isoformat())).lastrowid
+        self.conn.commit()
+        c = self.client_with()
+        s4 = self.step(c.get("/today").text, 4)
+        self.assertIn("Jobs (1 today)", s4)
+        self.assertIn("4a Decide", s4)
+        self.assertIn("The app doesn't apply for you here.", s4)
+        c.post(f"/today/job/{item}/skip")
+        s4 = self.step(c.get("/today").text, 4)
+        self.assertIn("Done today (1)", s4)
+        self.assertNotIn(f"/today/job/{item}/approve", s4)
 
 
 if __name__ == "__main__":

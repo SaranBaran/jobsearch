@@ -31,7 +31,8 @@ class WebBase(TodayBase):
         send_kw = {"smtp_factory": lambda: FakeSMTP(), "password_fn": lambda a: "pw", "sender": SENDER,
                    "signature": "Sig", "signature_html": "", "reply_to": [], "bcc": ""}
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: day,
-                         send_kw=send_kw, reply_check=reply or self.reply, allowed_hosts=allowed_hosts)
+                         send_kw=send_kw, reply_check=reply or self.reply, allowed_hosts=allowed_hosts,
+                         rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set())
         return TestClient(app, follow_redirects=False)
 
     def shown_hash(self, c, pick_id):
@@ -116,7 +117,7 @@ class ChainButtons(WebBase):
         self.assertIsNotNone(row)
         self.assertGreaterEqual(row["slot"], people.CHAIN_SLOT_BASE)
         self.assertEqual(row["org_id"], self.org_a)
-        self.assertIn("Chain steps due", c.get("/today").text)
+        self.assertIn("Follow-ups due", c.get("/today").text)
         c.post("/today/make")                                   # again: still one open chain pick
         self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks WHERE purpose='chain'").fetchone()[0], 1)
 
@@ -273,9 +274,10 @@ class TodayButtons(WebBase):
         self.conn.commit()
         c = self.make()
         page = c.get("/today").text
-        self.assertIn("Today's people", page)
-        self.assertIn("Applied jobs: Dive Deeper", page)
-        self.assertIn("Chain steps due", page)
+        self.assertIn("5. People", page)
+        self.assertIn("New people", page)
+        self.assertNotIn("From Dive deeper", page)    # empty sub-groups collapse (no dive or chain picks here)
+        self.assertNotIn("Follow-ups due", page)
         self.assertIn(">Profile<", page)        # Rob's direct linkedin.com/in link
 
 

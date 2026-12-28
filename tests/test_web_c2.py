@@ -39,7 +39,8 @@ class C2Base(WebBase):
                    "signature": "Sig", "signature_html": "", "reply_to": [], "bcc": ""}
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: day, send_kw=send_kw,
                          reply_check=self.reply, accept_check=accept or (lambda conn, today: []),
-                         fetcher=fetcher, allowed_hosts=("testserver",))
+                         fetcher=fetcher, allowed_hosts=("testserver",),
+                         rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set())
         return TestClient(app, follow_redirects=False)
 
     def pick_of(self, name):
@@ -153,7 +154,7 @@ class LinkedInRoutes(C2Base):
         linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1)
         linkedin_flow.mark_accepted(self.conn, self.ids["Rob"], DAY1)
         page = c.get("/today").text
-        self.assertIn("People who connected back", page)
+        self.assertIn("3. New connections", page)
         self.assertIn("https://www.linkedin.com/in/rob", page)
         self.assertIn("<textarea readonly", page)
         self.assertIn(msg.splitlines()[0].replace("&", "&amp;")[:20] if msg.strip() else "x", page)
@@ -267,5 +268,5 @@ class FinalFixes(C2Base):
         linkedin_flow.mark_requested(self.conn, rob, DAY1)
         linkedin_flow.mark_accepted(self.conn, rob, DAY1)
         page = c.get("/today").text
-        section = page.split("People who connected back", 1)[1].split("Applied jobs", 1)[0]
+        section = page.split('id="step-3"', 1)[1].split('id="step-4"', 1)[0]
         self.assertIn(people.linkedin_search_url("Rob Recruiter", "Org S"), section)

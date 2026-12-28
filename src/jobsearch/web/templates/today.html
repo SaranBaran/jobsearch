@@ -29,7 +29,7 @@
   {% endif %}
   {% if x.row.status == 'open' and x.person and not x.is_email %}
     <form class="inline" method="post" action="/today/{{ x.row.id }}/find-email"><button>Look for email</button></form>
-    {% if x.person.li_request_at %}<div>Request sent on {{ x.person.li_request_at }}, waiting for them to accept. Your message appears under “People who connected back”.</div>
+    {% if x.person.li_request_at %}<div>Request sent on {{ x.person.li_request_at }}, waiting for them to accept. Your message appears in step 3, New connections, once they accept.</div>
     {% else %}<form class="inline" method="post" action="/today/{{ x.row.id }}/requested"><button>I sent the connection request</button></form>{% endif %}
   {% endif %}
   {% if x.row.status == 'open' and x.person and not x.person.email %}
@@ -45,66 +45,135 @@
   {% endif %}
 </div>
 {% endmacro %}
+{% macro job_head(it) %}
+  <b>{{ it.title }}</b> · {{ it.org }}{% if it.location %} <span class="muted">· {{ it.location }}</span>{% endif %}
+  {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
+  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
+{% endmacro %}
+{% set lists = [('summer', 'Summer'), ('long', 'Long-term')] %}
+{% set s2, s3, s4, s5 = steps[2], steps[3], steps[4], steps[5] %}
 <h1>Today · {{ day }}</h1>
-<p class="note">Nothing here is sent by the app, except one email at a time when you click “Approve &amp; send”.
-Email people with a found address; for the rest, send a LinkedIn connection request (no note), click “I sent the
-connection request”, and send the stored message from “People who connected back” once they accept.
-Tags are for you only and never appear in a draft.</p>
-<section id="step-4">
-<h2>Decide</h2>
-{% for it in jobs.decide %}
-<div class="pick"><b>{{ it.org }}</b> · {{ it.title }} <span class="muted">{{ it.location }} · {{ it.list }}</span>
-  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Posting</a>{% endif %}
-  {% if it.due_days is not none and it.due_days <= 14 %}<span class="tag">due in {{ it.due_days }} days</span>{% endif %}
+<p class="muted">Go top to bottom. Nothing here is sent by the app, except one email at a time when you click
+“Approve &amp; send”.</p>
+{% if not made %}
+  <form method="post" action="/today/start"><button>Start today</button></form>
+{% endif %}
+
+<section id="step-1" class="step">
+<h2>1. Applied for you (0)</h2>
+<p class="empty">Auto-submit isn't built yet.</p>
+</section>
+
+<section id="step-2" class="step">
+<h2>2. Replied to you ({{ s2.rows|length }})</h2>
+{% for n in s2.notes %}<p class="warn">{{ n }}</p>{% endfor %}
+{% if not s2.rows and not s2.notes %}<p class="empty">No replies waiting ✓</p>{% endif %}
+{% for r in s2.rows %}
+<div class="pick" id="reply-{{ r.h.id }}"><b>{{ r.h.name }}</b> · {{ r.h.org or '-' }} ·
+  <span class="muted">{{ 'replied by email' if r.h.source == 'gmail' else 'you noted they replied' }}</span>
+  {% if r.gmail %}<a href="{{ r.gmail }}" target="_blank" rel="noopener">Open in Gmail</a>{% endif %}
+  <div>
+  <form class="inline" method="post" action="/replies/{{ r.h.id }}/answered"><button>✓ I answered</button></form>
+  <form class="inline" method="post" action="/replies/{{ r.h.id }}/dismiss"><button>Not a reply</button></form>
+  </div>
+</div>
+{% endfor %}
+{% if s2.done %}<details class="done"><summary>Done today ({{ s2.done|length }})</summary>
+  {% for h in s2.done %}<div>{{ h.name }} · {{ h.org or '-' }} · <span class="muted">{{ 'answered' if h.answered_at else 'not a reply' }}</span></div>{% endfor %}
+</details>{% endif %}
+</section>
+
+<section id="step-3" class="step">
+<h2>3. New connections ({{ s3.rows|length }})</h2>
+{% for n in s3.notes %}<p class="warn">{{ n }}</p>{% endfor %}
+{% if not s3.rows and not s3.notes %}<p class="empty">No new connections ✓</p>{% endif %}
+{% for r in s3.rows %}
+<div class="pick" id="conn-{{ r.p.id }}"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>
+  {% else %}<a href="{{ r.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
+  <textarea readonly id="msg-{{ r.p.id }}">{{ r.message }}</textarea>
+  <button type="button" data-copy="msg-{{ r.p.id }}">Copy message</button>
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button>✓ I sent it on LinkedIn</button></form>
+</div>
+{% endfor %}
+{% if s3.rows %}
+<script>
+  // The only script on the site: copy a stored message to the clipboard (you paste it into LinkedIn yourself).
+  document.querySelectorAll("button[data-copy]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      navigator.clipboard.writeText(document.getElementById(b.dataset.copy).value).then(function () {
+        b.textContent = "Copied ✓";
+      });
+    });
+  });
+</script>
+{% endif %}
+{% if s3.done %}<details class="done"><summary>Done today ({{ s3.done|length }})</summary>
+  {% for p in s3.done %}<div>{{ p.name }} · {{ p.org or '-' }} · <span class="muted">message sent</span></div>{% endfor %}
+</details>{% endif %}
+</section>
+
+<section id="step-4" class="step">
+<h2>4. Jobs ({{ s4.count }} today)</h2>
+{% if s4.count == 0 %}
+<p class="empty">{{ 'No jobs waiting ✓' if made or s4.done else 'No jobs yet — click Start today' }}</p>
+{% else %}
+<p class="muted">The app doesn't apply for you here. Click this after you submit on the company's site.</p>
+<h3>4a Decide ({{ jobs.decide|length + jobs.making|length }})</h3>
+{% if not jobs.decide and not jobs.making %}<p class="empty">Nothing to decide ✓</p>{% endif %}
+{% for key, label in lists %}
+{% set dec = jobs.decide|selectattr('list', 'equalto', key)|list %}
+{% set mk = jobs.making|selectattr('list', 'equalto', key)|list %}
+{% if dec or mk %}<h4>{{ label }}</h4>{% endif %}
+{% for it in dec %}
+<div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
   <div class="muted">{{ it.why_fit }}</div>
   <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
     <textarea name="why" placeholder="One or two sentences, in your words (optional)"></textarea></label>
     <button>Approve</button></form>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>
-{% else %}<p class="muted">Nothing to decide.</p>{% endfor %}
-{% for it in jobs.making %}
-<div class="pick"><b>{{ it.org }}</b> · {{ it.title }}
+{% endfor %}
+{% for it in mk %}
+<div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
   {% if it.status == 'making' %}<div class="muted">Making CV + letter…</div>
   {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
-    {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Posting</a>{% endif %}
     <form class="inline" method="post" action="/today/job/{{ it.id }}/retry"><button>Try again</button></form>{% endif %}
 </div>
 {% endfor %}
-<h2>You submit these</h2>
-<p class="muted">The app doesn't apply for you here. Click this after you submit on the company's site.</p>
-{% for it in jobs.submit %}
-<div class="pick"><b>{{ it.org }}</b> · {{ it.title }}
-  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Posting</a>{% endif %}
+{% endfor %}
+<h3>4b You submit these ({{ jobs.submit|length }})</h3>
+{% if not jobs.submit %}<p class="empty">Nothing ready yet ✓</p>{% endif %}
+{% for key, label in lists %}
+{% set sub = jobs.submit|selectattr('list', 'equalto', key)|list %}
+{% if sub %}<h4>{{ label }}</h4>{% endif %}
+{% for it in sub %}
+<div class="pick" id="job-{{ it.id }}"><b>{{ it.title }}</b> · {{ it.org }}
+  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
   <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
-  {% if it.status == 'ready' %}<div>Checked: passed.</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>{% endif %}
+  {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>{% endif %}
   <form method="post" action="/today/job/{{ it.id }}/applied">
     <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>
     <button>✓ I applied on their site</button></form>
 </div>
-{% else %}<p class="muted">Nothing waiting.</p>{% endfor %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% if s4.done %}<details class="done"><summary>Done today ({{ s4.done|length }})</summary>
+  {% for it in s4.done %}<div>{{ it.title }} · {{ it.org }} · <span class="muted">{{ it.status }}</span></div>{% endfor %}
+</details>{% endif %}
 </section>
-{% if not picks %}
-  <form method="post" action="/today/make"><button>Make today's list</button></form>
-{% endif %}
-<h2>Today's people</h2>
-{% for x in picks %}{{ card(x) }}{% endfor %}
-<h2 id="step-3">People who connected back</h2>
-{% for r in connected %}
-<div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
-  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>
-  {% else %}<a href="{{ r.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
-  <textarea readonly>{{ r.message }}</textarea>
-  <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button>I sent it on LinkedIn</button></form>
-</div>
-{% else %}<p class="muted">None yet. Acceptances are spotted in your Gmail when you click “Make today's list”.</p>{% endfor %}
-<h2 id="step-5">Applied jobs: Dive Deeper</h2>
-{% for x in dives %}{{ card(x) }}{% else %}<p class="muted">None. Use “Dive deeper” on a job you applied to in Scout.</p>{% endfor %}
-<h2>Chain steps due</h2>
-{% for x in chains %}{{ card(x) }}{% else %}<p class="muted">None due.</p>{% endfor %}
-{% if earlier %}
-<h2>Still open from earlier days</h2>
-<p class="muted">Sent one of these later? Use “I sent the connection request” (LinkedIn) or “Approve &amp; send” (email).</p>
-{% for x in earlier %}{{ card(x) }}{% endfor %}
-{% endif %}
+
+<section id="step-5" class="step">
+<h2>5. People ({{ s5.count }})</h2>
+{% if not s5.groups %}<p class="empty">No people for today ✓</p>{% endif %}
+{% for label, cards in s5.groups %}
+<h3>{{ label }} ({{ cards|length }})</h3>
+{% if label == 'Still open from earlier' %}<p class="muted">Sent one of these later? Use “I sent the connection request” (LinkedIn) or “Approve &amp; send” (email).</p>{% endif %}
+{% for x in cards %}{{ card(x) }}{% endfor %}
+{% endfor %}
+{% if s5.done %}<details class="done"><summary>Done today ({{ s5.done|length }})</summary>
+  {% for x in s5.done %}{{ card(x) }}{% endfor %}
+</details>{% endif %}
+</section>
 {% endblock %}

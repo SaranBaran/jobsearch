@@ -224,12 +224,13 @@ class TodayPage(TodayBase):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
         return TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
-                                         allowed_hosts=("testserver",)))
+                                     allowed_hosts=("testserver",), accept_check=lambda conn, d: [],
+                                     rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set()))
 
     def test_today_get_does_not_draft(self):
         r = self.client().get("/today")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("Make today's list", r.text)
+        self.assertIn("Start today", r.text)
         self.assertIn("Nothing here is sent", r.text)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0], 0)
 

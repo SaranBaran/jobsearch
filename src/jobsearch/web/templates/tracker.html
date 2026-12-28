@@ -26,7 +26,8 @@
     <td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td>
     <td><form class="inline" method="post" action="/people/{{ p.id }}/event">
       <select name="etype">{% for e in events %}<option>{{ e }}</option>{% endfor %}</select>
-      <button>Set</button></form></td>
+      <button>Set</button></form>
+      <form class="inline" method="post" action="/people/{{ p.id }}/replied"><button>They replied</button></form></td>
   </tr>
   {% endfor %}
 </table>

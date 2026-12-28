@@ -284,6 +284,20 @@ def reply_from(imap, addresses: list[str], since: date) -> str | None:
     return None
 
 
+def replies_since(imap, wanted: dict) -> set:
+    """The addresses in `wanted` ({address: date}) with at least one inbox email since their own date.
+    Read-only like reply_from: EXAMINE + SEARCH only, and odd addresses are skipped (same guard)."""
+    imap.select("INBOX", readonly=True)                # readonly=True sends EXAMINE, never SELECT
+    found = set()
+    for addr, since in wanted.items():
+        if not mail_alerts._SAFE_SENDER.match(addr or ""):
+            continue                                   # odd characters could change the IMAP command
+        typ, data = imap.search(None, "FROM", f'"{addr}"', "SINCE", mail_alerts._imap_date(since))
+        if typ == "OK" and any((chunk or b"").split() for chunk in data):
+            found.add(addr)
+    return found
+
+
 def check_replies(addresses: list[str], since: date, *, account: str | None = None, imap_factory=None,
                   password_fn=None) -> str | None:
     """reply_check for chain.next_step: logs in read-only, runs reply_from, logs out."""

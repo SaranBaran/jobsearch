@@ -30,7 +30,8 @@ def _go(path: str, anchor: str = "", msg: str = "", next_href: str = "", next_la
 
 def _safe_next(href: str) -> str:
     """Only a path on this site may be a message's next link (the value arrives in the URL)."""
-    return href if href.startswith("/") and not href.startswith("//") else ""
+    # "//host" and "/\\host" both leave the site in browsers.
+    return href if href.startswith("/") and not href.startswith(("//", "/\\")) else ""
 
 
 def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx: dict):
@@ -41,18 +42,22 @@ def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx
 
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
-               people_search=None, discover=None, packet_runner=None) -> FastAPI:
+               people_search=None, discover=None, packet_runner=None, rundown_pick=None,
+               reply_scan=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
     people_search: Tavily people search, called as people_search(org, title) -> list[Hit] (default:
     people_search.find_people with the Keychain key; only on the Search button, rule 2 exception).
     discover: Dive Deeper's one-org discovery (default: people._default_discover; tests pass a no-op).
-    accept_check: LinkedIn acceptance check run by "Make today's list" (default: linkedin_flow.check_acceptances,
+    accept_check: LinkedIn acceptance check run by "Start today" (default: linkedin_flow.check_acceptances,
     read-only IMAP), called as accept_check(conn, today). fetcher: page fetcher for "Look for email" (default: the
     polite scout_fetch.Fetcher; tests pass a fake).
     packet_runner: starts the CV + letter job for a Today row, called as packet_runner(item_id) (default: a daemon
     thread with its own DB connection; tests pass one that runs inline).
+    rundown_pick: "Start today"'s job pick, called as rundown_pick(conn, day) (default: rundown.pick with the scout
+    profile and settings; tests pass a no-op). reply_scan: the Gmail replies check for step 2, called as
+    reply_scan({address: since}) -> set of addresses (default: one read-only IMAP login).
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
@@ -451,19 +456,61 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                         "evidence": [e for e in json.loads(p["evidence_json"] or "[]")] if p else [],
                         "links": json.loads(r["links_json"] or "[]"), "draft": draft, "warnings": warnings,
                         "draft_hash": draft_hash}
-            picks = [view(r) for r in rows]
-            dives = [view(r) for r in people.purpose_rows(c, day, "dive")]
-            chains = [view(r) for r in people.purpose_rows(c, day, "chain")]
-            earlier = [view(r) for r in earlier_rows]
-            from ..agents import linkedin_flow
+            from ..agents import linkedin_flow, replies
 
-            connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c)]
+            # Each person appears once on Today, in the first step that matches (RF5): step 2, then 3, then 5.
+            # Open rows claim their person first; "Done today" rows only show people not shown anywhere else.
+            seen: set = set()
+
+            def first_time(pid) -> bool:
+                if pid is None:                      # e.g. a "find a recruiter" task: no person to repeat
+                    return True
+                if pid in seen:
+                    return False
+                seen.add(pid)
+                return True
+
+            hits = [{"h": h, "gmail": _gmail_link(h["from_addr"])} for h in replies.open_hits(c)
+                    if first_time(h["person_id"])]
+            connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c) if first_time(p["id"])]
+            groups, done5 = [], []
+            for label, src in (("New people", rows), ("From Dive deeper", people.purpose_rows(c, day, "dive")),
+                               ("Follow-ups due", people.purpose_rows(c, day, "chain")),
+                               ("Still open from earlier", earlier_rows)):
+                open_rows = [r for r in src if r["status"] == "open" and first_time(r["person_id"])]
+                groups.append((label, [view(r) for r in open_rows]))
+                done5 += [r for r in src if r["status"] != "open"]
+            done5 = [view(r) for r in done5 if first_time(r["person_id"])]
+            hits_done = [h for h in replies.done_on(c, day) if first_time(h["person_id"])]
+            connected_done = [r for r in _messaged_on(c, day) if first_time(r["id"])]
             jobs = rundown.items(c, day)
+            made = bool(rows) or bool(c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ?",
+                                                (day.isoformat(),)).fetchone())
         finally:
             c.close()
+        steps = {
+            2: {"rows": hits, "done": hits_done,
+                "notes": [f for f in reply_failures if f.startswith("Gmail check failed")]},
+            3: {"rows": connected, "done": connected_done,
+                "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")]},
+            4: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"]},
+            5: {"groups": [g for g in groups if g[1]], "count": sum(len(g[1]) for g in groups), "done": done5},
+        }
         return _page(request, "today.html", "today", msg, next, nextlabel,
-                     {"picks": picks, "dives": dives, "chains": chains, "earlier": earlier,
-                      "connected": connected, "jobs": jobs, "day": day.isoformat()})
+                     {"steps": steps, "jobs": jobs, "made": made, "day": day.isoformat()})
+
+    def _gmail_link(addr) -> str:
+        """A Gmail search for mail from this address (opens in her browser; the app never fetches it)."""
+        from urllib.parse import quote
+        return f"https://mail.google.com/mail/u/0/#search/from%3A{quote(addr, safe='')}" if addr else ""
+
+    def _messaged_on(c, day):
+        """People who connected back and got their LinkedIn message (a 'sent' event) on `day`."""
+        return c.execute("""SELECT DISTINCT p.id, p.name, g.name AS org FROM people p
+                            JOIN events e ON e.person_id = p.id AND e.type = 'sent'
+                            LEFT JOIN organizations g ON g.id = p.org_id
+                            WHERE p.li_accepted_at IS NOT NULL AND e.at >= p.li_accepted_at
+                              AND substr(e.at, 1, 10) = ? ORDER BY p.id""", (day.isoformat(),)).fetchall()
 
     reply_failures: list = []
 
@@ -600,7 +647,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             linkedin_flow.mark_accepted(c, person_id, _day())
         finally:
             c.close()
-        return _go("/today", "step-3")        # their message now waits under "People who connected back"
+        return _go("/today", "step-3")        # their message now waits in step 3, New connections
 
     @app.post("/people/{person_id}/messaged")
     def person_messaged(person_id: int):
@@ -622,17 +669,72 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _go("/today", "step-3")        # the row updates in place
 
-    @app.post("/today/make")
-    def today_make():
-        from ..agents import people
+    def safe_pick(c):
+        """Today's jobs (step 4). A broken profile or ranking becomes a one-line note, never a crash."""
+        try:
+            if rundown_pick is not None:
+                rundown_pick(c, _day())
+            else:
+                from ..agents.scout_profile import load_profile
+                from ..config import settings
+                rundown.pick(c, _day(), load_profile(), settings.get("scout", {}))
+        except Exception as e:                       # noqa: BLE001 - YAML, sqlite, ranking errors
+            reply_failures.append(f"Job list failed: {e.__class__.__name__}")
+
+    @app.post("/today/start")
+    def today_start():
+        """Start today: people (5 + 1 and chain steps), jobs, LinkedIn acceptances, Gmail replies. Each part
+        that fails adds one line to the message; the others still run and the page shows every step."""
+        from ..agents import people, replies
         reply_failures.clear()
         c = conn()
         try:
             people.make_today(c, _pcfg(), today=_day(), draft_kw=draft_kw or {}, reply_check=safe_reply_check)
+            safe_pick(c)
             safe_accept_check(c)
+            err = replies.scan(c, _day(), check=reply_scan)
+            if err:
+                reply_failures.append(err)
         finally:
             c.close()
         return _go("/today", "step-1", "; ".join(reply_failures))
+
+    @app.post("/today/make")
+    def today_make():
+        return today_start()            # old name, kept so old bookmarks and forms still work
+
+    # ---- Step 2: replies ----
+
+    @app.post("/replies/{hit_id}/answered")
+    def reply_answered(hit_id: int):
+        from ..agents import replies
+        c = conn()
+        try:
+            replies.answered(c, hit_id, _day())
+        finally:
+            c.close()
+        return _go("/today", "step-2")       # the row moves into "Done today"
+
+    @app.post("/replies/{hit_id}/dismiss")
+    def reply_dismiss(hit_id: int):
+        from ..agents import replies
+        c = conn()
+        try:
+            replies.dismiss(c, hit_id, _day())
+        finally:
+            c.close()
+        return _go("/today", "step-2")
+
+    @app.post("/people/{person_id}/replied")
+    def person_replied(person_id: int):
+        """"They replied" on the Status page (e.g. a LinkedIn reply): the person shows in Today step 2."""
+        from ..agents import replies
+        c = conn()
+        try:
+            replies.add_manual(c, person_id, _day())
+        finally:
+            c.close()
+        return _go("/status")
 
     @app.post("/today/{pick_id}/{action}")
     def today_action(pick_id: int, action: str):
