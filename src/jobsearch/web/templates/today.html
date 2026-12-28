@@ -1,8 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Today{% endblock %}
 {% block content %}
+{% macro note(where) %}{# the redirect's message, shown where the browser lands (base.html shows it otherwise) #}
+{% if msg and at == where %}<p class="note">{{ msg }}{% if next %} <a href="{{ next }}">{{ nextlabel or 'Open' }}</a>{% endif %}</p>{% endif %}
+{% endmacro %}
 {% macro card(x) %}
-<div class="pick {{ 'done' if x.row.status != 'open' }}">
+<div class="pick {{ 'done' if x.row.status != 'open' }}" id="pick-{{ x.row.id }}">
   <b>{{ x.row.date }} · slot {{ x.row.slot }}</b> <span class="muted">{{ x.row.kind }} · {{ x.row.status }}</span><br>
   {% if x.person %}
     <b>{{ x.person.name }}</b> · {{ x.person.org or '-' }} · {{ x.person.role or '' }}<br>
@@ -55,17 +58,17 @@
 <h1>Today · {{ day }}</h1>
 <p class="muted">Go top to bottom. Nothing here is sent by the app, except one email at a time when you click
 “Approve &amp; send”.</p>
-{% if not made %}
+{% if show_start %}
   <form method="post" action="/today/start"><button>Start today</button></form>
 {% endif %}
 
 <section id="step-1" class="step">
-<h2>1. Applied for you (0)</h2>
+{{ note('step-1') }}<h2>1. Applied for you (0)</h2>
 <p class="empty">Auto-submit isn't built yet.</p>
 </section>
 
 <section id="step-2" class="step">
-<h2>2. Replied to you ({{ s2.rows|length }})</h2>
+{{ note('step-2') }}<h2>2. Replied to you ({{ s2.rows|length }})</h2>
 {% if made %}<form class="inline" method="post" action="/today/check"><button>Check Gmail again</button></form>{% endif %}
 {% for n in s2.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if not s2.rows and not s2.notes %}<p class="empty">No replies waiting ✓</p>{% endif %}
@@ -85,13 +88,14 @@
 </section>
 
 <section id="step-3" class="step">
-<h2>3. New connections ({{ s3.rows|length }})</h2>
+{{ note('step-3') }}<h2>3. New connections ({{ s3.rows|length }})</h2>
 {% for n in s3.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if not s3.rows and not s3.notes %}<p class="empty">No new connections ✓</p>{% endif %}
 {% for r in s3.rows %}
 <div class="pick" id="conn-{{ r.p.id }}"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
   {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>
   {% else %}<a href="{{ r.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
+  {% for w in r.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
   <textarea readonly id="msg-{{ r.p.id }}">{{ r.message }}</textarea>
   <button type="button" data-copy="msg-{{ r.p.id }}">Copy message</button>
   <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button>✓ I sent it on LinkedIn</button></form>
@@ -115,7 +119,9 @@
 </section>
 
 <section id="step-4" class="step">
+{{ note('step-4') }}
 <h2>4. Jobs ({{ s4.count }} today)</h2>
+{% for n in s4.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if s4.count == 0 %}
 <p class="empty">{{ 'No jobs waiting ✓' if made or s4.done else 'No jobs yet — click Start today' }}</p>
 {% else %}
@@ -128,9 +134,10 @@
 {% if dec or mk %}<h4>{{ label }}</h4>{% endif %}
 {% for it in dec %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
+  {{ note('job-%d' % it.id) }}
   <div class="muted">{{ it.why_fit }}</div>
   <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
-    <textarea name="why" placeholder="One or two sentences, in your words (optional)">{{ it.why or '' }}</textarea></label>
+    <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
     <button>Approve</button></form>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/autofill"><button>Auto-fill</button></form>
   {% if it.why_source == 'llm' %}<div class="muted">Auto-filled by the local model: check it, and edit if it's off.</div>{% endif %}
@@ -139,7 +146,8 @@
 {% endfor %}
 {% for it in mk %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
-  {% if it.status == 'making' %}<div class="muted">Making CV + letter…</div>
+  {{ note('job-%d' % it.id) }}
+  {% if it.status == 'making' %}<div class="muted">Making CV + letter… (reload in a minute)</div>
   {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
     <form class="inline" method="post" action="/today/job/{{ it.id }}/retry"><button>Try again</button></form>{% endif %}
 </div>
@@ -154,10 +162,16 @@
 <div class="pick" id="job-{{ it.id }}"><b>{{ it.title }}</b> · {{ it.org }}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
   <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
-  {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>{% endif %}
+  {{ note('job-%d' % it.id) }}
+  {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>
+    {# Fix the why (or the plan) and make the CV + letter again. #}
+    <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
+      <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
+      <button>Remake</button></form>{% endif %}
   <form method="post" action="/today/job/{{ it.id }}/applied">
     <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>
     <button>✓ I applied on their site</button></form>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>
 {% endfor %}
 {% endfor %}
@@ -168,7 +182,9 @@
 </section>
 
 <section id="step-5" class="step">
+{{ note('step-5') }}
 <h2>5. People ({{ s5.count }})</h2>
+{% for n in s5.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if not s5.groups %}<p class="empty">No people for today ✓</p>{% endif %}
 {% for label, cards in s5.groups %}
 <h3>{{ label }} ({{ cards|length }})</h3>

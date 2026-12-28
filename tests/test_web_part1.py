@@ -173,12 +173,39 @@ class TodayJobs(WebBase):
         self.assertIn("Auto-fill+needs+the+local+model+%28Ollama%29+running%3B+type+it+instead.", r.headers["location"])
         self.assertEqual(self.stored(), (None, None))
 
-    def test_autofill_needs_posting_text(self):
+    def test_autofill_fetches_missing_posting_text(self):
+        """Item 3b: no posting text yet -> Auto-fill fetches it (packet's helper) and grounds the model in it."""
+        from types import SimpleNamespace
+        from jobsearch.agents import scout_sources
         self.local_llm(with_text=False)
+        self.conn.execute("UPDATE opportunities SET url = 'https://jobs.example.org/1' WHERE id=?", (self.opp,))
+        self.conn.commit()
+        seen = []
+        with mock.patch.object(scout_sources, "fetch_posting",
+                               return_value=SimpleNamespace(text="Research on 3D mesh segmentation.")):
+            r = self.client_chat(lambda m: seen.append(m[1]["content"]) or "Meshes fit me.").post(
+                f"/today/job/{self.item}/autofill")
+        self.assertEqual(r.headers["location"], f"/today#job-{self.item}")
+        self.assertIn("3D mesh segmentation", seen[0])
+        self.assertEqual(self.stored(), ("Meshes fit me.", "llm"))
+        self.assertIn("3D mesh", self.conn.execute("SELECT posting_text FROM opportunities WHERE id=?",
+                                                   (self.opp,)).fetchone()[0])
+
+    def test_autofill_fetch_failure_links_to_posting(self):
+        from jobsearch.agents import scout_fetch, scout_sources
+        self.local_llm(with_text=False)
+        self.conn.execute("UPDATE opportunities SET url = 'https://jobs.example.org/1' WHERE id=?", (self.opp,))
+        self.conn.commit()
         called = []
-        r = self.client_chat(lambda m: called.append(1) or "x").post(f"/today/job/{self.item}/autofill")
-        self.assertIn("Auto-fill+needs+the+posting+text", r.headers["location"])
+        c = self.client_chat(lambda m: called.append(1) or "x")
+        with mock.patch.object(scout_sources, "fetch_posting", side_effect=scout_fetch.FetchError("404")):
+            r = c.post(f"/today/job/{self.item}/autofill")
+        q = self._nextlink(r)
+        self.assertEqual(q["msg"], ["Couldn't get the posting text; type it instead."])
+        self.assertEqual(q["next"], [f"/today/job/{self.item}/posting"])
         self.assertEqual((called, self.stored()), ([], (None, None)))
+        r = c.get(f"/today/job/{self.item}/posting")
+        self.assertEqual((r.status_code, r.headers["location"]), (303, "https://jobs.example.org/1"))
 
     def test_autofill_caps_two_sentences_400_chars(self):
         self.local_llm()
@@ -227,7 +254,7 @@ class TodayJobs(WebBase):
 
     def test_web_applied_with_dive(self):
         c = self.client_with(self.runner())
-        c.post(f"/today/job/{self.item}/approve", data={"why": ""})
+        c.post(f"/today/job/{self.item}/approve", data={"why": "I like it"})
         r = c.post(f"/today/job/{self.item}/applied", data={"dive": "1"})
         self.assertEqual(r.status_code, 303)
         self.assertEqual(self.conn.execute("SELECT status FROM opportunities WHERE id=?", (self.opp,)).fetchone()[0],
@@ -278,6 +305,53 @@ class TodayJobs(WebBase):
         r = self.client_with(self.runner()).post("/today/job/9999/applied")
         q = self._nextlink(r)
         self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-4"], ["Back to jobs"]))
+
+    def test_approve_needs_a_why(self):
+        """Item 3a: an empty Why changes nothing and says so in step 4, linking to the job."""
+        c = self.client_with(self.runner())
+        self.assertNotIn("(optional)", c.get("/today").text)
+        r = c.post(f"/today/job/{self.item}/approve", data={"why": "   "})
+        q = self._nextlink(r)
+        self.assertEqual(q["msg"], ["Type a sentence on why this job, or click Auto-fill."])
+        self.assertEqual(q["next"], [f"/today#job-{self.item}"])
+        self.assertEqual(q["at"], ["step-4"])
+        self.assertTrue(r.headers["location"].endswith("#step-4"))
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "shown")
+
+    def test_needs_you_row_remakes_with_new_why(self):
+        """Item 3c: a needs_you row shows the stored why in a Why box and a Remake button that re-runs it."""
+        c = self.client_with(self.runner("needs_you"))
+        c.post(f"/today/job/{self.item}/approve", data={"why": "First why."})
+        body = c.get("/today").text
+        self.assertIn("Needs you: Check the dates.", body)
+        self.assertIn("First why.</textarea>", body)
+        self.assertIn(">Remake</button>", body)
+        c.post(f"/today/job/{self.item}/approve", data={"why": "Better why."})
+        self.assertEqual(self.started, [self.item, self.item])
+        self.assertEqual(self.stored(), ("Better why.", "typed"))
+
+    def test_ready_rows_have_skip(self):
+        """Item 4: ready and needs_you rows can leave the list with Skip."""
+        c = self.client_with(self.runner())
+        c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
+        body = c.get("/today").text
+        sub = body[body.index("4b You submit these"):]
+        self.assertIn(f'action="/today/job/{self.item}/skip"', sub)
+        c.post(f"/today/job/{self.item}/skip")
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "skipped")
+
+    def test_making_row_says_reload(self):
+        c = self.client_with(lambda item_id: self.started.append(item_id))      # never finishes
+        c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
+        self.assertIn("Making CV + letter… (reload in a minute)", c.get("/today").text)
+
+    def test_job_message_renders_inside_its_row(self):
+        """Item 2: a message aimed at job-N shows inside that job's row, not at the top of the page."""
+        body = self.client_with(self.runner()).get(f"/today?msg=Zebra+42&at=job-{self.item}").text
+        row = body[body.index(f'id="job-{self.item}"'):]
+        self.assertIn("Zebra 42", row[:row.index("</form>")])
+        self.assertEqual(body.count("Zebra 42"), 1)
 
     def _default_runner_client(self):
         from fastapi.testclient import TestClient
@@ -435,7 +509,9 @@ class TodaySteps(WebBase):
         c = self.client_with()
         self.assertIn(f'action="/people/{pid}/replied"', c.get("/status").text)
         r = c.post(f"/people/{pid}/replied")
-        self.assertEqual(r.headers["location"], "/status")
+        self.assertTrue(r.headers["location"].startswith("/status?"))
+        self.assertIn("next=%2Ftoday%23step-2", r.headers["location"])        # item 8: onward link to Today
+        self.assertIn("nextlabel=Open+Today", r.headers["location"])
         self.assertIn("Tess Tracker", self.step(c.get("/today").text, 2))
 
     def test_start_today_people_error_is_a_line(self):
@@ -495,6 +571,95 @@ class TodaySteps(WebBase):
         r = self.client_with(scan=boom).post("/today/check")
         self.assertTrue(r.headers["location"].endswith("#step-2"))
         self.assertIn("Gmail+check+failed%3A+OSError", r.headers["location"])
+
+    def test_copy_shows_only_message_body(self):
+        """Item 1: the Copy textarea holds only the message under the dashes; CHECK FIRST lines show above it."""
+        draft = ("=== DRAFT: not sent. Read it, then copy it into your mail client or LinkedIn yourself. ===\n"
+                 "CHECK FIRST: confirm the lab name\nNOTE: shared Brown line\nTo: https://www.linkedin.com/in/x\n"
+                 + "-" * 60 + "\nHello Cora,\n\nThanks for connecting.\n")
+        pid = self.connected("Cora Copy", draft)
+        s3 = self.step(self.client_with().get("/today").text, 3)
+        area = s3[s3.index(f'id="msg-{pid}">') + len(f'id="msg-{pid}">'):]
+        area = area[:area.index("</textarea>")]
+        self.assertEqual(area.strip(), "Hello Cora,\n\nThanks for connecting.")
+        self.assertNotIn("=== DRAFT", s3)
+        self.assertNotIn("NOTE: shared", s3)
+        self.assertIn('class="warn">CHECK FIRST: confirm the lab name', s3)
+        self.assertLess(s3.index("CHECK FIRST"), s3.index(f'id="msg-{pid}"'))
+
+    def test_go_passes_target_step(self):
+        from jobsearch.web.app import _go
+        loc = _go("/today", "step-4", "hello").headers["location"]
+        self.assertIn("at=step-4", loc)
+        self.assertNotIn("at=", _go("/today", "step-4").headers["location"])      # no message: no target
+
+    def test_message_renders_in_target_step(self):
+        body = self.client_with().get("/today?msg=Zebra+42&next=/scout&nextlabel=Open+jobs&at=step-4").text
+        self.assertEqual(body.count("Zebra 42"), 1)
+        s4 = self.step(body, 4)
+        self.assertIn('Zebra 42 <a href="/scout">Open jobs</a>', s4)
+        self.assertLess(s4.index("Zebra 42"), s4.index("Jobs ("))        # top of the section
+        # Other pages keep the top banner.
+        self.assertIn("Zebra 42", self.client_with().get("/status?msg=Zebra+42&at=step-4").text)
+
+    def test_unknown_target_falls_back_to_top(self):
+        body = self.client_with().get("/today?msg=Zebra+42&at=job-9999").text
+        self.assertEqual(body.count("Zebra 42"), 1)
+        self.assertLess(body.index("Zebra 42"), body.index('id="step-1"'))
+
+    def _pick(self, name, day, li_request_at=None):
+        pid = tracker.upsert_person(self.conn, name, self.org_a)
+        self.conn.execute("UPDATE people SET li_request_at = ? WHERE id = ?", (li_request_at, pid))
+        slot = self.conn.execute("SELECT count(*) + 1 FROM daily_picks").fetchone()[0]     # one slot each
+        self.conn.execute("INSERT INTO daily_picks (date, slot, kind, person_id, org_id, purpose) "
+                          "VALUES (?, ?, 'person', ?, ?, 'daily')", (day, slot, pid, self.org_a))
+        self.conn.commit()
+        return pid
+
+    def test_requested_pick_counts_as_done(self):
+        """Item 5: a LinkedIn pick whose request is sent is done on Today (Done fold), not open or counted."""
+        self._pick("Rhea Requested", self.DAY.isoformat(), li_request_at=self.DAY.isoformat())
+        self._pick("Opal Open", self.DAY.isoformat())
+        s5 = self.step(self.client_with().get("/today").text, 5)
+        self.assertIn("People (1)", s5)
+        done = s5[s5.index("Done today"):]
+        self.assertIn("Rhea Requested", done)
+        self.assertNotIn("Rhea Requested", s5[:s5.index("Done today")])
+        self.assertIn("Opal Open", s5[:s5.index("Done today")])
+
+    def test_requested_earlier_pick_leaves_still_open(self):
+        self._pick("Ezra Earlier", "2027-01-02", li_request_at="2027-01-02")
+        s5 = self.step(self.client_with().get("/today").text, 5)
+        self.assertNotIn("Still open from earlier", s5)
+        self.assertIn("People (0)", s5)
+
+    def test_job_list_failure_shows_in_step4_with_start_again(self):
+        """Item 6: the job list failure is a line in step 4 and Start today comes back."""
+        def boom(conn, day):
+            raise ValueError("bad profile")
+        c = self.client_with(pick=boom)
+        c.post("/today/start")
+        body = c.get("/today").text
+        self.assertIn("Job list failed: ValueError", self.step(body, 4))
+        self.assertIn('action="/today/start"', body)
+
+    def test_people_list_failure_shows_in_step5_with_start_again(self):
+        from jobsearch.agents import people
+        c = self.client_with()
+        with mock.patch.object(people, "make_today", side_effect=RuntimeError("boom")):
+            c.post("/today/start")
+        self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
+                          "VALUES (?, 'summer', 'target', ?)", (self.opp, self.DAY.isoformat()))
+        self.conn.commit()                                      # jobs were made: only the failure brings Start back
+        body = c.get("/today").text
+        self.assertIn("People list failed: RuntimeError", self.step(body, 5))
+        self.assertIn('action="/today/start"', body)
+
+    def test_start_button_hidden_after_clean_start(self):
+        self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
+                          "VALUES (?, 'summer', 'target', ?)", (self.opp, self.DAY.isoformat()))
+        self.conn.commit()
+        self.assertNotIn('action="/today/start"', self.client_with().get("/today").text)
 
     def test_jobs_done_fold(self):
         item = self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "

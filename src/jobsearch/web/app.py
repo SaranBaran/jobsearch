@@ -22,8 +22,10 @@ _EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
 def _go(path: str, anchor: str = "", msg: str = "", next_href: str = "", next_label: str = "",
         **extra) -> RedirectResponse:
     """303 to a page (+ #anchor). A message is only for errors or results that need her attention;
-    next_href/next_label add one link after it (e.g. "Open Today")."""
-    q = {k: v for k, v in {"msg": msg, "next": next_href, "nextlabel": next_label, **extra}.items() if v}
+    next_href/next_label add one link after it (e.g. "Open Today"). With a message and an anchor, `at` names the
+    anchor too, so the Today page shows the message inside the section the browser scrolls to."""
+    at = anchor if msg and anchor else ""
+    q = {k: v for k, v in {"msg": msg, "next": next_href, "nextlabel": next_label, **extra, "at": at}.items() if v}
     return RedirectResponse(path + ("?" + urlencode(q, doseq=True) if q else "") + (f"#{anchor}" if anchor else ""),
                             status_code=303)
 
@@ -34,10 +36,23 @@ def _safe_next(href: str) -> str:
     return href if href.startswith("/") and not href.startswith(("//", "/\\")) else ""
 
 
-def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx: dict):
-    """Render a page inside base.html: nav highlight + the message box."""
-    ctx = {**ctx, "nav": nav, "msg": msg, "next": _safe_next(next), "nextlabel": nextlabel}
+def _page(request, name: str, nav: str, msg: str, next: str, nextlabel: str, ctx: dict, at: str = ""):
+    """Render a page inside base.html: nav highlight + the message box. `at` (Today only): the section or job row
+    that shows the message; empty = the banner at the top of the page."""
+    ctx = {**ctx, "nav": nav, "msg": msg, "next": _safe_next(next), "nextlabel": nextlabel, "at": at}
     return TEMPLATES.TemplateResponse(request, name, ctx)
+
+
+def _split_draft(text: str) -> tuple[list[str], str]:
+    """(warnings, message) of an outreach draft file. The app's notes (=== DRAFT, CHECK FIRST, NOTE, To, ...) sit
+    above the first line made only of dashes; the message she copies is everything below it. CHECK FIRST /
+    FIX BEFORE lines become warnings. A file without a dashes line is all message."""
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if len(ln.strip()) >= 3 and set(ln.strip()) == {"-"}:
+            warn = [h for h in lines[:i] if h.startswith(("CHECK FIRST", "FIX BEFORE"))]
+            return warn, "\n".join(lines[i + 1:]).strip("\n") + "\n"
+    return [], text
 
 
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
@@ -338,7 +353,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         url = next((u for u in (p["profile_url"], p["email"]) if u and "linkedin.com/in/" in u.lower()), "")
         # No direct /in/ link: a Google search for their profile (built, never fetched).
         search = people.linkedin_search_url(p["name"], org["name"] if org else "")
-        return {"p": p, "org": org["name"] if org else "", "message": text, "url": url, "search": search}
+        warnings, message = _split_draft(text) if text else ([], "")      # Copy copies the message only
+        return {"p": p, "org": org["name"] if org else "", "message": message, "warnings": warnings,
+                "url": url, "search": search}
 
     # ---- Today jobs: approve (CV + letter in the background), skip, retry, applied ----
 
@@ -352,9 +369,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     @app.post("/today/job/{item_id}/approve")
     def job_approve(item_id: int, why: str = Form(""), why_source: str = Form("")):
+        why = why.strip()
+        if not why:      # the letter needs her reason: nothing starts without one
+            return _go("/today", "step-4", "Type a sentence on why this job, or click Auto-fill.",
+                       f"/today#job-{item_id}", "Go to the job")
         c = conn()
         try:
-            why = why.strip()
             # Her text is 'llm' only if it is exactly the stored Auto-fill; any edit makes it hers ('typed').
             # The form's why_source field is ignored.
             r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
@@ -372,18 +392,28 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..config import ROOT, settings
         c = conn()
         try:
-            r = c.execute("SELECT i.status, o.title, o.posting_text, g.name AS org FROM rundown_items i "
+            r = c.execute("SELECT i.status, o.id, o.title, o.url, o.posting_text, g.name AS org FROM rundown_items i "
                           "JOIN opportunities o ON o.id = i.opportunity_id "
                           "LEFT JOIN organizations g ON g.id = o.org_id WHERE i.id = ?", (item_id,)).fetchone()
-            if not r or r["status"] not in ("shown", "failed"):
+            if not r or r["status"] not in ("shown", "failed", "needs_you"):
                 return _go("/today", f"job-{item_id}")
             host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
             if host not in ("localhost", "127.0.0.1"):
                 return _go("/today", f"job-{item_id}", "Auto-fill only uses a model running on this computer; type it instead.")
-            if not (r["posting_text"] or "").strip():     # nothing to ground it in: the model would invent
-                return _go("/today", f"job-{item_id}", "Auto-fill needs the posting text: click Approve first, or type it.")
+            text = (r["posting_text"] or "").strip()
+            if not text:            # fetch it once (same helper as the packet), so the model has it to go on
+                from ..agents import packet, scout_fetch
+                try:
+                    if not (r["url"] or "").strip():
+                        raise scout_fetch.FetchError("no link")
+                    text = packet._fetch_text(c, r, fetcher).strip()
+                except (scout_fetch.FetchError, OSError):
+                    text = ""
+                if not text:        # nothing to ground it in: the model would invent
+                    return _go("/today", f"job-{item_id}", "Couldn't get the posting text; type it instead.",
+                               f"/today/job/{item_id}/posting" if r["url"] else "", "Open posting")
             prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
-            posting = f"{r['org'] or ''}: {r['title'] or ''}\n\n{(r['posting_text'] or '')[:6000]}"
+            posting = f"{r['org'] or ''}: {r['title'] or ''}\n\n{text[:6000]}"
             try:
                 text = (chat_fn or llm.chat)([{"role": "system", "content": prompt},
                                               {"role": "user", "content": posting}])
@@ -445,6 +475,21 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             f"{res.reason}; the search found nobody either" if out else res.reason)
         return _jobs_back(f"Marked applied. {why}", "/scout?" + urlencode(scout_q, doseq=True), "Find people myself")
 
+    @app.get("/today/job/{item_id}/posting")
+    def job_posting(item_id: int):
+        """Open a job's posting: a redirect to the link stored for it (message links stay on this site)."""
+        from fastapi import HTTPException
+        c = conn()
+        try:
+            r = c.execute("SELECT o.url FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
+                          "WHERE i.id = ?", (item_id,)).fetchone()
+        finally:
+            c.close()
+        url = (r["url"] or "").strip() if r else ""
+        if not url.lower().startswith(("https://", "http://")):
+            raise HTTPException(404)
+        return RedirectResponse(url, status_code=303)
+
     @app.get("/today/job/{item_id}/{kind}")
     def job_file(item_id: int, kind: str):
         """Serve one packet file (CV or letter) and nothing else: the name comes from the row, and the resolved
@@ -467,7 +512,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return FileResponse(path, filename=path.name)
 
     @app.get("/today")
-    def today_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
+    def today_page(request: Request, msg: str = "", next: str = "", nextlabel: str = "", at: str = ""):
         from ..agents import people
         c = conn()
         try:
@@ -514,13 +559,27 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             hits = [{"h": h, "gmail": _gmail_link(h["from_addr"])} for h in replies.open_hits(c)
                     if first_time(h["person_id"])]
             connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c) if first_time(p["id"])]
+            def requested(r) -> bool:
+                """A LinkedIn pick whose connection request she sent (waiting to be accepted): done for Today."""
+                return bool(r["person_id"]) and bool(c.execute(
+                    "SELECT 1 FROM people WHERE id = ? AND li_request_at IS NOT NULL", (r["person_id"],)).fetchone())
+
             groups, done5 = [], []
             for label, src in (("New people", rows), ("From Dive deeper", people.purpose_rows(c, day, "dive")),
                                ("Follow-ups due", people.purpose_rows(c, day, "chain")),
                                ("Still open from earlier", earlier_rows)):
-                open_rows = [r for r in src if r["status"] == "open" and first_time(r["person_id"])]
+                open_rows = []
+                for r in src:
+                    if r["status"] != "open":
+                        done5.append(r)
+                    elif requested(r):
+                        # Today's request goes to the Done fold; an earlier day's simply leaves the open list
+                        # (Status keeps it under "Waiting for LinkedIn acceptance"). The pick stays open in the DB.
+                        if label != "Still open from earlier":
+                            done5.append(r)
+                    elif first_time(r["person_id"]):
+                        open_rows.append(r)
                 groups.append((label, [view(r) for r in open_rows]))
-                done5 += [r for r in src if r["status"] != "open"]
             done5 = [view(r) for r in done5 if first_time(r["person_id"])]
             hits_done = [h for h in replies.done_on(c, day) if first_time(h["person_id"])]
             connected_done = [r for r in _messaged_on(c, day) if first_time(r["id"])]
@@ -529,16 +588,27 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                                                 (day.isoformat(),)).fetchone())
         finally:
             c.close()
+        job_fail = [f for f in reply_failures if f.startswith("Job list failed")]
+        people_fail = [f for f in reply_failures if f.startswith("People list failed")]
+        # The message shows inside the section (or job row) the redirect scrolls to; an unknown target -> top.
+        shown_jobs = {f"job-{it.id}" for k in ("decide", "making", "submit") for it in jobs[k]}
+        if at not in {f"step-{n}" for n in range(1, 6)} | shown_jobs:
+            at = ""
         steps = {
             2: {"rows": hits, "done": hits_done,
                 "notes": [f for f in reply_failures if f.startswith("Gmail check failed")]},
             3: {"rows": connected, "done": connected_done,
                 "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")]},
-            4: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"]},
-            5: {"groups": [g for g in groups if g[1]], "count": sum(len(g[1]) for g in groups), "done": done5},
+            4: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"],
+                "notes": job_fail},
+            5: {"groups": [g for g in groups if g[1]], "count": sum(len(g[1]) for g in groups), "done": done5,
+                "notes": people_fail},
         }
+        # Start today again after a failed job or people list (pick and make_today add only what is missing).
+        show_start = not made or bool(job_fail or people_fail)
         return _page(request, "today.html", "today", msg, next, nextlabel,
-                     {"steps": steps, "jobs": jobs, "made": made, "day": day.isoformat()})
+                     {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
+                      "day": day.isoformat()}, at)
 
     def _gmail_link(addr) -> str:
         """A Gmail search for mail from this address (opens in her browser; the app never fetches it)."""
@@ -601,10 +671,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 return _go("/today", "step-5", "no open draft for this pick in the drafts folder")
             path.write_text(text.replace("\r\n", "\n"), encoding="utf-8")     # new text: the old approval no longer matches
             src = {k: (draft_kw or {})[k] for k in ("facts_path", "profile_path", "templates") if (draft_kw or {}).get(k)}
-            rep = reviewer_fix.safe_loop(c, path, check_pages=False, suggest=False, **src)
+            reviewer_fix.safe_loop(c, path, check_pages=False, suggest=False, **src)
         finally:
             c.close()
-        return _go("/today", "step-5", f"saved; review: {rep.verdict}")
+        return _go("/today", f"pick-{pick_id}")        # the card shows the new review verdict itself
 
     @app.post("/today/{pick_id}/email")
     def today_email(pick_id: int, email: str = Form("")):
@@ -623,7 +693,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             ok = people._draft_pick(c, pick_id, person, _pcfg(), draft_kw or {}, _day())
         finally:
             c.close()
-        return _go("/today", "step-5", "" if ok else "email saved; the drafter blocked a new draft")
+        if ok:
+            return _go("/today", f"pick-{pick_id}")    # the card shows the new email draft
+        return _go("/today", "step-5", "email saved; the drafter blocked a new draft",
+                   f"/today#pick-{pick_id}", "Open the draft")
 
     @app.post("/today/{pick_id}/send")
     def today_send(pick_id: int, draft_hash: str = Form("")):
@@ -643,7 +716,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 replies.close_after_send(c, pick["person_id"], _day())    # a new message answers their reply
         finally:
             c.close()
-        return _go("/today", "step-5", res.reason)
+        # Sent: the card moves to Done today; not sent: the reason, with a link back to the draft.
+        return _go("/today", "step-5", res.reason, "" if res.sent else f"/today#pick-{pick_id}",
+                   "" if res.sent else "Open the draft")
 
     @app.post("/today/{pick_id}/find-email")
     def today_find_email(pick_id: int):
@@ -660,12 +735,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 fetch = Fetcher()
             addr = people.look_for_email(c, pick["person_id"], fetch)
             if not addr:
-                return _go("/today", "step-5", "no email found on the pages we have for them; use LinkedIn")
+                return _go("/today", "step-5", "no email found on the pages we have for them; use LinkedIn",
+                           f"/today#pick-{pick_id}", "Open the draft")
             person = c.execute("SELECT * FROM people WHERE id = ?", (pick["person_id"],)).fetchone()
             ok = people._draft_pick(c, pick_id, person, _pcfg(), draft_kw or {}, _day())
         finally:
             c.close()
-        return _go("/today", "step-5", "" if ok else f"found {addr}; the drafter blocked a new draft")
+        if ok:
+            return _go("/today", f"pick-{pick_id}")    # the card shows the new email draft
+        return _go("/today", "step-5", f"found {addr}; the drafter blocked a new draft",
+                   f"/today#pick-{pick_id}", "Open the draft")
 
     @app.post("/today/{pick_id}/requested")
     def today_requested(pick_id: int):
@@ -799,7 +878,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             replies.add_manual(c, person_id, _day())
         finally:
             c.close()
-        return _go("/status")
+        return _go("/status", msg="Added to Today, step 2 (Replied to you).", next_href="/today#step-2",
+                   next_label="Open Today")
 
     @app.post("/today/{pick_id}/{action}")
     def today_action(pick_id: int, action: str):
