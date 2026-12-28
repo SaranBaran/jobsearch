@@ -84,8 +84,18 @@ def _due_days(deadline: str | None, day: date) -> int | None:
         return None
 
 
+TRACK_LABELS = {"ai_for_good": "AI for good", "cv_robotics_research": "Vision / robotics research",
+                "investigative": "Investigative / OSINT", "other": "General match"}
+
+
+def track_label(track: str | None) -> str:
+    """A scoring track id as words for the page (unknown or empty ids read as a general match)."""
+    return TRACK_LABELS.get(track or "", "General match")
+
+
 def _why_fit(r: "scout.Ranked") -> str:
-    return r.llm_why or (r.notes[0] if r.notes else "") or r.track
+    """The one readable line stored with the row: LLM reason, else the first note, else the track label."""
+    return r.llm_why or (r.notes[0] if r.notes else "") or track_label(r.track)
 
 
 def _kind(k: str | None) -> str:
@@ -161,27 +171,26 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
     taken = {r.id for r in summer_rows}
     long_rows = choose("long", total["long"], [r for r in ranked["long"] if r.id not in taken])
 
-    why = {}
     for L, picked in (("summer", summer_rows), ("long", long_rows)):
         for r in picked:
-            cur = conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
-                               "VALUES (?, ?, ?, ?)", (r.id, L, _kind(r.kind), d))
-            why[cur.lastrowid] = _why_fit(r)
+            # OR IGNORE: a second Start today running at the same time may have inserted this job already;
+            # its row is read back below like any other.
+            conn.execute("INSERT OR IGNORE INTO rundown_items (opportunity_id, list, kind, first_shown, why_fit) "
+                         "VALUES (?, ?, ?, ?, ?)", (r.id, L, _kind(r.kind), d, _why_fit(r)))
     conn.commit()
-    return _load(conn, day, why, rcfg["deadline_days"], scores)
+    return _load(conn, day, rcfg["deadline_days"], scores)
 
 
-_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org, "
-           "(SELECT s.why FROM llm_scores s WHERE s.opportunity_id = i.opportunity_id AND s.list = i.list) AS llm_why "
+_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org "
            "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
            "LEFT JOIN organizations g ON g.id = o.org_id ")
 
 
-def _item(r: sqlite3.Row, day: date, why: dict | None = None) -> Item:
+def _item(r: sqlite3.Row, day: date) -> Item:
     return Item(id=r["id"], opportunity_id=r["opportunity_id"], list=r["list"], kind=r["kind"], status=r["status"],
                 org=r["org"] or "", title=r["title"] or "", location=r["location"] or "", url=r["url"] or "",
                 deadline=r["deadline"], due_days=_due_days(r["deadline"], day),
-                why_fit=(why or {}).get(r["id"]) or r["llm_why"] or r["track"] or "",
+                why_fit=r["why_fit"] or track_label(r["track"]),      # rows from before 013 have no stored line
                 packet_name=r["packet_name"], error=r["error"], first_shown=r["first_shown"],
                 why=r["why"], why_source=r["why_source"])
 
@@ -208,13 +217,13 @@ def _sorted(its: list[Item], day: date, window: int, scores: dict | None = None)
     return sorted(its, key=key)
 
 
-def _load(conn, day: date, why: dict | None = None, window: int = DEFAULTS["deadline_days"],
+def _load(conn, day: date, window: int = DEFAULTS["deadline_days"],
           scores: dict | None = None) -> list[Item]:
     """The rows pick() returns: first shown today, plus earlier ones still undecided and still open."""
     d = day.isoformat()
     rows = conn.execute(_SELECT + "WHERE i.first_shown = ? OR (i.status = 'shown' AND i.first_shown < ?)",
                         (d, d)).fetchall()
-    return _sorted([_item(r, day, why) for r in rows if not _stale(r, day)], day, window, scores)
+    return _sorted([_item(r, day) for r in rows if not _stale(r, day)], day, window, scores)
 
 
 def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
@@ -226,7 +235,16 @@ def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
     step = {"shown": "decide", "making": "making", "failed": "making", "ready": "submit",
             "needs_you": "submit", "applied": "done", "skipped": "done"}
     out: dict[str, list[Item]] = {"decide": [], "making": [], "submit": [], "done": []}
-    for it in _sorted([_item(r, day) for r in rows if not _stale(r, day)], day, DEFAULTS["deadline_days"]):
+    kept = []
+    for r in rows:
+        if _stale(r, day):
+            continue
+        # A ready / needs-you row whose job was applied to elsewhere (Jobs page) or closed (rejected / offer)
+        # has nothing left to submit.
+        if step[r["status"]] == "submit" and tracker.RANK.get(r["opp_status"], 0) >= tracker.RANK["applied"]:
+            continue
+        kept.append(_item(r, day))
+    for it in _sorted(kept, day, DEFAULTS["deadline_days"]):
         out[step[it.status]].append(it)
     return out
 
@@ -234,10 +252,11 @@ def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
 # ---- actions on one row (task 5) ----
 
 def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime) -> bool:
-    """shown/failed -> making. False for any other status, so a double click or a reload re-post does nothing
-    (the caller starts the background packet only when this returns True). One UPDATE, so it is atomic."""
+    """shown/failed/needs_you -> making (needs_you = "Remake" with a new why). False for any other status, so a
+    double click or a reload re-post does nothing (the caller starts the background packet only when this returns
+    True). One UPDATE, so it is atomic."""
     cur = conn.execute("UPDATE rundown_items SET status = 'making', why = ?, why_source = ?, started_at = ?, "
-                       "error = NULL, packet_name = NULL WHERE id = ? AND status IN ('shown', 'failed')",
+                       "error = NULL, packet_name = NULL WHERE id = ? AND status IN ('shown', 'failed', 'needs_you')",
                        (why, why_source, now.isoformat(timespec="seconds"), item_id))
     conn.commit()
     return cur.rowcount == 1

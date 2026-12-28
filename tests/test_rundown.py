@@ -286,9 +286,37 @@ class PickTest(unittest.TestCase):
         got = {i.opportunity_id: i for i in self.pick(date(2027, 1, 10))}
         self.assertEqual(got[a].why_fit, "Vision research lab")
         self.assertEqual(got[b].why_fit, "Berlin")
-        self.assertEqual(got[c].why_fit, "ai_for_good")
+        self.assertEqual(got[c].why_fit, "AI for good")         # readable track label, not the raw id
         self.assertEqual(got[a].url, "https://example.org/1")
         self.assertEqual(got[a].status, "shown")
+        # items() reads back the same stored line (one code path for the page).
+        back = {i.opportunity_id: i.why_fit for i in rundown.items(self.conn, date(2027, 1, 10))["decide"]}
+        self.assertEqual(back, {a: "Vision research lab", b: "Berlin", c: "AI for good"})
+        stored = {r[0]: r[1] for r in self.conn.execute("SELECT opportunity_id, why_fit FROM rundown_items")}
+        self.assertEqual(stored[c], "AI for good")
+
+    def test_why_fit_old_rows_fall_back_to_track_label(self):
+        a = self.add("summer", "target")
+        self.pick(date(2027, 1, 10))
+        self.conn.execute("UPDATE rundown_items SET why_fit = NULL")
+        self.conn.execute("UPDATE opportunities SET track = 'cv_robotics_research' WHERE id = ?", (a,))
+        got = rundown.items(self.conn, date(2027, 1, 10))["decide"]
+        self.assertEqual(got[0].why_fit, "Vision / robotics research")
+        self.assertEqual(rundown.track_label("investigative"), "Investigative / OSINT")
+        self.assertEqual(rundown.track_label("other"), "General match")
+
+    def test_pick_tolerates_row_inserted_meanwhile(self):
+        """A second Start today (another request) inserted the same job after this pick read the table:
+        no IntegrityError, and the row is still returned once."""
+        oid = self.add("summer", "target")
+
+        def racing_rank(conn, lst, profile, cfg, write=True, **kw):
+            if lst == "summer" and not conn.execute("SELECT 1 FROM rundown_items").fetchone():
+                conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
+                             "VALUES (?, 'summer', 'target', '2027-01-10')", (oid,))
+            return self.fake_rank(conn, lst, profile, cfg, write=write)
+        got = rundown.pick(self.conn, date(2027, 1, 10), {}, {}, rank_fn=racing_rank)
+        self.assertEqual([i.opportunity_id for i in got], [oid])
 
     def test_items_groups_by_step(self):
         day = date(2027, 1, 10)
@@ -303,6 +331,19 @@ class PickTest(unittest.TestCase):
         later = rundown.items(self.conn, day + timedelta(days=1))
         self.assertEqual(len(later["done"]), 0)
         self.assertEqual(len(later["making"]), 2)
+
+    def test_items_hides_ready_rows_already_applied_or_closed(self):
+        day = date(2027, 1, 10)
+        for _ in range(3):
+            self.add("summer", "target")
+        ids = [i.id for i in self.pick(day)]
+        self.conn.execute("UPDATE rundown_items SET status = 'ready' WHERE id = ?", (ids[0],))
+        self.conn.execute("UPDATE rundown_items SET status = 'needs_you' WHERE id = ?", (ids[1],))
+        self.conn.execute("UPDATE rundown_items SET status = 'ready' WHERE id = ?", (ids[2],))
+        opp = {r[0]: r[1] for r in self.conn.execute("SELECT id, opportunity_id FROM rundown_items")}
+        self.conn.execute("UPDATE opportunities SET status = 'applied' WHERE id = ?", (opp[ids[0]],))
+        self.conn.execute("UPDATE opportunities SET status = 'rejected' WHERE id = ?", (opp[ids[1]],))
+        self.assertEqual([i.id for i in rundown.items(self.conn, day)["submit"]], [ids[2]])
 
 
 class ActionsTest(unittest.TestCase):
@@ -333,6 +374,24 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(self.status(it.id)["error"], "no text.")
         self.assertTrue(rundown.approve(self.conn, it.id, "w", None, self.NOW))
         self.assertIsNone(self.status(it.id)["error"])
+
+    def test_approve_needs_you_remakes(self):
+        it = self.one()
+        rundown.approve(self.conn, it.id, "w", "typed", self.NOW)
+        rundown.finish(self.conn, it.id, packet.Result("pk", None, None, "needs_you", ["Check the dates."]))
+        self.assertTrue(rundown.approve(self.conn, it.id, "better why", "typed", self.NOW))
+        row = self.status(it.id)
+        self.assertEqual((row["status"], row["why"], row["error"]), ("making", "better why", None))
+        rundown.finish(self.conn, it.id, packet.Result("pk", None, None, "pass", []))
+        self.assertFalse(rundown.approve(self.conn, it.id, "x", "typed", self.NOW))     # ready: no remake
+
+    def test_skip_ready_and_needs_you(self):
+        for verdict in ("pass", "needs_you"):
+            it = self.one() if verdict == "pass" else self.fresh()
+            rundown.approve(self.conn, it.id, "w", "typed", self.NOW)
+            rundown.finish(self.conn, it.id, packet.Result("pk", None, None, verdict, ["x."]))
+            rundown.skip(self.conn, it.id, date(2027, 1, 10))
+            self.assertEqual(self.status(it.id)["status"], "skipped")
 
     def test_finish_verdicts(self):
         for verdict, want in (("pass", "ready"), ("needs_you", "needs_you"), ("failed", "failed")):
