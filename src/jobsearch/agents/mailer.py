@@ -290,7 +290,7 @@ def replies_since(imap, wanted: dict) -> set:
     imap.select("INBOX", readonly=True)                # readonly=True sends EXAMINE, never SELECT
     found = set()
     for addr, since in wanted.items():
-        if not mail_alerts._SAFE_SENDER.match(addr or ""):
+        if not mail_alerts._SAFE_SENDER.fullmatch(addr or ""):   # fullmatch: no trailing newline slips past $
             continue                                   # odd characters could change the IMAP command
         typ, data = imap.search(None, "FROM", f'"{addr}"', "SINCE", mail_alerts._imap_date(since))
         if typ == "OK" and any((chunk or b"").split() for chunk in data):

@@ -597,6 +597,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             if path is None:
                 return _go("/today", "step-5", "no open draft for this pick in the drafts folder")
             res = mailer.approve_and_send(c, path, today=_day(), expected_hash=draft_hash, **(send_kw or {}))
+            if res.sent and pick["person_id"]:
+                from ..agents import replies
+                replies.close_after_send(c, pick["person_id"], _day())    # a new message answers their reply
         finally:
             c.close()
         return _go("/today", "step-5", res.reason)
@@ -685,19 +688,40 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def today_start():
         """Start today: people (5 + 1 and chain steps), jobs, LinkedIn acceptances, Gmail replies. Each part
         that fails adds one line to the message; the others still run and the page shows every step."""
-        from ..agents import people, replies
+        from ..agents import people
         reply_failures.clear()
         c = conn()
         try:
-            people.make_today(c, _pcfg(), today=_day(), draft_kw=draft_kw or {}, reply_check=safe_reply_check)
+            try:
+                people.make_today(c, _pcfg(), today=_day(), draft_kw=draft_kw or {}, reply_check=safe_reply_check)
+            except Exception as e:                   # noqa: BLE001 - OutreachError, YAML, sqlite: the rest still runs
+                reply_failures.append(f"People list failed: {e.__class__.__name__}")
             safe_pick(c)
-            safe_accept_check(c)
-            err = replies.scan(c, _day(), check=reply_scan)
-            if err:
-                reply_failures.append(err)
+            safe_checks(c)
         finally:
             c.close()
         return _go("/today", "step-1", "; ".join(reply_failures))
+
+    def safe_checks(c):
+        """The read-only Gmail checks: LinkedIn acceptances (step 3) and replies (step 2). Errors become lines."""
+        from ..agents import replies
+        safe_accept_check(c)
+        err = replies.scan(c, _day(), check=reply_scan)
+        if err:
+            reply_failures.append(err)
+
+    @app.post("/today/check")
+    def today_check():
+        """"Check Gmail again": only the two read-only checks, no new picks or jobs."""
+        reply_failures[:] = [f for f in reply_failures
+                             if not f.startswith(("Gmail check failed", "LinkedIn check failed"))]
+        c = conn()
+        try:
+            safe_checks(c)
+        finally:
+            c.close()
+        return _go("/today", "step-2", "; ".join(f for f in reply_failures
+                                                 if f.startswith(("Gmail check failed", "LinkedIn check failed"))))
 
     @app.post("/today/make")
     def today_make():

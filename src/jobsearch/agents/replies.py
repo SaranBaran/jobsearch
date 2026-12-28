@@ -112,6 +112,14 @@ def answered(conn: sqlite3.Connection, hit_id: int, day: date) -> None:
     conn.commit()
 
 
+def close_after_send(conn: sqlite3.Connection, person_id: int, day: date) -> None:
+    """She wrote to them again through the app ("Approve & send"): their open hit leaves step 2.
+    No event here: the send already logged 'sent', and a 'replied' now would close the new follow-up."""
+    conn.execute("UPDATE reply_hits SET answered_at = ? WHERE person_id = ? AND answered_at IS NULL "
+                 "AND dismissed_at IS NULL", (day.isoformat(), person_id))
+    conn.commit()
+
+
 def dismiss(conn: sqlite3.Connection, hit_id: int, day: date) -> None:
     """Not a reply (e.g. an auto-reply): the hit leaves Today, nothing is logged."""
     conn.execute("UPDATE reply_hits SET dismissed_at = ? WHERE id = ? AND answered_at IS NULL "

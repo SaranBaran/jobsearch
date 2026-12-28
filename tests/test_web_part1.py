@@ -351,6 +351,64 @@ class TodaySteps(WebBase):
         self.assertEqual(r.headers["location"], "/status")
         self.assertIn("Tess Tracker", self.step(c.get("/today").text, 2))
 
+    def test_start_today_people_error_is_a_line(self):
+        from jobsearch.agents import people
+        picked, scanned = [], []
+        c = self.client_with(pick=lambda conn, day: picked.append(day) or [],
+                             scan=lambda wanted: scanned.append(wanted) or set())
+        ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
+        tracker.record_event(self.conn, "sent", person_id=ann, at=date(2027, 1, 1))
+        self.conn.commit()
+        with mock.patch.object(people, "make_today", side_effect=RuntimeError("boom")):
+            r = c.post("/today/start")
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("People+list+failed%3A+RuntimeError", r.headers["location"])
+        self.assertTrue(r.headers["location"].endswith("#step-1"))
+        self.assertEqual((picked, len(scanned)), ([self.DAY], 1))      # the other parts still ran
+
+    def test_send_through_app_closes_reply(self):
+        from jobsearch.agents import replies
+        c = self.client()
+        c.post("/today/make")
+        pick = self.first_pick(6)                     # Rita, the email recruiter pick
+        h = self.shown_hash(c, pick["id"])
+        self.assertTrue(h)
+        replies.add_manual(self.conn, pick["person_id"], self.DAY)
+        c.post(f"/today/{pick['id']}/send", data={"draft_hash": h})
+        self.assertEqual(replies.open_hits(self.conn), [])
+        self.assertEqual(self.conn.execute("SELECT answered_at FROM reply_hits").fetchone()[0], self.DAY.isoformat())
+
+    def test_check_gmail_again(self):
+        ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
+        tracker.record_event(self.conn, "sent", person_id=ann, at=date(2027, 1, 1))
+        self.conn.commit()
+        accepted, picked = [], []
+        c = self.client_with(scan=lambda wanted: set(wanted), accept=lambda conn, day: accepted.append(day) or [],
+                             pick=lambda conn, day: picked.append(day) or [])
+        self.assertNotIn('action="/today/check"', c.get("/today").text)    # before Start today: that button covers it
+        c.post("/today/start")
+        picks = self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0]
+        self.assertIn('action="/today/check"', self.step(c.get("/today").text, 2))
+        self.conn.execute("DELETE FROM reply_hits")
+        self.conn.commit()
+        r = c.post("/today/check")
+        self.assertEqual(r.headers["location"], "/today#step-2")
+        self.assertEqual(len(accepted), 2)
+        self.assertEqual(picked, [self.DAY])                                # no new job pick
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0], picks)
+        from jobsearch.agents import replies
+        self.assertEqual([h["name"] for h in replies.open_hits(self.conn)], ["Ann Example"])
+
+    def test_check_gmail_again_failure_line(self):
+        def boom(*a):
+            raise OSError("down")
+        ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
+        tracker.record_event(self.conn, "sent", person_id=ann, at=date(2027, 1, 1))
+        self.conn.commit()
+        r = self.client_with(scan=boom).post("/today/check")
+        self.assertTrue(r.headers["location"].endswith("#step-2"))
+        self.assertIn("Gmail+check+failed%3A+OSError", r.headers["location"])
+
     def test_jobs_done_fold(self):
         item = self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
                                  "VALUES (?, 'summer', 'target', ?)", (self.opp, self.DAY.isoformat())).lastrowid

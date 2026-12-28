@@ -34,7 +34,7 @@ class RepliesSince(unittest.TestCase):
     def test_replies_since_readonly(self):
         imap = FakeIMAP(has={"ann@example.org"})
         got = mailer.replies_since(imap, {"ann@example.org": DAY, "bob@example.org": DAY,
-                                          'bad"@example.org': DAY})
+                                          'bad"@example.org': DAY, "eve@example.org\n": DAY})
         self.assertEqual(got, {"ann@example.org"})
         self.assertEqual(imap.calls[0], ("select", "INBOX", True))
         self.assertTrue(all(c[0] in ("select", "search") for c in imap.calls))
@@ -98,6 +98,12 @@ class Scan(ScanBase):
 
 
 class Actions(ScanBase):
+    def test_close_after_send(self):
+        replies.add_manual(self.conn, self.ann, DAY)
+        replies.close_after_send(self.conn, self.ann, DAY)
+        self.assertEqual(replies.open_hits(self.conn), [])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type='replied'").fetchone()[0], 0)
+
     def test_answered_records_replied(self):
         replies.scan(self.conn, DAY, check=lambda w: {"ann@example.org"})
         hit = replies.open_hits(self.conn)[0]
