@@ -143,7 +143,18 @@ class TodayJobs(WebBase):
     def stored(self):
         return tuple(self.conn.execute("SELECT why, why_source FROM rundown_items WHERE id=?", (self.item,)).fetchone())
 
+    def local_llm(self, with_text=True):
+        """Auto-fill needs a localhost model setting and a posting text; set both (config may differ here)."""
+        p = mock.patch.dict("jobsearch.config.settings", {"llm": {"base_url": "http://localhost:11434/v1"}})
+        p.start()
+        self.addCleanup(p.stop)
+        if with_text:
+            self.conn.execute("UPDATE opportunities SET posting_text = 'Research on 3D mesh segmentation.' WHERE id=?",
+                              (self.opp,))
+            self.conn.commit()
+
     def test_autofill_stores_llm_text_and_prefills(self):
+        self.local_llm()
         c = self.client_chat(lambda messages: " I like the research at Org A. ")
         r = c.post(f"/today/job/{self.item}/autofill")
         self.assertEqual(r.headers["location"], f"/today#job-{self.item}")
@@ -157,24 +168,50 @@ class TodayJobs(WebBase):
 
         def down(messages):
             raise httpx.ConnectError("refused")
+        self.local_llm()
         r = self.client_chat(down).post(f"/today/job/{self.item}/autofill")
         self.assertIn("Auto-fill+needs+the+local+model+%28Ollama%29+running%3B+type+it+instead.", r.headers["location"])
         self.assertEqual(self.stored(), (None, None))
 
+    def test_autofill_needs_posting_text(self):
+        self.local_llm(with_text=False)
+        called = []
+        r = self.client_chat(lambda m: called.append(1) or "x").post(f"/today/job/{self.item}/autofill")
+        self.assertIn("Auto-fill+needs+the+posting+text", r.headers["location"])
+        self.assertEqual((called, self.stored()), ([], (None, None)))
+
+    def test_autofill_caps_two_sentences_400_chars(self):
+        self.local_llm()
+        c = self.client_chat(lambda m: "One. Two! Three? " + "x" * 500)
+        c.post(f"/today/job/{self.item}/autofill")
+        self.assertEqual(self.stored(), ("One. Two!", "llm"))
+        c = self.client_chat(lambda m: "y" * 500)
+        c.post(f"/today/job/{self.item}/autofill")
+        self.assertEqual(len(self.stored()[0]), 400)
+
+    def test_autofill_empty_reply(self):
+        self.local_llm()
+        r = self.client_chat(lambda m: "  ").post(f"/today/job/{self.item}/autofill")
+        self.assertIn("The+local+model+gave+no+suggestion", r.headers["location"])
+        self.assertEqual(self.stored(), (None, None))
+
     def test_autofill_refuses_remote_model(self):
         called = []
+        self.local_llm()
         c = self.client_chat(lambda m: called.append(1) or "x")
         with mock.patch.dict("jobsearch.config.settings", {"llm": {"base_url": "https://api.example.com/v1"}}):
             c.post(f"/today/job/{self.item}/autofill")
         self.assertEqual((called, self.stored()), ([], (None, None)))
 
     def test_edit_makes_typed(self):
+        self.local_llm()
         c = self.client_chat(lambda m: "I like Org A.")
         c.post(f"/today/job/{self.item}/autofill")
         c.post(f"/today/job/{self.item}/approve", data={"why": "I like Org A a lot.", "why_source": "llm"})
         self.assertEqual(self.stored(), ("I like Org A a lot.", "typed"))
 
     def test_unedited_llm_stays_llm(self):
+        self.local_llm()
         c = self.client_chat(lambda m: "I like Org A.")
         c.post(f"/today/job/{self.item}/autofill")
         c.post(f"/today/job/{self.item}/approve", data={"why": "I like Org A.", "why_source": "typed"})

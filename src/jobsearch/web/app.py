@@ -380,6 +380,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
             if host not in ("localhost", "127.0.0.1"):
                 return _go("/today", f"job-{item_id}", "Auto-fill only uses a model running on this computer; type it instead.")
+            if not (r["posting_text"] or "").strip():     # nothing to ground it in: the model would invent
+                return _go("/today", f"job-{item_id}", "Auto-fill needs the posting text: click Approve first, or type it.")
             prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
             posting = f"{r['org'] or ''}: {r['title'] or ''}\n\n{(r['posting_text'] or '')[:6000]}"
             try:
@@ -389,7 +391,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 return _go("/today", f"job-{item_id}", "Auto-fill needs the local model (Ollama) running; type it instead.")
             text = " ".join((text or "").split()).strip("\"' ")
             if not text:
-                return _go("/today", f"job-{item_id}", "Auto-fill needs the local model (Ollama) running; type it instead.")
+                return _go("/today", f"job-{item_id}", "The local model gave no suggestion; type it instead.")
+            # Keep at most the first two sentences and 400 characters.
+            text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:2])[:400].strip()
             c.execute("UPDATE rundown_items SET why = ?, why_source = 'llm' WHERE id = ?", (text, item_id))
             c.commit()
         finally:
