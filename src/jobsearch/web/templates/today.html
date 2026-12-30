@@ -71,6 +71,7 @@
 <section id="step-2" class="step">
 {{ note('step-2') }}<h2>2. Replied to you ({{ s2.rows|length }})</h2>
 {% if made %}<form class="inline" method="post" action="/today/check"><button>Check Gmail again</button></form>{% endif %}
+{% if s2.mail %}<p><a href="/status#gmail">{{ s2.mail }} suggestion{{ '' if s2.mail == 1 else 's' }} from Gmail</a></p>{% endif %}
 {% for n in s2.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if not s2.rows and not s2.notes %}<p class="empty">No replies waiting ✓</p>{% endif %}
 {% for r in s2.rows %}

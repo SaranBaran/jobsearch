@@ -9,6 +9,33 @@
 {% block content %}
 <h1>Status</h1>
 
+{% if mail or mail_error %}
+<section id="gmail" class="step">
+<h2>Suggestions from Gmail ({{ mail|length }})</h2>
+{% if mail_error %}<p class="warn">{{ mail_error }}</p>{% endif %}
+{% set label = {'interview': 'Looks like an interview', 'rejection': 'Looks like a rejection', 'reply': 'Looks like a reply', 'followup': 'They may want to hear from you later', 'unsure': 'Not sure, please look'} %}
+{% for m in mail %}{% set h = m.h %}
+<div class="pick" id="mail-{{ h.id }}"><b>{{ label[h.kind] }}</b>: {{ h.subject or '(no subject)' }}
+  <span class="muted">· {{ h.person or h.from_name }} · {{ h.received_at }}</span> <a href="{{ m.url }}" target="_blank" rel="noopener">Open in Gmail</a>
+  {% if h.quote %}<div class="muted">“{{ h.quote }}”</div>{% endif %}
+  <form method="post" action="/mail/{{ h.id }}/dismiss">
+  {% if h.kind in ('interview', 'rejection', 'unsure') %}
+    <select name="job" aria-label="Job"><option value="">Which job?</option>
+      {% if h.opportunity_id and h.opportunity_id not in apps|map(attribute='id')|list %}<option value="{{ h.opportunity_id }}" selected>The job this email is about</option>{% endif %}
+      {% for a in apps %}<option value="{{ a.id }}"{{ ' selected' if a.id == h.opportunity_id }}>{{ a.org or '-' }}: {{ a.title }}</option>{% endfor %}</select>
+  {% endif %}
+  {% if h.kind in ('interview', 'unsure', 'followup') %}<input type="date" name="date" aria-label="Date" value="{{ (h.starts_at or '')[:10] }}">{% endif %}
+  {% if h.kind in ('interview', 'unsure') %}<input type="time" name="time" aria-label="Time" value="{{ (h.starts_at or '')[11:] }}">
+    <button formaction="/mail/{{ h.id }}/interview">✓ Add interview</button>{% endif %}
+  {% if h.kind in ('rejection', 'unsure') %}<button formaction="/mail/{{ h.id }}/rejected">✓ Rejected</button>{% endif %}
+  {% if h.kind == 'reply' or (h.kind == 'unsure' and h.person_id) %}<button formaction="/mail/{{ h.id }}/reply">✓ They replied</button>{% endif %}
+  {% if h.kind == 'followup' %}<button formaction="/mail/{{ h.id }}/followup">✓ Write again on this day</button>{% endif %}
+    <button>{{ {'interview': 'Not an interview', 'rejection': 'Not a rejection'}.get(h.kind, 'Dismiss') }}</button></form>
+</div>
+{% endfor %}
+</section>
+{% endif %}
+
 <section id="coming-up" class="step">
 <h2>Coming up, next 14 days ({{ coming|length }})</h2>
 {% for r in coming %}

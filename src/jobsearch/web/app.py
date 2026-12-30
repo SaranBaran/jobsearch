@@ -59,7 +59,7 @@ def _split_draft(text: str) -> tuple[list[str], str]:
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, discover=None, packet_runner=None, rundown_pick=None,
-               reply_scan=None, chat_fn=None, prewrite=False, form_opener=None) -> FastAPI:
+               reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -77,6 +77,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     chat_fn: the local model call for the Why box's Auto-fill, called as chat_fn(messages) (default: llm.chat;
     tests pass a fake). prewrite: "Start today" also writes the Why boxes in the background (the serve command
     turns it on). form_opener: opens and fills an application form (default: formfill.open_and_fill).
+    mail_scan: the Gmail spotter, called as mail_scan(conn, day) -> error line or None, in the background when Today
+    or Status opens (at most every 15 minutes). Off by default; the serve command passes spotter.run.
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
@@ -146,6 +148,32 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         t = threading.Thread(target=run, daemon=True)
         threads.append(t)
         t.start()
+    mail = {"at": None, "error": None}  # the last Gmail suggestions scan: when it started, what went wrong
+    mail_lock = threading.Lock()        # one scan at a time
+
+    def look_at_mail(force: bool = False):
+        """Look for new Gmail suggestions in the background, so the page never waits for Gmail."""
+        now = datetime.now()
+        if mail_scan is None or (not force and mail["at"] and (now - mail["at"]).total_seconds() < 15 * 60):
+            return
+        if not mail_lock.acquire(blocking=False):
+            return
+        mail["at"] = now
+
+        def run():
+            try:
+                c = db.connect(db_path)
+                try:
+                    mail["error"] = mail_scan(c, _day())
+                finally:
+                    c.close()
+            except Exception as e:      # noqa: BLE001 - a mail check must never stop the app
+                mail["error"] = f"Gmail check failed: {e.__class__.__name__}"
+            finally:
+                mail_lock.release()
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
     start_packet = packet_runner or _thread_runner
     for item_id in unfinished:
         start_packet(item_id)
@@ -176,11 +204,14 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     @app.get("/status")
     def status_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
-        from ..agents import linkedin_flow, status
+        from ..agents import linkedin_flow, spotter, status
+        look_at_mail()
         c = conn()
         try:
             day = _day()
             ctx = {
+                "mail": [{"h": h, "url": _message_link(h["message_id"])} for h in spotter.open_hits(c)],
+                "mail_error": mail["error"],
                 "coming": status.coming_up(c, day),
                 "other": status.other_deadlines(c, day),
                 "apps": status.applications(c),
@@ -212,15 +243,62 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _back(back, "/status", "applications")
 
+    def _when(day_text: str, time_text: str) -> str | None:
+        """"YYYY-MM-DD" or "YYYY-MM-DD HH:MM" from a form's date and time; None if there is no valid date."""
+        fmt = "%Y-%m-%d %H:%M" if time_text else "%Y-%m-%d"
+        try:
+            return datetime.strptime(f"{day_text} {time_text}".strip(), fmt).strftime(fmt)
+        except ValueError:
+            return None
+
+    @app.post("/mail/{hit_id}/{action}")
+    def mail_decide(hit_id: int, action: str, job: str = Form(""), date: str = Form(""), time: str = Form("")):
+        """Her click on a Gmail suggestion. Only this changes a status; the scan itself never does."""
+        from fastapi import HTTPException
+        from ..agents import replies, spotter, status
+        if action not in ("interview", "rejected", "reply", "followup", "dismiss"):
+            raise HTTPException(404)
+        c = conn()
+        try:
+            h = c.execute("SELECT * FROM mail_hits WHERE id = ?", (hit_id,)).fetchone()
+            if not h:
+                raise HTTPException(404)
+            opp = status.job(c, int(job)) if job.isdigit() else None
+            pid, start = h["person_id"], _when(date, time)
+            problem = {"interview": "Not added: pick a date for the interview." if not start
+                       else "" if opp else "Not added: choose the job.",
+                       "rejected": "" if opp else "Not saved: choose the job.",
+                       "reply": "" if pid else "Not saved: the app does not know this person.",
+                       "followup": "Not saved: pick a date to write again." if not start
+                       else "" if pid else "Not saved: the app does not know this person."}.get(action, "")
+            if problem:
+                return _go("/status", "gmail", problem)
+            if not spotter.close(c, hit_id, "dismissed" if action == "dismiss" else "confirmed", _day()):
+                return _go("/status", "gmail")           # already decided (a double click)
+            if action == "interview":
+                c.execute("INSERT INTO interviews (opportunity_id, person_id, starts_at, note, source_message_id) "
+                          "VALUES (?, ?, ?, ?, ?)", (opp["job"]["id"], pid, start, h["subject"], h["message_id"]))
+                if opp["result"] != "interview":
+                    tracker.record_event(c, "call booked", opportunity_id=opp["job"]["id"], at=_day())
+            elif action == "rejected":
+                tracker.record_event(c, "rejected", opportunity_id=opp["job"]["id"], at=_day())
+            elif action == "reply":
+                replies.add_manual(c, pid, _day())
+            elif action == "followup":
+                tracker.record_event(c, "replied", person_id=pid, at=_day())
+                tracker.add_followup(c, start[:10], pid, note="they asked to hear from you then")
+            c.commit()
+        finally:
+            c.close()
+        return _go("/status", "gmail")
+
     @app.post("/jobs/{opp_id}/interview")
     def interview_add(opp_id: int, date: str = Form(""), time: str = Form(""), note: str = Form("")):
         """An interview with its date. The application's result becomes "interview" too."""
-        from datetime import datetime as dt
         from fastapi import HTTPException
         from ..agents import status
-        try:
-            start = dt.strptime(f"{date} {time}".strip(), "%Y-%m-%d %H:%M" if time else "%Y-%m-%d")
-        except ValueError:
+        start = _when(date, time)
+        if not start:
             return _go(f"/jobs/{opp_id}", msg="Not added: pick a date for the interview.")
         c = conn()
         try:
@@ -228,7 +306,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             if not j:
                 raise HTTPException(404)
             c.execute("INSERT INTO interviews (opportunity_id, starts_at, note) VALUES (?, ?, ?)",
-                      (opp_id, start.strftime("%Y-%m-%d %H:%M" if time else "%Y-%m-%d"), note.strip() or None))
+                      (opp_id, start, note.strip() or None))
             if j["result"] != "interview":
                 tracker.record_event(c, "call booked", opportunity_id=opp_id, at=_day())
             c.commit()
@@ -814,7 +892,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     @app.get("/today")
     def today_page(request: Request, msg: str = "", next: str = "", nextlabel: str = "", at: str = ""):
-        from ..agents import people
+        from ..agents import people, spotter
+        look_at_mail()
         c = conn()
         try:
             day = _day()
@@ -857,6 +936,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 seen.add(pid)
                 return True
 
+            suggestions = len(spotter.open_hits(c))
             hits = [{"h": h, "gmail": _gmail_link(h["from_addr"])} for h in replies.open_hits(c)
                     if first_time(h["person_id"])]
             connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c) if first_time(p["id"])]
@@ -901,7 +981,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             at = ""
         steps = {
             2: {"rows": hits, "done": hits_done,
-                "notes": [f for f in reply_failures if f.startswith("Gmail check failed")]},
+                "notes": [f for f in reply_failures if f.startswith("Gmail check failed")], "mail": suggestions},
             3: {"rows": connected, "done": connected_done,
                 "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")]},
             4: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"],
@@ -916,6 +996,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
                       "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks, "cant": cant,
                       "day": day.isoformat()}, at)
+
+    def _message_link(message_id: str) -> str:
+        """A Gmail search for exactly this email (opens in her browser)."""
+        from urllib.parse import quote
+        return f"https://mail.google.com/mail/u/0/#search/rfc822msgid%3A{quote(message_id.strip('<>'), safe='')}"
 
     def _gmail_link(addr) -> str:
         """A Gmail search for mail from this address (opens in her browser; the app never fetches it)."""
@@ -1144,7 +1229,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     @app.post("/today/check")
     def today_check():
-        """"Check Gmail again": only the two read-only checks, no new picks or jobs."""
+        """"Check Gmail again": only the read-only checks, no new picks or jobs."""
+        look_at_mail(force=True)
         reply_failures[:] = [f for f in reply_failures
                              if not f.startswith(("Gmail check failed", "LinkedIn check failed"))]
         c = conn()

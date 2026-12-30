@@ -22,6 +22,7 @@ def main(argv=None) -> int:
     p.add_argument("person_id", type=int); p.add_argument("event"); p.add_argument("--date")
     p = sub.add_parser("can-contact", help="pacing check before drafting to someone at an org")
     p.add_argument("org_id", type=int); p.add_argument("--person", type=int)
+    sub.add_parser("mail", help="look in Gmail (read-only) for interviews, rejections and replies to suggest")
     p = sub.add_parser("serve", help="run the local web UI"); p.add_argument("--port", type=int, default=8000)
 
     # Fact bank (stage 2). New facts always start pending; only approved ones reach agents.
@@ -204,6 +205,13 @@ def main(argv=None) -> int:
         print("OK to draft" if r.ok else "NOT OK")
         for x in r.reasons: print("  blocked:", x)
         for x in r.warnings: print("  check:", x)
+    elif a.cmd == "mail":
+        from .agents import spotter
+        before = len(spotter.open_hits(conn))
+        err = spotter.run(conn, date.today())
+        n = len(spotter.open_hits(conn))
+        print(err or f"{n - before} new suggestion(s), {n} waiting on the Status page.")
+        return 1 if err else 0
     elif a.cmd == "outreach":
         return _outreach(conn, a)
     elif a.cmd == "review":
@@ -216,9 +224,10 @@ def main(argv=None) -> int:
         return _people(conn, a)
     elif a.cmd == "serve":
         import uvicorn
+        from .agents import spotter
         from .web.app import create_app
         # Bound to localhost only: this app holds personal data and has no login.
-        uvicorn.run(create_app(a.db, prewrite=True), host="127.0.0.1", port=a.port)
+        uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run), host="127.0.0.1", port=a.port)
     return 0
 
 
