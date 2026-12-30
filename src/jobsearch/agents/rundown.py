@@ -8,6 +8,7 @@ A job she can't apply to (agents/eligible.py: degree, term, work permit) is take
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -98,6 +99,26 @@ def track_label(track: str | None) -> str:
 def _why_fit(r: "scout.Ranked") -> str:
     """The one readable line stored with the row: LLM reason, else the first note, else the track label."""
     return r.llm_why or (r.notes[0] if r.notes else "") or track_label(r.track)
+
+
+_RESEARCH = re.compile(r"\b(research\w*|fellow(ship)?)\b", re.I)
+
+
+def dive_reason(conn: sqlite3.Connection, opp_id: int, profile: dict) -> str | None:
+    """Why this job deserves her own words and people work ("Dive deeper"), or None for a job the app can make ready
+    without waiting (owner decision 2026-12-31). dive_orgs in the scout profile: organizations she named herself."""
+    r = conn.execute("SELECT o.title, o.track, o.org_id, g.name AS org FROM opportunities o "
+                     "LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?", (opp_id,)).fetchone()
+    org = f" {scout._norm(r['org'] or '')} "
+    if any(f" {scout._norm(str(x))} " in org for x in (profile or {}).get("dive_orgs") or []):
+        return f"{r['org']} is on your list"
+    if r["track"] in ("ai_for_good", "investigative"):
+        return "AI for good" if r["track"] == "ai_for_good" else "Investigative work"
+    if _RESEARCH.search(r["title"] or ""):
+        return "Research role"
+    if r["org_id"] and conn.execute("SELECT 1 FROM events WHERE org_id = ? AND type = 'sent'", (r["org_id"],)).fetchone():
+        return f"You have written to someone at {r['org']}"
+    return None
 
 
 def _kind(k: str | None) -> str:

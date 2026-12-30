@@ -190,7 +190,7 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str) ->
     el.fill(answer)
     if f["kind"] == "date":
         page.keyboard.press("Escape")          # closes the calendar
-    return bool(el.input_value().strip())
+    return True                                # fill() checks what the page still holds, and tries again
 
 
 # Is the control still holding something? (Greenhouse shows a chosen option or file next to the input, not in it.)
@@ -240,22 +240,28 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "") -> dict:
             "why": [name(f) for f in fields if why and f["n"] in held and f["kind"] in ("long", "text") and asks_why(f["label"])]}
 
 
-def open_and_fill(url: str, answers: dict, files: dict[str, Path], report, why: str = "") -> None:
-    """Open the form in a new Chrome window, fill it in, call report(result), and keep the window open until the owner
-    closes it. Blocks, so run it in a thread."""
+def open_and_fill(jobs: list[dict], answers: dict) -> None:
+    """Open each job's form in its own tab of one new Chrome window, fill it in, and keep the window open until the
+    owner closes it. A job is {'url', 'files', 'why', 'report'}; report(result) is called once per job, with
+    {'error': ...} when its form could not be filled in. Blocks, so run it in a thread."""
     from playwright.sync_api import Error, sync_playwright
     with sync_playwright() as p:
         try:
-            browser = p.chromium.launch(channel="chrome", headless=False)
+            tabs = p.chromium.launch(channel="chrome", headless=False).new_context(no_viewport=True)
         except Error as e:
             raise FormError("Couldn't open Google Chrome.") from e
-        page = browser.new_page(no_viewport=True)
+        for j in jobs:
+            page = None
+            try:
+                page = tabs.new_page()
+                page.goto(form_url(j["url"]), wait_until="domcontentloaded", timeout=60_000)
+                j["report"](fill(page, answers, j["files"], j["why"]))
+            except FormError as e:
+                j["report"]({"error": str(e)})
+            except Error:
+                j["report"]({"error": "Couldn't find the application form on the page (it may be closed)."})
         try:
-            page.goto(form_url(url), wait_until="domcontentloaded", timeout=60_000)
-            report(fill(page, answers, files, why))
-        except Error as e:
-            raise FormError("Couldn't find the application form on the page (it may be closed).") from e
-        try:
-            page.wait_for_event("close", timeout=0)
+            while tabs.pages:
+                tabs.pages[0].wait_for_event("close", timeout=0)
         except Error:
             pass                               # the whole browser was closed

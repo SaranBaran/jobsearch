@@ -127,7 +127,7 @@
 {% if s4.count == 0 %}
 <p class="empty">{{ 'No jobs waiting ✓' if made or s4.done else 'No jobs yet — click Start today' }}</p>
 {% else %}
-<p class="muted">The app doesn't apply for you here. Click this after you submit on the company's site.</p>
+<p class="muted">Industry jobs get ready by themselves; the ones worth more effort wait for your Why. The app doesn't apply for you here. You always press Submit.</p>
 <h3>4a Decide ({{ jobs.decide|length + jobs.making|length }})</h3>
 {% if not jobs.decide and not jobs.making %}<p class="empty">Nothing to decide ✓</p>{% endif %}
 {% for key, label in lists %}
@@ -135,7 +135,14 @@
 {% set mk = jobs.making|selectattr('list', 'equalto', key)|list %}
 {% if dec or mk %}<h4>{{ label }}</h4>{% endif %}
 {% for it in dec %}
+{% if it.id in preparing %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
+  <div class="muted" data-wait="job-{{ it.id }}">Getting this ready for you: Why, CV + letter… (this page updates by itself)</div>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
+</div>
+{% else %}
+<div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
+  {% if dive.get(it.id) %}<div><span class="tag">Dive deeper: {{ dive[it.id] }}</span></div>{% endif %}
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   <div class="muted">{{ it.why_fit }}</div>
   <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
@@ -145,6 +152,7 @@
   {% if it.why_source == 'llm' %}<div class="muted">Auto-filled by the local model: check it, and edit if it's off.</div>{% endif %}
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>
+{% endif %}
 {% endfor %}
 {% for it in mk %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
@@ -157,6 +165,8 @@
 {% endfor %}
 <h3>4b You submit these ({{ jobs.submit|length }})</h3>
 {% if not jobs.submit %}<p class="empty">Nothing ready yet ✓</p>{% endif %}
+{% if to_open %}<form method="post" action="/today/fill-all"><button>{{ 'Open the next %d forms' % to_open if to_open > 1 else 'Open the form' }}, filled in</button>
+  <span class="muted">one Chrome window, a tab per job; check each one and press Submit yourself</span></form>{% endif %}
 {% for key, label in lists %}
 {% set sub = jobs.submit|selectattr('list', 'equalto', key)|list %}
 {% if sub %}<h4>{{ label }}</h4>{% endif %}
@@ -173,6 +183,7 @@
     <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
       <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
       <button>Remake</button></form>{% endif %}
+  {% if it.status == 'ready' and it.why and it.why_source == 'llm' %}<details><summary>Why text the app wrote (also in the letter): read it before you submit</summary>{{ it.why }}</details>{% endif %}
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
     {% if form.busy %}<p class="muted" data-wait="job-{{ it.id }}">Filling in the form in a new Chrome window… (this page updates by itself)</p>

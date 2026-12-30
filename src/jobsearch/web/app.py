@@ -709,20 +709,47 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         c.commit()
         return None
 
+    preparing: set = set()      # rows the app is about to make ready by itself (shown on Today as such)
+
+    def _industry(c, item_id: int) -> bool:
+        """May this undecided job be made ready without her Why? Not a "Dive deeper" job, nothing that says she may
+        not be able to apply, and the posting does not ask applicants not to use AI."""
+        from ..agents import formfill
+        from ..agents.scout_profile import load_profile
+        from ..config import settings
+        try:
+            profile = load_profile()
+            it = next(iter([x for x in rundown.items(c, _day())["decide"] if x.id == item_id]), None)
+            if it is None or rundown.dive_reason(c, it.opportunity_id, profile):
+                return False
+            text = c.execute("SELECT posting_text FROM opportunities WHERE id = ?", (it.opportunity_id,)).fetchone()[0]
+            return not formfill.forbids_ai(text) and not rundown.warnings_for(c, it, profile, settings.get("scout", {}))
+        except Exception:                            # noqa: BLE001 - e.g. a broken profile: she decides
+            return False
+
     def _write_ahead():
-        """After Start today: fill the empty Why boxes one by one, so Auto-fill is instant. She still approves each."""
+        """After Start today: fill the empty Why boxes one by one, so Auto-fill is instant. Industry jobs go straight
+        on to CV + letter (owner decision 2026-12-31); for the others she approves the Why. Submit is always hers."""
         def run():
             c = db.connect(db_path)
             try:
                 ids = [r["id"] for r in c.execute("SELECT id FROM rundown_items WHERE status = 'shown' "
-                                                  "AND COALESCE(why, '') = '' ORDER BY id")]
-                for i in ids:
+                                                  "AND (COALESCE(why, '') = '' OR why_source = 'llm') ORDER BY id")]
+                auto = {i for i in ids if _industry(c, i)}
+                preparing.update(auto)
+                for i in sorted(ids, key=lambda i: (i not in auto, i)):
                     with model_lock:
                         problem = _write_why(c, i, ahead=True)
+                    if i in auto:
+                        r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (i,)).fetchone()
+                        if r["why"] and not problem:
+                            _start(c, i, r["why"], r["why_source"])
+                        preparing.discard(i)
                     if problem and "(Ollama)" in problem[0]:
                         break                   # no model: the button will say so
                     time.sleep(0.2)             # let a waiting Auto-fill click go first
             finally:
+                preparing.clear()
                 c.close()
         t = threading.Thread(target=run, daemon=True)
         threads.append(t)
@@ -824,7 +851,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             raise HTTPException(404)
         return RedirectResponse(url, status_code=303)
 
-    form_state: dict = {}       # rundown item -> what happened to its form: {'busy'} | {'filled', 'left'} | {'error'}
+    FORMS_AT_ONCE = 5
+    form_state: dict = {}       # rundown item -> what happened to its form: {'busy'} | {'filled', 'left', 'open'} | {'error'}
 
     @app.get("/answers")
     def answers_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
@@ -838,46 +866,86 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         formfill.save_answers({k: str(v) for k, v in (await request.form()).items()})
         return _go("/answers", msg="Saved.", next_href="/today#step-4", next_label="Back to the jobs")
 
-    @app.post("/today/job/{item_id}/fill")
-    def job_fill(item_id: int):
-        """Fill in the job's application form in a Chrome window (rule 1). She checks it and presses Submit herself."""
+    def _form_job(c, item_id: int, answers: dict) -> dict | tuple:
+        """What open_and_fill needs for this row, or the message (as _go arguments) saying why its form stays shut."""
         from ..agents import formfill, packet, reviewer
-        here = f"job-{item_id}"
-        c = conn()
-        try:
-            r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text FROM rundown_items i "
-                          "JOIN opportunities o ON o.id = i.opportunity_id WHERE i.id = ?", (item_id,)).fetchone()
-            if not r or r["status"] != "ready" or not r["packet_name"]:
-                return _go("/today", here, "The CV and letter must pass the review first.")
-            files = {k: d / f"{r['packet_name']}.docx" for k, d in zip(("cv", "letter"), packet.out_dirs())}
-            if any(reviewer.current_status(c, p) not in ("pass", "pass_with_ok") for p in files.values()):
-                return _go("/today", here, "The CV or letter changed since its review, so I didn't open the form.")
-        finally:
-            c.close()
+        r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text FROM rundown_items i "
+                      "JOIN opportunities o ON o.id = i.opportunity_id WHERE i.id = ?", (item_id,)).fetchone()
+        if not r or r["status"] != "ready" or not r["packet_name"]:
+            return ("The CV and letter must pass the review first.",)
+        files = {k: d / f"{r['packet_name']}.docx" for k, d in zip(("cv", "letter"), packet.out_dirs())}
+        if any(reviewer.current_status(c, p) not in ("pass", "pass_with_ok") for p in files.values()):
+            return ("The CV or letter changed since its review, so I didn't open the form.",)
         if not formfill.site(r["url"]):
-            return _go("/today", here, "I can only fill in Greenhouse and Ashby forms.")
+            return ("I can only fill in Greenhouse and Ashby forms.",)
         if formfill.forbids_ai(r["posting_text"]):
-            return _go("/today", here, "This posting seems to ask applicants not to use AI, so fill it in yourself.")
-        answers = formfill.load_answers()
+            return ("This posting seems to ask applicants not to use AI, so fill it in yourself.",)
         if not answers:
-            return _go("/today", here, "Type your answers first.", "/answers", "Open Answers")
-        if form_state.get(item_id, {}).get("busy"):
-            return _go("/today", here)
-        form_state[item_id] = {"busy": True}
+            return ("Type your answers first.", "/answers", "Open Answers")
+        return {"url": r["url"], "files": files, "why": (r["why"] or "").strip(),
+                "report": lambda res: form_state.__setitem__(item_id, {**res, "open": "error" not in res})}
+
+    def _open_forms(jobs: dict, answers: dict):
+        """Fill in these rows' forms ({row id: job}) in one Chrome window, in the background (rule 1): she checks each
+        and presses Submit herself."""
+        from ..agents import formfill
+        for i in jobs:
+            form_state[i] = {"busy": True}
 
         def run():
+            error = None
             try:
-                (form_opener or formfill.open_and_fill)(r["url"], answers, files,
-                                                        lambda res: form_state.__setitem__(item_id, res),
-                                                        why=(r["why"] or "").strip())
+                (form_opener or formfill.open_and_fill)(list(jobs.values()), answers)
             except formfill.FormError as e:
-                form_state[item_id] = {"error": str(e)}
-            except Exception as e:      # noqa: BLE001 - never leave the row saying "filling in"
-                form_state[item_id] = {"error": f"Something went wrong ({type(e).__name__}); fill it in yourself."}
+                error = str(e)
+            except Exception as e:      # noqa: BLE001 - never leave a row saying "filling in"
+                error = f"Something went wrong ({type(e).__name__}); fill it in yourself."
+            for i in jobs:              # the window is closed now
+                if form_state[i].get("busy"):
+                    form_state[i] = {"error": error or "The window was closed before this form was filled in."}
+                form_state[i]["open"] = False
         t = threading.Thread(target=run, daemon=True)
         threads.append(t)
         t.start()
-        return _go("/today", here)
+
+    def _forms_to_open(jobs, cant: dict) -> list[int]:
+        """Ready rows with a form the app can fill that is not open in Chrome already, without a "Check first"."""
+        from ..agents import formfill
+        return [it.id for it in jobs["submit"] if it.status == "ready" and formfill.site(it.url) and not cant.get(it.id)
+                and not (form_state.get(it.id, {}).get("busy") or form_state.get(it.id, {}).get("open"))]
+
+    @app.post("/today/job/{item_id}/fill")
+    def job_fill(item_id: int):
+        """Fill in one job's application form. She checks it and presses Submit herself."""
+        from ..agents import formfill
+        answers = formfill.load_answers()
+        c = conn()
+        try:
+            job = _form_job(c, item_id, answers)
+        finally:
+            c.close()
+        if isinstance(job, tuple):
+            return _go("/today", f"job-{item_id}", *job)
+        if not form_state.get(item_id, {}).get("busy"):
+            _open_forms({item_id: job}, answers)
+        return _go("/today", f"job-{item_id}")
+
+    @app.post("/today/fill-all")
+    def job_fill_all():
+        """The next FORMS_AT_ONCE ready forms, each in its own tab. Still one Submit click per job, by her."""
+        from ..agents import formfill
+        answers = formfill.load_answers()
+        c = conn()
+        try:
+            rows = rundown.items(c, _day())
+            jobs = {i: _form_job(c, i, answers) for i in _forms_to_open(rows, _job_warnings(c, rows))}
+        finally:
+            c.close()
+        ok = {i: j for i, j in jobs.items() if isinstance(j, dict)}
+        if not ok:
+            return _go("/today", "step-4", *next(iter(jobs.values()), ("No forms to open.",)))
+        _open_forms(dict(list(ok.items())[:FORMS_AT_ONCE]), answers)
+        return _go("/today", "step-4")
 
     @app.get("/today/job/{item_id}/{kind}")
     def job_file(item_id: int, kind: str):
@@ -899,6 +967,15 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         if path.parent != folder or not path.is_file():
             raise HTTPException(404)
         return FileResponse(path, filename=path.name)
+
+    def _dive_reasons(c, jobs) -> dict:
+        """{row id: why it is a "Dive deeper" job}, for the rows she decides on."""
+        from ..agents.scout_profile import load_profile
+        try:
+            profile = load_profile()
+            return {it.id: why for it in jobs["decide"] if (why := rundown.dive_reason(c, it.opportunity_id, profile))}
+        except Exception:                            # noqa: BLE001 - "Start today" already reports a broken profile
+            return {}
 
     def _job_warnings(c, jobs) -> dict:
         """{row id: why she may not be able to apply}. A broken profile must not take the page down."""
@@ -988,6 +1065,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             jobs = rundown.items(c, day)
             from ..agents import packet, reviewer
             cant = _job_warnings(c, jobs)
+            dive = _dive_reasons(c, jobs)
             org_asks = {it.id: reviewer.org_question(c, packet.out_dirs()[1] / f"{it.packet_name}.docx")
                         for it in jobs["submit"] if it.status == "needs_you" and it.packet_name}
             made = bool(rows) or bool(c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ? AND added = 0",
@@ -1015,6 +1093,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..agents import formfill
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
+                      "dive": dive, "preparing": preparing, "to_open": min(len(_forms_to_open(jobs, cant)), FORMS_AT_ONCE),
                       "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks, "cant": cant,
                       "day": day.isoformat()}, at)
 

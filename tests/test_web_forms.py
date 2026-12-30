@@ -38,9 +38,9 @@ class Forms(WebBase):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
 
-        def opener(url, answers, files, report, why=""):
+        def opener(jobs, answers):
+            url, files, report, self.why = (jobs[0][k] for k in ("url", "files", "report", "why"))
             self.opened.append((url, answers, files))
-            self.why = why
             if error:
                 raise error
             report(result or {"filled": ["Name"], "left": ["Zebra essay"], "why": ["Motivation"]})

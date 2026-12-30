@@ -181,6 +181,11 @@ class Fill(unittest.TestCase):
         self.assertEqual(self.js("[first_name.value, email.value]"), ["Alex", "alex@example.org"])
         self.assertIn("First Name*", r["filled"])
 
+    def test_a_box_wiped_the_moment_it_is_filled_is_tried_again(self):
+        r = self.run_on(GREENHOUSE + "<script>first_name.addEventListener('input', () => { first_name.value = ''; }, {once: true})</script>")
+        self.assertEqual(self.js("first_name.value"), "Alex")
+        self.assertIn("First Name*", r["filled"])
+
     def test_a_value_the_page_refuses_is_reported_as_left(self):
         r = self.run_on(GREENHOUSE + "<script>setInterval(() => { email.value = ''; }, 50)</script>")
         self.assertIn("Email*", r["left"])
