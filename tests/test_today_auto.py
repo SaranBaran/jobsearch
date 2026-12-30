@@ -24,7 +24,7 @@ class Auto(WebBase):
         self.dirs = (Path(self.out.name) / "cvs", Path(self.out.name) / "covers")
         for d in self.dirs:
             d.mkdir()
-        self.started, self.opened, self.cant = [], [], {}
+        self.started, self.opened, self.cant, self.notes = [], [], {}, []
         for p in (mock.patch.object(packet, "out_dirs", lambda: self.dirs),
                   mock.patch.object(scout_profile, "load_profile", lambda *a: PROFILE),
                   mock.patch.object(rundown, "warnings_for", lambda c, it, *a: self.cant.get(it.opportunity_id, [])),
@@ -53,15 +53,17 @@ class Auto(WebBase):
             rundown.finish(c, item_id, packet.Result("p", None, None, "pass", []))
             c.close()
 
-        def opener(jobs, answers):
+        def opener(jobs, answers, more=None):
             self.opened.append(jobs)
+            self.more = more
             for j in jobs:
                 j["report"]({"filled": ["Name"], "left": [], "why": []})
             self.hold and time.sleep(self.hold)
         self.hold = 0
         self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY, prewrite=True,
                               allowed_hosts=("testserver",), packet_runner=runner, rundown_pick=lambda conn, d: [],
-                              reply_scan=lambda w: set(), accept_check=lambda *a: [], chat_fn=chat, form_opener=opener)
+                              reply_scan=lambda w: set(), accept_check=lambda *a: [], chat_fn=chat, form_opener=opener,
+                              notify=self.notes.append)
         return TestClient(self.app, follow_redirects=False)
 
     def finish_threads(self):
@@ -129,6 +131,50 @@ class Auto(WebBase):
         self.finish_threads()
         self.assertEqual([len(j) for j in self.opened], [5, 1])
         self.assertEqual({self.status(i) for i in ids}, {"ready"})         # opening is not applying
+
+    def test_a_submitted_form_is_marked_applied_and_the_next_one_opens(self):
+        ids = [self.job(title=f"Vision Intern {n}", status="ready")[0] for n in range(6)]
+        c = self.make_client()
+        c.post("/today/fill-all")
+        self.finish_threads()
+        self.opened[0][0]["report"]({"submitted": True})  # the site said "application received"
+        self.assertEqual([self.status(i) for i in ids], ["applied"] + ["ready"] * 5)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type = 'applied'").fetchone()[0], 1)
+        self.opened[0][0]["report"]({"submitted": True})  # seen twice: still one application
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type = 'applied'").fetchone()[0], 1)
+        self.conn.execute("UPDATE rundown_items SET status = 'skipped' WHERE id = ?", (ids[1],))
+        self.conn.commit()
+        self.assertIsNotNone(self.more())
+        self.assertEqual(c.get("/today").status_code, 200)
+
+    def test_morning_run(self):
+        easy, _ = self.job()
+        self.job(org="Lumen Optics")
+        self.conn.execute("UPDATE rundown_items SET first_shown = '2027-01-03'")
+        self.conn.commit()
+        self.make_client()
+        self.app.state.morning()
+        self.finish_threads()
+        self.assertEqual((self.started, [len(j) for j in self.opened]), ([easy], [1]))
+        self.assertEqual(self.status(easy), "ready")                       # filled in, never submitted by the app
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("1 form", self.notes[0])
+        self.assertIn("1 job", self.notes[0])                              # the one that waits for her Why
+
+    def test_morning_run_after_she_started_the_day_herself(self):
+        self.job()                                                         # first shown today
+        self.make_client()
+        self.app.state.morning()
+        self.finish_threads()
+        self.assertEqual((self.opened, self.notes), ([], []))
+
+    def test_when_the_morning_run_is_due(self):
+        from datetime import datetime
+        from jobsearch.web.app import morning_due
+        at = lambda h, m=0: datetime(2027, 1, 4, h, m)
+        self.assertEqual([morning_due(at(*t), "09:00", None) for t in ((8, 59), (9,), (15, 1), (23, 30))],
+                         [False, True, True, True])                        # the Mac was asleep at 9: whenever it wakes
+        self.assertFalse(morning_due(at(9, 5), "09:00", DAY))              # once a day
 
 
 del WebBase

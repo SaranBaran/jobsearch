@@ -8,6 +8,7 @@ questions, demographic questions and anything without a clear answer are left al
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -240,28 +241,62 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "") -> dict:
             "why": [name(f) for f in fields if why and f["n"] in held and f["kind"] in ("long", "text") and asks_why(f["label"])]}
 
 
-def open_and_fill(jobs: list[dict], answers: dict) -> None:
+KEEP_SECONDS = 20       # a submitted form's "thank you" page stays this long, then its tab closes
+_RECEIVED = re.compile(r"thank(?:s| you) for (?:applying|your application|submitting)"
+                       r"|application (?:has been|was) (?:successfully )?(?:submitted|received)|application submitted", re.I)
+
+
+def submitted(page) -> bool:
+    """Is this the "application received" page? Only once the form itself is gone (its text can promise a thank-you)."""
+    return not page.query_selector("input[type=file], input[name=email]") and bool(_RECEIVED.search(page.inner_text("body")))
+
+
+def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
     """Open each job's form in its own tab of one new Chrome window, fill it in, and keep the window open until the
-    owner closes it. A job is {'url', 'files', 'why', 'report'}; report(result) is called once per job, with
-    {'error': ...} when its form could not be filled in. Blocks, so run it in a thread."""
+    owner closes it. A job is {'url', 'files', 'why', 'report'}; report(result) is called with what was filled in, or
+    {'error': ...}, and again with {'submitted': True} when the owner pressed Submit and the site confirmed it.
+    more() -> the next job or None: asked after each submit, so a new form takes the finished one's place.
+    Blocks, so run it in a thread."""
     from playwright.sync_api import Error, sync_playwright
     with sync_playwright() as p:
         try:
             tabs = p.chromium.launch(channel="chrome", headless=False).new_context(no_viewport=True)
         except Error as e:
             raise FormError("Couldn't open Google Chrome.") from e
-        for j in jobs:
-            page = None
+        waiting: dict = {}                     # tab -> its job, until the site confirms the application
+
+        def open_one(j: dict) -> None:
             try:
                 page = tabs.new_page()
                 page.goto(form_url(j["url"]), wait_until="domcontentloaded", timeout=60_000)
                 j["report"](fill(page, answers, j["files"], j["why"]))
+                waiting[page] = j
             except FormError as e:
                 j["report"]({"error": str(e)})
             except Error:
                 j["report"]({"error": "Couldn't find the application form on the page (it may be closed)."})
+        for j in jobs:
+            open_one(j)
+        done: dict = {}                        # confirmed tab -> when to close it
         try:
             while tabs.pages:
-                tabs.pages[0].wait_for_event("close", timeout=0)
+                tabs.pages[0].wait_for_timeout(1000)
+                for page in list(waiting):
+                    try:
+                        if page.is_closed() or not submitted(page):
+                            if page.is_closed():
+                                del waiting[page]
+                            continue
+                    except Error:              # between two pages: look again in a second
+                        continue
+                    waiting.pop(page)["report"]({"submitted": True})
+                    done[page] = time.monotonic() + KEEP_SECONDS
+                    nxt = more() if more else None
+                    if nxt:
+                        open_one(nxt)
+                for page in [p for p, t in done.items() if time.monotonic() > t]:
+                    del done[page]
+                    if not page.is_closed():
+                        page.close()
         except Error:
             pass                               # the whole browser was closed

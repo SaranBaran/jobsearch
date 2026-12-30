@@ -24,6 +24,7 @@ def main(argv=None) -> int:
     p.add_argument("org_id", type=int); p.add_argument("--person", type=int)
     sub.add_parser("mail", help="look in Gmail (read-only) for interviews, rejections and replies to suggest")
     p = sub.add_parser("serve", help="run the local web UI"); p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--morning", metavar="HH:MM", help="every day at this time: Start today, then open the filled-in forms")
 
     # Fact bank (stage 2). New facts always start pending; only approved ones reach agents.
     fp = sub.add_parser("facts", help="fact bank: list, add, approve, check")
@@ -226,11 +227,12 @@ def main(argv=None) -> int:
         return _people(conn, a)
     elif a.cmd == "serve":
         import uvicorn
-        from .agents import boards, network_label, spotter
+        from .agents import boards, network_label, spotter, word_pdf
         from .web.app import create_app
         # Bound to localhost only: this app holds personal data and has no login.
         uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run, labeler=network_label.run,
-                               board_check=boards.daily),
+                               board_check=boards.daily, morning_at=a.morning,
+                               to_pdf=word_pdf.make),
                     host="127.0.0.1", port=a.port)
     return 0
 

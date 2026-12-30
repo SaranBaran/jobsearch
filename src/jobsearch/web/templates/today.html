@@ -162,14 +162,14 @@
 <h3>3b You submit these ({{ jobs.submit|length }})</h3>
 {% if not jobs.submit %}<p class="empty">Nothing ready yet ✓</p>{% endif %}
 {% if to_open %}<form method="post" action="/today/fill-all"><button>{{ 'Open the next %d forms' % to_open if to_open > 1 else 'Open the form' }}, filled in</button>
-  <span class="muted">one Chrome window, a tab per job; check each one and press Submit yourself</span></form>{% endif %}
+  <span class="muted">one Chrome window, a tab per job; check each one and press Submit yourself. The app marks it applied and opens the next form</span></form>{% endif %}
 {% for key, label in lists %}
 {% set sub = jobs.submit|selectattr('list', 'equalto', key)|list %}
 {% if sub %}<h4>{{ label }}</h4>{% endif %}
 {% for it in sub %}
 <div class="pick" id="job-{{ it.id }}"><b>{{ it.title }}</b> · {{ it.org }}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
-  <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
+  <a href="/today/job/{{ it.id }}/cv">CV</a> (<a href="/today/job/{{ it.id }}/cv?pdf=1">PDF</a>) <a href="/today/job/{{ it.id }}/letter">Letter</a> (<a href="/today/job/{{ it.id }}/letter?pdf=1">PDF</a>)
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>
     {% if org_asks.get(it.id) %}<form method="post" action="/today/job/{{ it.id }}/right-company">

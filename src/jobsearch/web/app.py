@@ -56,11 +56,26 @@ def _split_draft(text: str) -> tuple[list[str], str]:
     return [], text
 
 
+def morning_due(now: datetime, at: str, last) -> bool:
+    """Is it time for the morning run? Any time after `at` ("09:00"), so also when the Mac wakes later;
+    once a day (last = day it last ran)."""
+    start = datetime.combine(now.date(), datetime.strptime(at, "%H:%M").time())
+    return last != now.date() and now >= start
+
+
+def _notify(text: str) -> None:
+    """A Mac notification (the text is an argument, never part of the script)."""
+    import subprocess
+    subprocess.run(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "Job search" sound name "Glass"',
+                    "-e", "end run", text], check=False, capture_output=True, timeout=20)
+
+
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, discover=None, packet_runner=None, rundown_pick=None,
                reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None,
-               labeler=None, board_check=None, postings_dir=None) -> FastAPI:
+               labeler=None, board_check=None, postings_dir=None,
+               morning_at=None, notify=None, to_pdf=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -85,6 +100,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     board_check: looks at the flagged companies' job boards again, called as board_check(conn), in the background when
     Today or Jobs opens. Off by default; the serve command passes boards.daily. postings_dir: where the text of a
     flagged company's jobs is saved (default: the scout setting).
+    morning_at: "09:00" = every day at that time: Start today, then open the ready forms filled in (off by default;
+    `serve --morning`). notify: shows the result, called as notify(text) (default: a Mac notification).
+    to_pdf: makes the PDF of a .docx, called as to_pdf(path) -> path or None (off by default: forms get the .docx; the
+    serve command passes word_pdf.make).
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
@@ -769,6 +788,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         c.commit()
         return None
 
+    writing = {"n": 0}          # _write_ahead runs going on now
     preparing: set = set()      # rows the app is about to make ready by itself (shown on Today as such)
 
     def _industry(c, item_id: int) -> bool:
@@ -790,6 +810,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _write_ahead():
         """After Start today: fill the empty Why boxes one by one, so Auto-fill is instant. Industry jobs go straight
         on to CV + letter (owner decision 2026-12-31); for the others she approves the Why. Submit is always hers."""
+        writing["n"] += 1
+
         def run():
             c = db.connect(db_path)
             try:
@@ -810,6 +832,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                     time.sleep(0.2)             # let a waiting Auto-fill click go first
             finally:
                 preparing.clear()
+                writing["n"] -= 1
                 c.close()
         t = threading.Thread(target=run, daemon=True)
         threads.append(t)
@@ -943,24 +966,44 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         if not answers:
             return ("Type your answers first.", "/answers", "Open Answers")
         return {"url": r["url"], "files": files, "why": (r["why"] or "").strip(),
-                "report": lambda res: form_state.__setitem__(item_id, {**res, "open": "error" not in res})}
+                "report": lambda res: _form_result(item_id, res)}
 
-    def _open_forms(jobs: dict, answers: dict):
+    def _form_result(item_id: int, res: dict):
+        """What the form window says about this row. Submitted (by her, confirmed by the site) = applied."""
+        if res.get("submitted"):
+            c = conn()
+            try:
+                rundown.applied(c, item_id, _day(), dive=False)
+            finally:
+                c.close()
+            res = form_state.get(item_id, {})
+            form_state[item_id] = {**res, "open": False}
+        else:
+            form_state[item_id] = {**res, "open": "error" not in res}
+
+    def _open_forms(jobs: dict, answers: dict, more=None):
         """Fill in these rows' forms ({row id: job}) in one Chrome window, in the background (rule 1): she checks each
         and presses Submit herself."""
         from ..agents import formfill
         for i in jobs:
             form_state[i] = {"busy": True}
 
+        def with_pdf(j: dict) -> dict:
+            return {**j, "files": {k: (to_pdf and to_pdf(p)) or p for k, p in j["files"].items()}}
+
+        def next_one() -> dict | None:
+            j = more() if more else None
+            return with_pdf(j) if j else None
+
         def run():
             error = None
             try:
-                (form_opener or formfill.open_and_fill)(list(jobs.values()), answers)
+                (form_opener or formfill.open_and_fill)([with_pdf(j) for j in jobs.values()], answers, next_one)
             except formfill.FormError as e:
                 error = str(e)
             except Exception as e:      # noqa: BLE001 - never leave a row saying "filling in"
                 error = f"Something went wrong ({type(e).__name__}); fill it in yourself."
-            for i in jobs:              # the window is closed now
+            for i in list(jobs):        # the window is closed now
                 if form_state[i].get("busy"):
                     form_state[i] = {"error": error or "The window was closed before this form was filled in."}
                 form_state[i]["open"] = False
@@ -993,22 +1036,61 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     @app.post("/today/fill-all")
     def job_fill_all():
         """The next FORMS_AT_ONCE ready forms, each in its own tab. Still one Submit click per job, by her."""
+        n, why_not = _open_next()
+        return _go("/today", "step-3", *(() if n else why_not))
+
+    def _open_next() -> tuple[int, tuple]:
+        """Open the next ready forms: (how many, the message when there are none). Each one she submits makes room
+        for the next."""
         from ..agents import formfill
         answers = formfill.load_answers()
-        c = conn()
-        try:
-            rows = rundown.items(c, _day())
-            jobs = {i: _form_job(c, i, answers) for i in _forms_to_open(rows, _job_warnings(c, rows))}
-        finally:
-            c.close()
+
+        def ready() -> dict:
+            c = conn()
+            try:
+                rows = rundown.items(c, _day())
+                return {i: _form_job(c, i, answers) for i in _forms_to_open(rows, _job_warnings(c, rows))}
+            finally:
+                c.close()
+        jobs = ready()
         ok = {i: j for i, j in jobs.items() if isinstance(j, dict)}
         if not ok:
-            return _go("/today", "step-3", *next(iter(jobs.values()), ("No forms to open.",)))
-        _open_forms(dict(list(ok.items())[:FORMS_AT_ONCE]), answers)
-        return _go("/today", "step-3")
+            return 0, next(iter(jobs.values()), ("No forms to open.",))
+        batch = dict(list(ok.items())[:FORMS_AT_ONCE])
+
+        def more() -> dict | None:
+            for i, j in ready().items():
+                if isinstance(j, dict) and i not in batch:
+                    batch[i] = j                    # _open_forms tidies up every row in batch when the window closes
+                    form_state[i] = {"busy": True}
+                    return j
+            return None
+        _open_forms(batch, answers, more)
+        return len(batch), ()
+
+    def _morning():
+        """The daily run: Start today, wait until the CVs and letters are made, open the filled-in forms, say so."""
+        c = conn()
+        try:
+            started = c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ? AND added = 0",
+                                (_day().isoformat(),)).fetchone()
+            if started:                             # she was faster, or the app was restarted after the run
+                return
+            today_start()
+            for _ in range(30 * 60):                # at most half an hour
+                if not writing["n"] and not c.execute("SELECT 1 FROM rundown_items WHERE status = 'making'").fetchone():
+                    break
+                time.sleep(1)
+            n, _why = _open_next()
+            wait = len(rundown.items(c, _day())["decide"])
+        finally:
+            c.close()
+        s = lambda k, word: f"{k} {word}{'' if k == 1 else 's'}"
+        (notify or _notify)(f"{s(n, 'form')} filled in: check and press Submit. {s(wait, 'job')} on Today "
+                            f"{'waits' if wait == 1 else 'wait'} for your Why.")
 
     @app.get("/today/job/{item_id}/{kind}")
-    def job_file(item_id: int, kind: str):
+    def job_file(item_id: int, kind: str, pdf: str = ""):
         """Serve one packet file (CV or letter) and nothing else: the name comes from the row, and the resolved
         path must sit directly inside the CV / letter folder."""
         from fastapi import HTTPException
@@ -1026,6 +1108,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         path = (folder / f"{r['packet_name']}.docx").resolve()
         if path.parent != folder or not path.is_file():
             raise HTTPException(404)
+        if pdf:
+            path = to_pdf(path) if to_pdf else None
+            if path is None:
+                return PlainTextResponse("Word couldn't make the PDF. Go back and use the .docx link instead.", status_code=503)
         return FileResponse(path, filename=path.name)
 
     def _dive_reasons(c, jobs) -> dict:
@@ -1478,7 +1564,21 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _go(f"/people/{pid}")
 
+    def _every_morning():
+        last = None
+        while True:
+            if morning_due(datetime.now(), morning_at, last):
+                last = datetime.now().date()
+                try:
+                    _morning()
+                except Exception as e:              # noqa: BLE001 - tomorrow it tries again
+                    (notify or _notify)(f"The morning run stopped ({type(e).__name__}). Open Today and click Start today.")
+            time.sleep(30)
+
     app.state.packet_threads = threads
+    app.state.morning = _morning
+    if morning_at:
+        threading.Thread(target=_every_morning, daemon=True).start()
     if prewrite:
         _write_ahead()          # boxes still empty from before (a stopped server, a posting that wouldn't download)
     return app

@@ -34,11 +34,11 @@ class Forms(WebBase):
         self.conn.commit()
         self.opened = []
 
-    def forms_client(self, result=None, error=None):
+    def forms_client(self, result=None, error=None, to_pdf=None):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
 
-        def opener(jobs, answers):
+        def opener(jobs, answers, more=None):
             url, files, report, self.why = (jobs[0][k] for k in ("url", "files", "report", "why"))
             self.opened.append((url, answers, files))
             if error:
@@ -46,7 +46,7 @@ class Forms(WebBase):
             report(result or {"filled": ["Name"], "left": ["Zebra essay"], "why": ["Motivation"]})
         self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
                               allowed_hosts=("testserver",), rundown_pick=lambda conn, d: [],
-                              reply_scan=lambda wanted: set(), form_opener=opener)
+                              reply_scan=lambda wanted: set(), form_opener=opener, to_pdf=to_pdf)
         return TestClient(self.app, follow_redirects=False)
 
     def click(self, c):
@@ -54,6 +54,18 @@ class Forms(WebBase):
         for t in self.app.state.packet_threads:
             t.join(5)
         return r.headers["location"]
+
+    def test_forms_get_word_pdfs_when_word_can_make_them(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        pdf = self.dirs[0] / "org-a-1.pdf"
+        pdf.write_bytes(b"%PDF cv")
+        c = self.forms_client(to_pdf=lambda p: pdf if p.parent.name == "cvs" else None)
+        self.click(c)
+        self.assertEqual([p.name for p in self.opened[0][2].values()], ["org-a-1.pdf", "org-a-1.docx"])
+        r = c.get(f"/today/job/{self.item}/cv?pdf=1")
+        self.assertEqual((r.content, r.headers["content-type"]), (b"%PDF cv", "application/pdf"))
+        r = c.get(f"/today/job/{self.item}/letter?pdf=1")                  # no PDF: a sentence, not the .docx by surprise
+        self.assertIn("Word", r.text)
 
     def test_answers_page_saves_what_is_typed(self):
         c = self.forms_client()
