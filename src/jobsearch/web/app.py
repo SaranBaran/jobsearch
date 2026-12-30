@@ -647,6 +647,17 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             raise HTTPException(404)
         return FileResponse(path, filename=path.name)
 
+    def _job_warnings(c, jobs) -> dict:
+        """{row id: why she may not be able to apply}. A broken profile must not take the page down."""
+        from ..agents.scout_profile import load_profile
+        from ..config import settings
+        try:
+            profile = load_profile()
+            return {it.id: rundown.warnings_for(c, it, profile, settings.get("scout", {}))
+                    for k in ("decide", "making", "submit") for it in jobs[k]}
+        except Exception:                            # noqa: BLE001 - "Start today" already reports a broken profile
+            return {}
+
     @app.get("/today")
     def today_page(request: Request, msg: str = "", next: str = "", nextlabel: str = "", at: str = ""):
         from ..agents import people
@@ -721,6 +732,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             connected_done = [r for r in _messaged_on(c, day) if first_time(r["id"])]
             jobs = rundown.items(c, day)
             from ..agents import packet, reviewer
+            cant = _job_warnings(c, jobs)
             org_asks = {it.id: reviewer.org_question(c, packet.out_dirs()[1] / f"{it.packet_name}.docx")
                         for it in jobs["submit"] if it.status == "needs_you" and it.packet_name}
             made = bool(rows) or bool(c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ?",
@@ -748,7 +760,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..agents import formfill
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
-                      "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks,
+                      "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks, "cant": cant,
                       "day": day.isoformat()}, at)
 
     def _gmail_link(addr) -> str:
@@ -941,7 +953,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             else:
                 from ..agents.scout_profile import load_profile
                 from ..config import settings
-                rundown.pick(c, _day(), load_profile(), settings.get("scout", {}))
+                from ..agents import packet, scout_fetch
+                web = fetcher or scout_fetch.Fetcher()
+                rundown.pick(c, _day(), load_profile(), settings.get("scout", {}),
+                             fetch=lambda conn_, opp: packet._fetch_text(conn_, opp, web))
         except Exception as e:                       # noqa: BLE001 - YAML, sqlite, ranking errors
             reply_failures.append(f"Job list failed: {e.__class__.__name__}")
 

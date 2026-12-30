@@ -135,6 +135,16 @@ class Forms(WebBase):
         self.assertEqual(self.confirm(c, []), ("needs_you", "zebra"))
         self.assertEqual(self.conn.execute("SELECT count(*) FROM review_oks").fetchone()[0], 0)
 
+    def test_warning_when_she_cannot_apply(self):
+        c = self.forms_client()
+        self.assertNotIn("Check first", c.get("/today").text)
+        self.conn.execute("UPDATE opportunities SET posting_text = 'Eligibility: PhD student'")
+        self.conn.commit()
+        self.assertIn("Check first: Asks for a master", c.get("/today").text)
+        self.conn.execute("UPDATE opportunities SET posting_text = NULL")
+        self.conn.commit()
+        self.assertIn("Check first: The app has not read this posting", c.get("/today").text)
+
     def test_problem_is_shown_in_the_row(self):
         formfill.save_answers({"full_name": "Alex Example"})
         c = self.forms_client(error=formfill.FormError("Couldn't open Google Chrome."))

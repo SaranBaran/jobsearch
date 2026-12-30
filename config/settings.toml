@@ -139,6 +139,8 @@ abroad_right_to_work = ["right to work in the UK", "right to work in the EU", "e
                         "right to work in"]
 grad_only = ["PhD students only", "graduate students only", "PhD candidates only", "currently enrolled in a PhD",
              "must be a PhD student", "Grad Intern", "PhD Intern"]
+# The summer the owner is looking for: a posting that names it is never "not summer" (agents/eligible.py).
+summer_term = "Summer 2027"
 other_term_summer = ["Fall 2027", "Spring 2027", "Winter 2027", "Fall 2026", "Spring 2026", "Summer 2026",
                      "Winter 2026", "Spring 2028", "Summer 2028", "Fall 2028"]
 other_term_long = ["start in 2027", "starting 2027", "January 2027", "Spring 2027", "Summer 2027 start",

@@ -124,6 +124,37 @@ class PickTest(unittest.TestCase):
                                (0, 0.5, (0, 0))]:
             self.assertEqual(rundown.target_split(n, share), want, (n, share))
 
+    def test_jobs_she_cannot_apply_to_come_last(self):
+        ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(12)]
+        self.conn.execute("UPDATE opportunities SET posting_text = 'Eligibility: PhD student' WHERE id <= ?", (ids[2],))
+        self.assertEqual([i.opportunity_id for i in self.pick(date(2027, 1, 10))], ids[3:12] + ids[:1])
+
+    def test_missing_text_is_read_before_choosing(self):
+        ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(12)]
+        texts = {ids[0]: "Eligibility: PhD student", ids[1]: "You must be a U.S. citizen."}
+        asked = []
+
+        def fetch(conn, opp):
+            asked.append(opp["id"])
+            if opp["id"] == ids[2]:
+                raise packet.scout_fetch.FetchError("down")          # unknown: the job stays
+            return texts.get(opp["id"], "We study meshes.")
+        got = rundown.pick(self.conn, date(2027, 1, 10), {}, {"screen": {"skip": ["must be a U.S. citizen"]}},
+                           rank_fn=self.fake_rank, fetch=fetch)
+        self.assertEqual([i.opportunity_id for i in got], ids[2:12])
+        self.assertEqual(sorted(asked), ids)                         # each posting once
+
+    def test_reading_stops_at_the_limit(self):
+        for i in range(60):
+            self.add("summer", "target", final=0.9 - i * 0.001)
+        asked = []
+
+        def fetch(conn, opp):
+            asked.append(opp["id"])
+            return "Eligibility: PhD student"
+        rundown.pick(self.conn, date(2027, 1, 10), {}, {}, rank_fn=self.fake_rank, fetch=fetch)
+        self.assertEqual(len(asked), rundown.READ_LIMIT)
+
     def test_pick_counts_and_kinds(self):
         self.fill()
         got = self.pick(date(2027, 1, 10))

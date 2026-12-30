@@ -4,6 +4,7 @@ Picking rules: undecided 'shown' items from earlier days carry over first and co
 New places fill per list (targets up to the target quota, then generics; a short kind or a short list gives
 its places away). A job is eligible if screen is not skip, final >= min_fit, its status is below 'applied',
 its deadline has not passed, and it never had a rundown_items row (a job is never shown twice).
+A job she can't apply to (agents/eligible.py: degree, term, work permit) is taken only when nothing else is left.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from .. import tracker
-from . import packet, people, scout
+from . import eligible, packet, people, scout, scout_fetch
 
 DEFAULTS = {
     "season": [{"until": "02-28", "summer": 7, "long": 3},
@@ -23,6 +24,7 @@ DEFAULTS = {
     "deadline_days": 14,
 }
 LISTS = ("summer", "long")
+READ_LIMIT = 25           # postings read from the web per Start today (about a second each)
 
 
 @dataclass
@@ -111,9 +113,12 @@ def _fill(places: int, want_t: int, want_g: int, targets: list, generics: list) 
     return t + g + rest[:places - len(t) - len(g)]
 
 
-def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_fn=scout.rank) -> list[Item]:
+def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_fn=scout.rank,
+         fetch=None) -> list[Item]:
     """Make sure `day` has its rundown rows and return them. Calling it again the same day adds nothing
-    that was already counted (rows first shown today count even if decided since)."""
+    that was already counted (rows first shown today count even if decided since).
+    fetch(conn, opportunity row) -> posting text: reads a chosen job's missing text before it is shown
+    (None = use stored text only)."""
     rcfg = settings_from(profile)
     d = day.isoformat()
     quota = dict(zip(LISTS, season_counts(day, rcfg)))
@@ -155,23 +160,45 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
         return _fill(total - len(used[L]), want_t, want_g,
                      [r for r in pool if _kind(r.kind) == "target"], [r for r in pool if _kind(r.kind) == "generic"])
 
-    # A short list gives its places to the other list. Summer fills first; what it takes is no longer
-    # available to long, so long's count is taken after that. Repeat until the split settles.
-    total = dict(quota)
-    for _ in range(3):
-        have_s = len(used["summer"]) + len(ranked["summer"])
-        taken = {r.id for r in choose("summer", min(have_s, total["summer"]), ranked["summer"])}
-        have_l = len(used["long"]) + len([r for r in ranked["long"] if r.id not in taken])
-        new = {"summer": min(have_s, quota["summer"] + max(0, quota["long"] - have_l)),
-               "long": min(have_l, quota["long"] + max(0, quota["summer"] - have_s))}
-        if new == total:
-            break
-        total = new
-    summer_rows = choose("summer", total["summer"], ranked["summer"])
-    taken = {r.id for r in summer_rows}
-    long_rows = choose("long", total["long"], [r for r in ranked["long"] if r.id not in taken])
+    def select(pools):
+        """{list: the rows it takes} from these pools."""
+        # A short list gives its places to the other list. Summer fills first; what it takes is no longer
+        # available to long, so long's count is taken after that. Repeat until the split settles.
+        total = dict(quota)
+        for _ in range(3):
+            have_s = len(used["summer"]) + len(pools["summer"])
+            taken = {r.id for r in choose("summer", min(have_s, total["summer"]), pools["summer"])}
+            have_l = len(used["long"]) + len([r for r in pools["long"] if r.id not in taken])
+            new = {"summer": min(have_s, quota["summer"] + max(0, quota["long"] - have_l)),
+                   "long": min(have_l, quota["long"] + max(0, quota["summer"] - have_s))}
+            if new == total:
+                break
+            total = new
+        summer_rows = choose("summer", total["summer"], pools["summer"])
+        taken = {r.id for r in summer_rows}
+        return {"summer": summer_rows,
+                "long": choose("long", total["long"], [r for r in pools["long"] if r.id not in taken])}
 
-    for L, picked in (("summer", summer_rows), ("long", long_rows)):
+    # Read each chosen posting; one she can't apply to gives its place to the next job, until all are fine.
+    check = _checker(conn, profile, cfg, fetch)
+    later: dict[str, list] = {L: [] for L in LISTS}
+    while True:
+        chosen = select(ranked)
+        bad = {L: {r.id: v for r in chosen[L] if (v := check(r.id, L)) != "ok"} for L in LISTS}
+        if not any(bad.values()):
+            break
+        for L in LISTS:
+            later[L] += [r for r in ranked[L] if bad[L].get(r.id) == "later"]
+            ranked[L] = [r for r in ranked[L] if r.id not in bad[L]]
+    # Places still empty: the ones with a warning, best first.
+    left = sum(quota.values()) - sum(len(used[L]) + len(chosen[L]) for L in LISTS)
+    for L in LISTS:
+        for r in sorted(later[L], key=lambda r: (-r.final, r.id)):
+            if left > 0 and all(r.id != x.id for rows in chosen.values() for x in rows):
+                chosen[L].append(r)
+                left -= 1
+
+    for L, picked in chosen.items():
         for r in picked:
             # OR IGNORE: a second Start today running at the same time may have inserted this job already;
             # its row is read back below like any other.
@@ -179,6 +206,39 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
                          "VALUES (?, ?, ?, ?, ?)", (r.id, L, _kind(r.kind), d, _why_fit(r)))
     conn.commit()
     return _load(conn, day, rcfg["deadline_days"], scores)
+
+
+def _checker(conn: sqlite3.Connection, profile: dict, cfg: dict, fetch):
+    """check(job id, list) -> 'ok' | 'later' (she may not be able to apply) | 'never' (the full text says skip)."""
+    reads = [0]
+    tried: set = set()
+
+    def check(oid: int, lst: str) -> str:
+        sql = ("SELECT o.*, g.name AS org, g.type AS org_type, g.hires_international FROM opportunities o "
+               "LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?")
+        r = conn.execute(sql, (oid,)).fetchone()
+        p = scout._row_post(r, cfg)
+        if fetch and not p["text"].strip() and oid not in tried and reads[0] < READ_LIMIT:
+            tried.add(oid)
+            reads[0] += 1
+            try:
+                p["text"] = fetch(conn, r)
+            except (scout_fetch.FetchError, OSError):
+                pass                                 # unknown stays in: the page links to the posting
+        if scout.screen(p, lst, profile, cfg)[0] == "skip":
+            return "never"
+        return "later" if eligible.warnings(p, lst, profile, cfg) else "ok"
+    return check
+
+
+def warnings_for(conn: sqlite3.Connection, it: Item, profile: dict, cfg: dict) -> list[str]:
+    """Why she may not be able to apply to this row's job (read from the stored posting)."""
+    r = conn.execute("SELECT title, posting_text, location FROM opportunities WHERE id = ?",
+                     (it.opportunity_id,)).fetchone()
+    if not (r["posting_text"] or "").strip():
+        return ["The app has not read this posting, so check who can apply"]
+    return eligible.warnings({"title": r["title"], "text": r["posting_text"], "location": r["location"]},
+                             it.list, profile, cfg)
 
 
 _SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org "

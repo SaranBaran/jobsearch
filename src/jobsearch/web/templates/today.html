@@ -53,6 +53,7 @@
   {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
 {% endmacro %}
+{% macro cannot(it) %}{% for w in cant.get(it.id, []) %}<div class="check">Check first: {{ w }}</div>{% endfor %}{% endmacro %}
 {% set lists = [('summer', 'Summer'), ('long', 'Long-term')] %}
 {% set s2, s3, s4, s5 = steps[2], steps[3], steps[4], steps[5] %}
 <h1>Today · {{ day }}</h1>
@@ -134,7 +135,7 @@
 {% if dec or mk %}<h4>{{ label }}</h4>{% endif %}
 {% for it in dec %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
-  {{ note('job-%d' % it.id) }}
+  {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   <div class="muted">{{ it.why_fit }}</div>
   <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
     <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
@@ -146,7 +147,7 @@
 {% endfor %}
 {% for it in mk %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
-  {{ note('job-%d' % it.id) }}
+  {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   {% if it.status == 'making' %}<div class="muted">Making CV + letter… (reload in a minute)</div>
   {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
     <form class="inline" method="post" action="/today/job/{{ it.id }}/retry"><button>Try again</button></form>{% endif %}
@@ -162,7 +163,7 @@
 <div class="pick" id="job-{{ it.id }}"><b>{{ it.title }}</b> · {{ it.org }}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
   <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
-  {{ note('job-%d' % it.id) }}
+  {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>
     {% if org_asks.get(it.id) %}<form method="post" action="/today/job/{{ it.id }}/right-company">
       <button>Yes, {{ org_asks[it.id] }} is the right company</button>
