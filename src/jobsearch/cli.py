@@ -224,10 +224,11 @@ def main(argv=None) -> int:
         return _people(conn, a)
     elif a.cmd == "serve":
         import uvicorn
-        from .agents import spotter
+        from .agents import network_label, spotter
         from .web.app import create_app
         # Bound to localhost only: this app holds personal data and has no login.
-        uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run), host="127.0.0.1", port=a.port)
+        uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run, labeler=network_label.run),
+                    host="127.0.0.1", port=a.port)
     return 0
 
 

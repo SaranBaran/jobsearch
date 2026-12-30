@@ -26,6 +26,10 @@ PROFILE = {"big_tech": [], "alert_senders": ["jobalerts-noreply@linkedin.com"]}
 ACCOUNT = "you@example.com"
 # The only module allowed to use smtplib: it sends one draft after the owner approves it (CLAUDE.md rule 1).
 MAILER = ROOT / "src" / "jobsearch" / "agents" / "mailer.py"
+# The only module allowed to change the mailbox, and only with these two calls: it opens the folder and adds the
+# "Network" label to mail the app sent (owner decision 2026-12-30). Any other change there still fails.
+LABELER = ROOT / "src" / "jobsearch" / "agents" / "network_label.py"
+LABELER_CALLS = ["imap.select(box)", "imap.uid('store', u.decode(), '+X-GM-LABELS', f'({LABEL})')"]
 CLI_ACCOUNT = "tester@example.org"      # the CLI treats @example.com as the unset placeholder
 
 
@@ -169,7 +173,7 @@ class ReadOnlyTests(Base):
         def const_str(node):
             return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
-        problems = []
+        problems, labeler_calls = [], []
         for path in (ROOT / "src" / "jobsearch").rglob("*.py"):
             tree = ast.parse(path.read_text())
             mail_module = path.name == "mail_alerts.py"
@@ -182,6 +186,9 @@ class ReadOnlyTests(Base):
                 if not sender_module and isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "smtplib":
                     problems.append(f"{where} from smtplib")
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                    continue
+                if path == LABELER and ast.unparse(node) in LABELER_CALLS:
+                    labeler_calls.append(ast.unparse(node))
                     continue
                 name, nargs = node.func.attr, len(node.args)
                 if name in ("send_message", "sendmail") and not sender_module:
@@ -206,13 +213,17 @@ class ReadOnlyTests(Base):
                     if not (ro and isinstance(ro[0].value, ast.Constant) and ro[0].value.value is True):
                         problems.append(f"{where} .select( without readonly=True")
         self.assertEqual(problems, [])
+        self.assertEqual(sorted(labeler_calls), sorted(LABELER_CALLS))      # each exactly once
+        from jobsearch.agents import network_label
+        self.assertEqual(network_label.LABEL, "Network")
 
     def test_no_send_code_in_src(self):
         bad = ["smtplib", "imap.store", "imap.expunge", "imap.append", '.uid("store"', ".uid('store'"]
         hits = []
         for path in (ROOT / "src" / "jobsearch").rglob("*.py"):
             text = path.read_text()
-            hits += [f"{path.name}: {b}" for b in bad if b in text and not (path == MAILER and b == "smtplib")]
+            hits += [f"{path.name}: {b}" for b in bad if b in text and not (path == MAILER and b == "smtplib")
+                     and not (path == LABELER and b == '.uid("store"')]
         self.assertEqual(hits, [])
 
 

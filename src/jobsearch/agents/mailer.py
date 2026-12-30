@@ -223,8 +223,8 @@ def approve_and_send(conn, draft_path: Path, *, today: date, smtp_factory=None, 
 
     # Claim this text first: the unique hash means a second, simultaneous click cannot send it again.
     try:
-        conn.execute("INSERT INTO sends (draft_path, text_hash, person_id, org_id, to_addr, sent_at, message_id) "
-                     "VALUES (?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO sends (draft_path, text_hash, person_id, org_id, to_addr, sent_at, message_id, label) "
+                     "VALUES (?,?,?,?,?,?,?,'todo')",      # 'todo': network_label adds the Gmail label
                      (str(draft), h, person_id, org_id, to, today.isoformat(), msg["Message-ID"]))
         conn.commit()
     except sqlite3.IntegrityError:

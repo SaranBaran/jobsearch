@@ -59,7 +59,8 @@ def _split_draft(text: str) -> tuple[list[str], str]:
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, discover=None, packet_runner=None, rundown_pick=None,
-               reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None) -> FastAPI:
+               reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None,
+               labeler=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -79,6 +80,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     turns it on). form_opener: opens and fills an application form (default: formfill.open_and_fill).
     mail_scan: the Gmail spotter, called as mail_scan(conn, day) -> error line or None, in the background when Today
     or Status opens (at most every 15 minutes). Off by default; the serve command passes spotter.run.
+    labeler: adds the Gmail label to emails the app sent, called as labeler(conn) -> error line or None, after a send.
+    Off by default; the serve command passes network_label.run.
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
@@ -148,32 +151,42 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         t = threading.Thread(target=run, daemon=True)
         threads.append(t)
         t.start()
-    mail = {"at": None, "error": None}  # the last Gmail suggestions scan: when it started, what went wrong
-    mail_lock = threading.Lock()        # one scan at a time
+    # Gmail jobs: when each last started, its error line, and a lock so it never runs twice at once.
+    mail = {"at": None, "error": None, "lock": threading.Lock()}        # the suggestions scan
+    label = {"at": None, "error": None, "lock": threading.Lock()}       # the "Network" label on sent mail
 
-    def look_at_mail(force: bool = False):
-        """Look for new Gmail suggestions in the background, so the page never waits for Gmail."""
+    def in_background(state: dict, job, force: bool):
+        """Run job(conn) -> error line or None in a thread, so no page waits for Gmail. At most every 15 minutes
+        unless forced."""
         now = datetime.now()
-        if mail_scan is None or (not force and mail["at"] and (now - mail["at"]).total_seconds() < 15 * 60):
+        if not force and state["at"] and (now - state["at"]).total_seconds() < 15 * 60:
             return
-        if not mail_lock.acquire(blocking=False):
+        if not state["lock"].acquire(blocking=False):
             return
-        mail["at"] = now
+        state["at"] = now
 
         def run():
             try:
                 c = db.connect(db_path)
                 try:
-                    mail["error"] = mail_scan(c, _day())
+                    state["error"] = job(c)
                 finally:
                     c.close()
-            except Exception as e:      # noqa: BLE001 - a mail check must never stop the app
-                mail["error"] = f"Gmail check failed: {e.__class__.__name__}"
+            except Exception as e:      # noqa: BLE001 - a Gmail job must never stop the app
+                state["error"] = f"Gmail check failed: {e.__class__.__name__}"
             finally:
-                mail_lock.release()
+                state["lock"].release()
         t = threading.Thread(target=run, daemon=True)
         threads.append(t)
         t.start()
+
+    def look_at_mail(force: bool = False):
+        if mail_scan is not None:
+            in_background(mail, lambda c: mail_scan(c, _day()), force)
+
+    def label_sent(force: bool = False):
+        if labeler is not None:
+            in_background(label, labeler, force)
     start_packet = packet_runner or _thread_runner
     for item_id in unfinished:
         start_packet(item_id)
@@ -206,12 +219,13 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def status_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
         from ..agents import linkedin_flow, spotter, status
         look_at_mail()
+        label_sent()
         c = conn()
         try:
             day = _day()
             ctx = {
                 "mail": [{"h": h, "url": _message_link(h["message_id"])} for h in spotter.open_hits(c)],
-                "mail_error": mail["error"],
+                "mail_error": mail["error"], "label_error": label["error"],
                 "coming": status.coming_up(c, day),
                 "other": status.other_deadlines(c, day),
                 "apps": status.applications(c),
@@ -250,6 +264,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             return datetime.strptime(f"{day_text} {time_text}".strip(), fmt).strftime(fmt)
         except ValueError:
             return None
+
+    @app.post("/mail/label")
+    def mail_label():
+        """"Try again" after the "Network" label could not be added."""
+        label_sent(force=True)
+        return _go("/status", "gmail")
 
     @app.post("/mail/{hit_id}/{action}")
     def mail_decide(hit_id: int, action: str, job: str = Form(""), date: str = Form(""), time: str = Form("")):
@@ -1108,6 +1128,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 replies.close_after_send(c, pick["person_id"], _day())    # a new message answers their reply
         finally:
             c.close()
+        if res.sent:
+            label_sent(force=True)
         # Sent: the card moves to Done today; not sent: the reason, with a link back to the draft.
         return _go("/today", "step-5", res.reason, "" if res.sent else f"/today#pick-{pick_id}",
                    "" if res.sent else "Open the draft")

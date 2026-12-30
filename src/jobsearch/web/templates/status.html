@@ -9,10 +9,11 @@
 {% block content %}
 <h1>Status</h1>
 
-{% if mail or mail_error %}
+{% if mail or mail_error or label_error %}
 <section id="gmail" class="step">
 <h2>Suggestions from Gmail ({{ mail|length }})</h2>
 {% if mail_error %}<p class="warn">{{ mail_error }}</p>{% endif %}
+{% if label_error %}<div class="warn">{{ label_error }}. The email itself was sent. <form class="inline" method="post" action="/mail/label"><button>Try again</button></form></div>{% endif %}
 {% set label = {'interview': 'Looks like an interview', 'rejection': 'Looks like a rejection', 'reply': 'Looks like a reply', 'followup': 'They may want to hear from you later', 'unsure': 'Not sure, please look'} %}
 {% for m in mail %}{% set h = m.h %}
 <div class="pick" id="mail-{{ h.id }}"><b>{{ label[h.kind] }}</b>: {{ h.subject or '(no subject)' }}
