@@ -8,7 +8,7 @@
 <div class="pick {{ 'done' if x.row.status != 'open' }}" id="pick-{{ x.row.id }}">
   <b>{{ x.row.date }} · slot {{ x.row.slot }}</b> <span class="muted">{{ x.row.kind }} · {{ x.row.status }}</span><br>
   {% if x.person %}
-    <b>{{ x.person.name }}</b> · {{ x.person.org or '-' }} · {{ x.person.role or '' }}<br>
+    <b><a href="/people/{{ x.person.id }}">{{ x.person.name }}</a></b> · {{ x.person.org or '-' }} · {{ x.person.role or '' }}<br>
     <div class="muted">{% if x.is_email %}Email to {{ x.person.email }}{% else %}No email: LinkedIn{% endif %}</div>
     {% for t in x.tags %}<span class="tag">{{ t }}</span>{% endfor %}
     {% if x.row.reason %}<div class="muted">why picked: {{ x.row.reason }}</div>{% endif %}
@@ -51,7 +51,7 @@
 {% macro job_head(it) %}
   <b>{{ it.title }}</b> · {{ it.org }}{% if it.location %} <span class="muted">· {{ it.location }}</span>{% endif %}
   {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
-  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
+  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
 {% endmacro %}
 {% macro cannot(it) %}{% for w in cant.get(it.id, []) %}<div class="check">Check first: {{ w }}</div>{% endfor %}{% endmacro %}
 {% set lists = [('summer', 'Summer'), ('long', 'Long-term')] %}
@@ -161,7 +161,7 @@
 {% if sub %}<h4>{{ label }}</h4>{% endif %}
 {% for it in sub %}
 <div class="pick" id="job-{{ it.id }}"><b>{{ it.title }}</b> · {{ it.org }}
-  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}
+  {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
   <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>

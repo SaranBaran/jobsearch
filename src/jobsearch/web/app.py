@@ -154,16 +154,14 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         # One short-lived connection per request: SQLite connections aren't shared across threads.
         return db.connect(db_path)
 
-    def _chain_rows(c):
-        """Orgs with a chain or a person in the tracker: chain status and the next step (or the pause note)."""
+    def _chain_rows(c, org_id: int | None):
+        """[the org's follow-up chain]: status and the next step (or the pause note). [] without an org."""
         from datetime import timedelta
         from ..agents import chain
         out = []
         for o in c.execute("""SELECT g.id, g.name, ch.status, ch.note FROM organizations g
                               LEFT JOIN org_chains ch ON ch.org_id = g.id
-                              WHERE ch.org_id IS NOT NULL
-                                 OR g.id IN (SELECT org_id FROM people WHERE in_tracker = 1 AND org_id IS NOT NULL)
-                              ORDER BY g.name""").fetchall():
+                              WHERE g.id = ?""", (org_id,)).fetchall():
             step = None
             if o["status"] == "active":
                 # Far-future date: next_step then returns the next step with its due date, not only a due one.
@@ -187,8 +185,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 "other": status.other_deadlines(c, day),
                 "apps": status.applications(c),
                 "people": status.people(c),
-                "events": tracker.EVENT_TYPES,
-                "chains": _chain_rows(c),
                 "waiting": [_li_row(c, p) for p in linkedin_flow.pending(c, day)],
                 "no_answer": [_li_row(c, p) for p in linkedin_flow.no_answer(c, day)],
             }
@@ -196,8 +192,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _page(request, "status.html", "status", msg, next, nextlabel, ctx)
 
+    def _back(back: str, path: str, anchor: str = ""):
+        """To the page the button was on (its form says which), else to `path`."""
+        return _go(_safe_next(back)) if _safe_next(back) else _go(path, anchor)
+
     @app.post("/jobs/{opp_id}/result")
-    def job_result(opp_id: int, etype: str = Form(...)):
+    def job_result(opp_id: int, etype: str = Form(...), back: str = Form("")):
         """She heard back about an application: interview, offer or rejection."""
         from fastapi import HTTPException
         from ..agents import status
@@ -210,57 +210,171 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             tracker.record_event(c, etype, opportunity_id=opp_id, at=_day())
         finally:
             c.close()
-        return _go("/status", "applications")
+        return _back(back, "/status", "applications")
 
-    @app.get("/scout")
-    def scout_page(request: Request, list: str = "summer", msg: str = "", link: list[str] = Query(default=[]),
-                   pick: int = 0, next: str = "", nextlabel: str = ""):
-        # Read-only ranked lists (stage 5). Same scoring as `scout rank`.
-        from ..agents import scout
-        from ..agents import people_search as ps
-        from ..agents.scout_profile import load_profile
-        from ..config import settings
-        lst = list if list in ("summer", "long") else "summer"
+    @app.post("/jobs/{opp_id}/interview")
+    def interview_add(opp_id: int, date: str = Form(""), time: str = Form(""), note: str = Form("")):
+        """An interview with its date. The application's result becomes "interview" too."""
+        from datetime import datetime as dt
+        from fastapi import HTTPException
+        from ..agents import status
+        try:
+            start = dt.strptime(f"{date} {time}".strip(), "%Y-%m-%d %H:%M" if time else "%Y-%m-%d")
+        except ValueError:
+            return _go(f"/jobs/{opp_id}", msg="Not added: pick a date for the interview.")
         c = conn()
         try:
-            rows = scout.rank(c, lst, load_profile(), settings.get("scout", {}), include_skipped=True,
-                              write=False)
-            extra = {}      # per row: applied? summer list? Laidlaw flag?
-            for r in rows:
-                o = c.execute("SELECT status, lists, laidlaw FROM opportunities WHERE id = ?", (r.id,)).fetchone()
-                applied = tracker.RANK.get(o["status"], 0) >= tracker.RANK["applied"]
-                extra[r.id] = {"applied": applied, "summer": "summer" in (o["lists"] or "").split(","),
-                               "laidlaw": bool(o["laidlaw"]),
-                               "hits": ps.hits_for(c, r.id) if applied else []}
-            suggest = []
-            if pick:
-                o = c.execute("""SELECT o.title, o.posting_text, o.notes, g.name FROM opportunities o
-                                 JOIN organizations g ON g.id = o.org_id WHERE o.id = ?""", (pick,)).fetchone()
-                if o:
-                    suggest = ps.suggestions(ps.hits_for(c, pick), o["name"], o["title"] or "",
-                                             o["posting_text"] or o["notes"] or "")
+            j = status.job(c, opp_id)
+            if not j:
+                raise HTTPException(404)
+            c.execute("INSERT INTO interviews (opportunity_id, starts_at, note) VALUES (?, ?, ?)",
+                      (opp_id, start.strftime("%Y-%m-%d %H:%M" if time else "%Y-%m-%d"), note.strip() or None))
+            if j["result"] != "interview":
+                tracker.record_event(c, "call booked", opportunity_id=opp_id, at=_day())
+            c.commit()
         finally:
             c.close()
-        from ..agents.people import search_label
-        links = [(search_label(u), u) for u in link if u.startswith("https://www.google.com/search?q=")]
-        return _page(request, "scout.html", "jobs", msg, next, nextlabel,
-                     {"rows": rows, "lst": lst, "extra": extra, "links": links, "suggest": suggest, "pick": pick})
+        return _go(f"/jobs/{opp_id}")
+
+    @app.post("/interviews/{interview_id}/delete")
+    def interview_delete(interview_id: int):
+        """Typed wrong or cancelled. Only the date goes away; the application's result stays."""
+        from fastapi import HTTPException
+        c = conn()
+        try:
+            r = c.execute("SELECT opportunity_id FROM interviews WHERE id = ?", (interview_id,)).fetchone()
+            if not r:
+                raise HTTPException(404)
+            c.execute("DELETE FROM interviews WHERE id = ?", (interview_id,))
+            c.commit()
+        finally:
+            c.close()
+        return _go(f"/jobs/{r['opportunity_id']}")
+
+    @app.get("/scout")
+    def scout_page(list: str = "summer"):
+        return _go("/jobs", list=_lst(list))        # the old address of the Jobs list
+
+    ranked: dict = {}           # list -> (what the scores depend on, (rows, warnings)): scoring takes over a second
+
+    def _ranked(c, lst: str):
+        """(every job of the list, {job id: why she may not be able to apply}); jobs with a warning come last."""
+        from ..agents import eligible, scout
+        from ..agents.scout_profile import load_profile
+        from ..config import settings
+        key = tuple(c.execute("SELECT (SELECT count(*) || '-' || coalesce(max(id), 0) FROM opportunities), "
+                              "(SELECT count(posting_text) FROM opportunities), (SELECT count(*) FROM llm_scores), "
+                              "(SELECT count(*) FROM opportunities WHERE status IN ('rejected', 'offer'))").fetchone())
+        if ranked.get(lst, (None,))[0] != key:
+            profile, cfg = load_profile(), settings.get("scout", {})
+            rows = scout.rank(c, lst, profile, cfg, include_skipped=True, write=False)
+            # Jobs whose posting was never read have only a title to go by.
+            cant = {r["id"]: eligible.warnings(dict(r), lst, profile, cfg)
+                    for r in c.execute("SELECT id, title, posting_text AS text, location FROM opportunities")}
+            ranked[lst] = (key, (sorted(rows, key=lambda r: bool(cant[r.id])), cant))
+        return ranked[lst][1]
+
+    JOBS_SHOWN = 100
+
+    @app.get("/jobs")
+    def jobs_page(request: Request, list: str = "summer", q: str = "", show: str = "", msg: str = "", next: str = "",
+                  nextlabel: str = ""):
+        """All saved jobs of one list, best first: search, or only applied / ready / skipped ones."""
+        from ..agents import status
+        lst = _lst(list)
+        c = conn()
+        try:
+            rows, cant = _ranked(c, lst)
+            state = {r["opportunity_id"]: r["status"] for r in c.execute("SELECT opportunity_id, status FROM rundown_items")}
+            for r in c.execute("SELECT DISTINCT opportunity_id FROM events WHERE type = 'applied' AND opportunity_id IS NOT NULL"):
+                state[r["opportunity_id"]] = "applied"
+            if show in ("applied", "ready", "skipped"):
+                rows = [r for r in rows if state.get(r.id) == show]
+            elif not q.strip():
+                rows = [r for r in rows if r.screen != "skip"]      # not a fit: only a search shows them
+            rows = [r for r in rows if status.matches(q, r.org, r.title, r.location)]
+        finally:
+            c.close()
+        return _page(request, "jobs.html", "jobs", msg, next, nextlabel,
+                     {"rows": rows[:JOBS_SHOWN], "total": len(rows), "lst": lst, "q": q, "show": show, "state": state,
+                      "cant": cant})
+
+    @app.get("/jobs/{opp_id}")
+    def job_page(request: Request, opp_id: int, msg: str = "", link: list[str] = Query(default=[]), next: str = "",
+                 nextlabel: str = ""):
+        from fastapi import HTTPException
+        from ..agents import packet, people, reviewer, status
+        from ..agents import people_search as ps
+        c = conn()
+        try:
+            ctx = status.job(c, opp_id)
+            if not ctx:
+                raise HTTPException(404)
+            j, item = ctx["job"], ctx["item"]
+            lst = "summer" if "summer" in ctx["lists"] else "long"
+            rows, cant = _ranked(c, lst)
+            ctx["cant"] = cant[opp_id]
+            ctx["fit"] = {r.id: r.final for r in rows}.get(opp_id)
+            ctx["files"] = [(kind, label, reviewer.current_status(c, d / f"{item['packet_name']}.docx"))
+                            for kind, label, d in zip(("cv", "letter"), ("CV", "Letter"), packet.out_dirs())
+                            if (d / f"{item['packet_name']}.docx").exists() or item["status"] == "ready"] \
+                if item and item["packet_name"] else []
+            ctx["suggest"] = ps.suggestions(ps.hits_for(c, opp_id), j["org"] or "", j["title"] or "",
+                                            j["posting_text"] or j["notes"] or "") if ctx["applied"] else []
+            ctx["chains"] = _chain_rows(c, j["org_id"])
+        finally:
+            c.close()
+        ctx["links"] = [(people.search_label(u), u) for u in link if u.startswith("https://www.google.com/search?q=")]
+        ctx["track"] = rundown.track_label(j["track"])
+        return _page(request, "job.html", "jobs", msg, next, nextlabel, ctx)
+
+    @app.get("/people")
+    def people_page(request: Request, q: str = "", msg: str = "", next: str = "", nextlabel: str = ""):
+        """Everyone in the tracker, next follow-up first; people not messaged yet at the end."""
+        from ..agents import status
+        c = conn()
+        try:
+            got = status.people(c)
+        finally:
+            c.close()
+        rows = [p for p in got["contacted"] + got["rest"] if status.matches(q, p["name"], p["org"], p["role"])]
+        return _page(request, "people.html", "people", msg, next, nextlabel, {"rows": rows, "q": q})
+
+    @app.get("/people/{person_id}")
+    def person_page(request: Request, person_id: int, msg: str = "", next: str = "", nextlabel: str = ""):
+        from fastapi import HTTPException
+        from ..agents import status
+        c = conn()
+        try:
+            ctx = status.person(c, person_id)
+            if not ctx:
+                raise HTTPException(404)
+            ctx["li"] = _li_row(c, ctx["p"])
+            ctx["chains"] = _chain_rows(c, ctx["p"]["org_id"])
+        finally:
+            c.close()
+        ctx["draft"] = ""
+        if ctx["pick"] and ctx["pick"]["draft_path"]:
+            path = _Path(ctx["pick"]["draft_path"]).resolve()
+            if path.parent == _drafts_dir() and path.exists():
+                ctx["draft"] = path.read_text(encoding="utf-8", errors="replace")
+        return _page(request, "person.html", "people", msg, next, nextlabel, {**ctx, "types": tracker.EVENT_TYPES})
 
     def _lst(lst: str) -> str:
         return lst if lst in ("summer", "long") else "summer"
 
-    def _scout_back(lst: str, msg: str = "", links=(), next_href: str = "", next_label: str = ""):
-        return _go("/scout", msg=msg, next_href=next_href, next_label=next_label, list=_lst(lst), link=list(links))
+    def _job_back(opp_id: int, msg: str = "", links=(), next_href: str = "", next_label: str = ""):
+        return _go(f"/jobs/{opp_id}", msg=msg, next_href=next_href, next_label=next_label, link=[*links])
 
     @app.post("/scout/{opp_id}/applied")
-    def scout_applied(opp_id: int, list: str = Form("summer")):
+    def scout_applied(opp_id: int):
         from ..agents import people
         c = conn()
         try:
             people.mark_applied(c, opp_id, _day())
         finally:
             c.close()
-        return _scout_back(list)        # the row updates in place
+        return _job_back(opp_id)        # the row updates in place
 
     def _dive(c, opp_id: int):
         """Dive Deeper for one applied job (shared by the Scout button and the Today applied form).
@@ -283,34 +397,33 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return res, None
 
     @app.post("/scout/{opp_id}/dive")
-    def scout_dive(opp_id: int, list: str = Form("summer")):
+    def scout_dive(opp_id: int):
         c = conn()
         try:
             res, out = _dive(c, opp_id)
         finally:
             c.close()
         if out and out[0] == "error":
-            return _scout_back(list, f"{res.reason}. {out[1]}", res.links)
+            return _job_back(opp_id, f"{res.reason}. {out[1]}", res.links)
         if out and out[0] == "suggest":
-            return _go("/scout", msg=f"Suggested people at {out[1]}: pick one", list=_lst(list), pick=opp_id)
+            return _job_back(opp_id, f"Suggested people at {out[1]}: pick one")
         if out:
-            return _scout_back(list, f"{res.reason}; the search found nobody either", res.links)
-        return _scout_back(list, res.reason, res.links, "/today#step-5", "Open Today")
+            return _job_back(opp_id, f"{res.reason}; the search found nobody either", res.links)
+        return _job_back(opp_id, res.reason, res.links, "/today#step-5", "Open Today")
 
     @app.post("/scout/{opp_id}/add-person")
-    def scout_add_person(opp_id: int, name: str = Form(""), role: str = Form(""), url: str = Form(""),
-                         list: str = Form("summer")):
+    def scout_add_person(opp_id: int, name: str = Form(""), role: str = Form(""), url: str = Form("")):
         """Someone you found yourself for an applied job (name, role, profile link you pasted): add them, then
         Dive Deeper drafts to them. The link is stored, never opened by the app (rule 2)."""
         from ..agents import people
         c = conn()
         try:
             if not people.is_applied(c, opp_id):
-                return _scout_back(list, 'click "✓ I applied on their site" first')
+                return _job_back(opp_id, 'click "✓ I applied on their site" first')
             try:
                 pid = people.add_found_person(c, opp_id, name, role, url, _pcfg())
             except ValueError as e:
-                return _scout_back(list, f"not added: {e}")
+                return _job_back(opp_id, f"not added: {e}")
             res = people.dive(c, opp_id, _pcfg(), today=_day(), draft_kw=draft_kw or {},
                               discover_fn=lambda conn_, org: None, prefer_id=pid)
             picked = res.pick_id and c.execute("SELECT person_id FROM daily_picks WHERE id = ?",
@@ -318,43 +431,43 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         finally:
             c.close()
         if picked:
-            return _scout_back(list, f"added {name.strip()}: their draft is on Today (Applied jobs)",
+            return _job_back(opp_id, f"added {name.strip()}: their draft is on Today (Applied jobs)",
                                next_href="/today#step-5", next_label="Open Today")
         if res.reason == "already picked":
-            return _scout_back(list, f"added {name.strip()}. Another person's Dive draft is still open: "
+            return _job_back(opp_id, f"added {name.strip()}. Another person's Dive draft is still open: "
                                      "skip it on Today, then click Dive deeper again",
                                next_href="/today#step-5", next_label="Open Today")
-        return _scout_back(list, f"added {name.strip()}, not drafted: {res.reason}")
+        return _job_back(opp_id, f"added {name.strip()}, not drafted: {res.reason}")
 
     @app.post("/scout/{opp_id}/laidlaw")
-    def scout_laidlaw(opp_id: int, on: str = Form("0"), list: str = Form("summer")):
+    def scout_laidlaw(opp_id: int, on: str = Form("0")):
         c = conn()
         try:
             c.execute("UPDATE opportunities SET laidlaw = ? WHERE id = ?", (1 if on == "1" else 0, opp_id))
             c.commit()
         finally:
             c.close()
-        return _scout_back(list)
+        return _job_back(opp_id)
 
     @app.post("/orgs/{org_id}/chain/start")
-    def chain_start(org_id: int):
+    def chain_start(org_id: int, back: str = Form("")):
         from ..agents import chain
         c = conn()
         try:
             chain.start(c, org_id, _day())
         finally:
             c.close()
-        return _go("/status")
+        return _back(back, "/status")
 
     @app.post("/orgs/{org_id}/chain/give-up")
-    def chain_give_up(org_id: int):
+    def chain_give_up(org_id: int, back: str = Form("")):
         from ..agents import chain
         c = conn()
         try:
             chain.give_up(c, org_id, _day())
         finally:
             c.close()
-        return _go("/status")
+        return _back(back, "/status")
 
     # ---------- People finder: today's 5 + 1 (stage 5b). Nothing is ever sent from here.
     import json
@@ -535,17 +648,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             res, out = _dive(c, opp_id)
         finally:
             c.close()
-        # Every message links onward. Without a pick, the Scout page for this job carries the suggestions or
-        # the Google backup links (same as the Scout Dive button).
-        scout_q = {"list": _lst(row["list"]), "link": list(res.links)}
+        # Every message links onward. Without a pick, the job page carries the suggestions or the Google backup links.
         if out and out[0] == "suggest":
             return _jobs_back(f"Marked applied. Suggested people at {out[1]}: pick one",
-                              "/scout?" + urlencode({**scout_q, "pick": opp_id}, doseq=True), "Choose a person")
+                              f"/jobs/{opp_id}", "Choose a person")
         if res.pick_id:
             return _jobs_back(f"Marked applied. {res.reason}", "/today#step-5", "Open Today")
         why = f"{res.reason}. {out[1]}" if out and out[0] == "error" else (
             f"{res.reason}; the search found nobody either" if out else res.reason)
-        return _jobs_back(f"Marked applied. {why}", "/scout?" + urlencode(scout_q, doseq=True), "Find people myself")
+        return _jobs_back(f"Marked applied. {why}",
+                          f"/jobs/{opp_id}?" + urlencode({"link": list(res.links)}, doseq=True), "Find people myself")
 
     @app.post("/today/job/{item_id}/right-company")
     def job_right_company(item_id: int):
@@ -1045,7 +1157,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _go("/today", "step-2")
 
     @app.post("/people/{person_id}/replied")
-    def person_replied(person_id: int):
+    def person_replied(person_id: int, back: str = Form("")):
         """"They replied" on the Status page (e.g. a LinkedIn reply): the person shows in Today step 2."""
         from ..agents import replies
         c = conn()
@@ -1053,7 +1165,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             replies.add_manual(c, person_id, _day())
         finally:
             c.close()
-        return _go("/status", msg="Added to Today, step 2 (Replied to you).", next_href="/today#step-2",
+        return _go(_safe_next(back) or "/status", msg="Added to Today, step 2 (Replied to you).", next_href="/today#step-2",
                    next_label="Open Today")
 
     @app.post("/today/{pick_id}/{action}")
@@ -1070,13 +1182,13 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _go("/today", "step-5")
 
     @app.post("/people/{person_id}/event")
-    def mark(person_id: int, etype: str = Form(...)):
+    def mark(person_id: int, etype: str = Form(...), back: str = Form("")):
         c = conn()
         try:
             tracker.record_event(c, etype, person_id=person_id)  # ValueError -> 500 for unknown types
         finally:
             c.close()
-        return _go("/status")
+        return _back(back, "/status", "people")
 
     @app.post("/people")
     def add_person(name: str = Form(...), org: str = Form(""), role: str = Form(""),
@@ -1090,7 +1202,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.commit()
         finally:
             c.close()
-        return _go("/status")
+        return _go(f"/people/{pid}")
 
     app.state.packet_threads = threads
     if prewrite:

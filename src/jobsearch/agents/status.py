@@ -1,8 +1,8 @@
-"""What the Status page shows: dates coming up, applications and people. Reads only; nothing here changes a row."""
+"""What the Status, job, person and list pages show. Reads only; nothing here changes a row."""
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 
 from .. import tracker
 from ..config import settings
@@ -21,17 +21,25 @@ def _picked(conn: sqlite3.Connection) -> dict[int, str]:
 
 
 def coming_up(conn: sqlite3.Connection, day: date) -> list[dict]:
-    """Follow-ups due (overdue ones too) and deadlines of jobs on her Today list, soonest first."""
-    rows = [{"kind": "Follow-up", "date": f["due_at"], "what": f["person"] or f["org"], "org": f["org"], "url": None}
+    """Interviews first, then follow-ups due (overdue ones too) and deadlines of jobs on her Today list, by date."""
+    rows = [{"kind": "Follow-up", "date": f["due_at"], "what": f["person"] or f["org"], "org": f["org"],
+             "url": f"/people/{f['person_id']}" if f["person_id"] else None}
             for f in tracker.followups_due(conn, day, within_days=_window())]
     picked = _picked(conn)
     for d in tracker.deadlines_soon(conn, day):
         if picked.get(d["id"], "skipped") != "skipped":
             rows.append({"kind": "Deadline", "date": d["deadline"], "what": d["title"], "org": d["org"],
-                         "url": conn.execute("SELECT url FROM opportunities WHERE id = ?", (d["id"],)).fetchone()[0]})
+                         "url": f"/jobs/{d['id']}"})
+    for i in conn.execute("""SELECT i.starts_at, o.id, o.title, g.name AS org FROM interviews i
+                             JOIN opportunities o ON o.id = i.opportunity_id
+                             LEFT JOIN organizations g ON g.id = o.org_id
+                             WHERE substr(i.starts_at, 1, 10) BETWEEN ? AND ?""",
+                          (day.isoformat(), (day + timedelta(days=_window())).isoformat())):
+        rows.append({"kind": "Interview", "date": i["starts_at"], "what": i["title"], "org": i["org"],
+                     "url": f"/jobs/{i['id']}"})
     for r in rows:
         r["days"] = (date.fromisoformat(r["date"][:10]) - day).days
-    return sorted(rows, key=lambda r: (r["date"], r["kind"] != "Deadline"))
+    return sorted(rows, key=lambda r: (r["kind"] != "Interview", r["date"], r["kind"] != "Deadline"))
 
 
 def other_deadlines(conn: sqlite3.Connection, day: date) -> list[sqlite3.Row]:
@@ -62,3 +70,48 @@ def people(conn: sqlite3.Connection) -> dict[str, list]:
     done.sort(key=lambda p: p["last_contacted"] or "", reverse=True)
     done.sort(key=lambda p: (p["follow_up"] is None, p["follow_up"] or ""))
     return {"contacted": done, "rest": [p for p in rows if p["status"] not in _MESSAGED]}
+
+
+def job(conn: sqlite3.Connection, opp_id: int) -> dict | None:
+    """One job with everything known about it; None if there is no such job."""
+    r = conn.execute("""SELECT o.*, g.name AS org FROM opportunities o LEFT JOIN organizations g ON g.id = o.org_id
+                        WHERE o.id = ?""", (opp_id,)).fetchone()
+    if not r:
+        return None
+    return {"job": r, "result": next((a["state"] for a in applications(conn) if a["id"] == opp_id), None),
+            "applied": tracker.RANK.get(r["status"], 0) >= tracker.RANK["applied"],
+            "lists": (r["lists"] or "summer").split(","),
+            "item": conn.execute("SELECT * FROM rundown_items WHERE opportunity_id = ?", (opp_id,)).fetchone(),
+            "interviews": conn.execute("SELECT * FROM interviews WHERE opportunity_id = ? ORDER BY starts_at",
+                                       (opp_id,)).fetchall(),
+            "people": [p for p in tracker.list_people(conn)
+                       if r["org_id"] and p["org_id"] == r["org_id"] and p["status"] in _MESSAGED],
+            "events": conn.execute("SELECT type, at, notes FROM events WHERE opportunity_id = ? ORDER BY at, id",
+                                   (opp_id,)).fetchall()}
+
+
+def person(conn: sqlite3.Connection, person_id: int) -> dict | None:
+    """One person with their history; None if there is no such person."""
+    p = conn.execute("""SELECT p.*, g.name AS org,
+                          (SELECT min(due_at) FROM follow_ups f WHERE f.person_id = p.id AND f.done = 0) AS follow_up
+                        FROM people p LEFT JOIN organizations g ON g.id = p.org_id WHERE p.id = ?""",
+                     (person_id,)).fetchone()
+    if not p:
+        return None
+    return {"p": p,
+            "events": conn.execute("""SELECT e.type, e.at, e.notes, o.id AS opp_id, o.title FROM events e
+                                      LEFT JOIN opportunities o ON o.id = e.opportunity_id
+                                      WHERE e.person_id = ? ORDER BY e.at, e.id""", (person_id,)).fetchall(),
+            "replies": conn.execute("SELECT * FROM reply_hits WHERE person_id = ? ORDER BY id", (person_id,)).fetchall(),
+            "pick": conn.execute("SELECT * FROM daily_picks WHERE person_id = ? ORDER BY id DESC LIMIT 1",
+                                 (person_id,)).fetchone(),
+            # The org's jobs she applied to or put on Today first; an org can have hundreds.
+            "jobs": conn.execute("""SELECT o.id, o.title, o.status FROM opportunities o WHERE o.org_id = ?
+                                    ORDER BY o.status = 'new', o.id NOT IN (SELECT opportunity_id FROM rundown_items),
+                                             o.fit_score DESC LIMIT 10""", (p["org_id"],)).fetchall()}
+
+
+def matches(q: str, *fields) -> bool:
+    """Every word of the search is somewhere in the fields."""
+    text = " ".join(f or "" for f in fields).lower()
+    return all(w in text for w in q.lower().split())

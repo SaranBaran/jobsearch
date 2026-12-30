@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }}{% endblock %}
+{% set here = '/jobs/%d' % job.id %}
+{% macro add(name, role, url) %}<form class="inline" method="post" action="/scout/{{ job.id }}/add-person"><input type="hidden" name="name" value="{{ name }}">
+  <input type="hidden" name="role" value="{{ role }}"><input type="hidden" name="url" value="{{ url }}"><button>Use this person</button></form>{% endmacro %}
+{% block content %}
+<h1>{{ job.title }}</h1>
+<p>{{ job.org or '-' }}{% if job.location %} · {{ job.location }}{% endif %}{% if job.deadline %} · due {{ job.deadline }}{% endif %}
+  {% if job.url %}· <a href="{{ job.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %}</p>
+{% for w in cant %}<div class="check">Check first: {{ w }}</div>{% endfor %}
+{% if not (job.posting_text or '').strip() %}<div class="check">Check first: The app has not read this posting, so check who can apply</div>{% endif %}
+<p class="muted">{% if fit is not none %}Fit {{ '%.1f'|format(fit) }} · {% endif %}{{ track }}{% if item and item.why_fit and item.why_fit != track %} · {{ item.why_fit }}{% endif %}</p>
+
+<h2>Application</h2>
+{% if applied %}
+<p><span class="status">{{ result or job.status }}</span>
+  {% if result %}{% for e, label in (('call booked', 'Interview'), ('offer', 'Offer'), ('rejected', 'Rejected')) %}<form class="inline" method="post" action="{{ here }}/result"><input type="hidden" name="back" value="{{ here }}"><input type="hidden" name="etype" value="{{ e }}"><button>{{ label }}</button></form>{% endfor %}{% endif %}</p>
+{% else %}
+<form class="inline" method="post" action="/scout/{{ job.id }}/applied"><button>✓ I applied on their site</button></form>
+<span class="muted">The app doesn't apply for you here. Click this after you submit on the company's site.</span>
+{% endif %}
+{% for kind, label, verdict in files %}<div><a href="/today/job/{{ item.id }}/{{ kind }}">{{ label }}</a>
+  <span class="{{ 'ok' if verdict in ('pass', 'pass_with_ok') else 'warn' }}">{{ {'pass': 'passed review', 'pass_with_ok': 'passed review with your OK', 'fail': 'failed review', 'needs_you': 'needs you'}.get(verdict, 'not reviewed since its last change') }}</span></div>{% endfor %}
+{% if item and item.status in ('shown', 'making', 'failed', 'ready', 'needs_you') %}<p><a href="/today#job-{{ item.id }}">Open it on Today</a></p>{% endif %}
+{% if 'summer' in lists %}
+<form method="post" action="/scout/{{ job.id }}/laidlaw"><input type="hidden" name="on" value="0">
+  <label><input type="checkbox" name="on" value="1" {{ 'checked' if job.laidlaw }}> Laidlaw</label> <button>Save</button></form>{% endif %}
+
+<h2>Interviews</h2>
+{% for i in interviews %}<div>★ <b>{{ i.starts_at }}</b>{% if i.note %} · {{ i.note }}{% endif %}
+  <form class="inline" method="post" action="/interviews/{{ i.id }}/delete"><button>Remove</button></form></div>{% endfor %}
+<form method="post" action="{{ here }}/interview"><input type="date" name="date" required> <input type="time" name="time">
+  <input name="note" placeholder="Zoom link, who, what kind"> <button>Add interview</button></form>
+
+<h2>People at {{ job.org or 'this company' }}</h2>
+{% for p in people %}<div><a href="/people/{{ p.id }}">{{ p.name }}</a> <span class="status">{{ p.status }}</span>
+  <span class="muted">{{ p.last_contacted or '' }}</span></div>
+{% else %}<p class="empty">Nobody messaged yet</p>{% endfor %}
+{% if suggest %}<div class="suggest">
+<p>Pick who to write to. Links open their LinkedIn profile in your browser; the app never opens LinkedIn.</p>
+{% for h in suggest %}<div class="hit">
+  <a href="{{ h.url }}" target="_blank" rel="noopener"><b>{{ h.name }}</b></a>{% if h.headline %}, {{ h.headline }}{% endif %}
+  {% for u in h.other_urls %}<a class="why" href="{{ u }}" target="_blank" rel="noopener">(other profile)</a> {% endfor %}
+  {{ add(h.name, h.headline, h.url) }}
+  <div class="why">{{ h.why }}</div></div>{% endfor %}
+</div>{% endif %}
+{% if links %}<p>Search on Google (opens in your browser; the app never visits LinkedIn). Found someone? Use
+“Add someone you found” below.</p>
+<ul>{% for label, u in links %}<li><a href="{{ u }}" target="_blank" rel="noopener">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
+{% if applied %}
+<form class="inline" method="post" action="/scout/{{ job.id }}/dive"><button>Dive deeper</button></form>
+<span class="muted">picks someone here to write to; if nobody is known, it searches for people</span>
+<details><summary>Add someone you found</summary>
+  <form method="post" action="/scout/{{ job.id }}/add-person">
+    <label>Name <input name="name" required></label><br>
+    <label>Role <input name="role" placeholder="e.g. Camera Software Lead"></label><br>
+    <label>Profile link <input name="url" placeholder="https://www.linkedin.com/in/..."></label><br>
+    <button>Add and draft</button></form></details>
+{% endif %}
+{% include "chain.html" %}
+{% if events %}<h2>History</h2>{% for e in events %}<div>{{ e.at }} · {{ e.type }}{% if e.notes %} <span class="muted">{{ e.notes }}</span>{% endif %}</div>{% endfor %}{% endif %}
+{% if job.posting_text %}<details><summary>Posting text</summary><div style="white-space: pre-wrap">{{ job.posting_text }}</div></details>{% endif %}
+{% endblock %}

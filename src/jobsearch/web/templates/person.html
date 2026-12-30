@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }}{% endblock %}
+{% set here = '/people/%d' % p.id %}
+{% block content %}
+<h1>{{ p.name }}</h1>
+<p>{{ p.role or '' }}{% if p.role and p.org %} · {% endif %}{{ p.org or '' }}
+  · {% if li.url or p.profile_url %}<a href="{{ li.url or p.profile_url }}" target="_blank" rel="noopener noreferrer">Open profile</a>{% else %}<a href="{{ li.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
+  {% if p.email and '@' in p.email %}· {{ p.email }}{% endif %}</p>
+<p><span class="status">{{ 'not messaged yet' if p.status in ('new', 'drafted') else p.status }}</span>
+  Last contact: {{ p.last_contacted or '-' }} · Next follow-up: {{ p.follow_up or '-' }}</p>
+<form class="inline" method="post" action="{{ here }}/replied"><input type="hidden" name="back" value="{{ here }}"><button>They replied</button></form>
+<form class="inline" method="post" action="{{ here }}/event"><input type="hidden" name="back" value="{{ here }}">
+  <select name="etype">{% for e in types %}<option>{{ e }}</option>{% endfor %}</select> <button>Set status</button></form>
+{% if p.li_request_at and not p.li_accepted_at %}<div>LinkedIn request sent {{ p.li_request_at }}
+  <form class="inline" method="post" action="{{ here }}/accepted"><button>They accepted</button></form></div>{% endif %}
+{% if pick and pick.status == 'open' %}<p><a href="/today#pick-{{ pick.id }}">Their message is waiting on Today</a></p>{% endif %}
+
+{% if li.message or draft %}<h2>Message</h2>{% for w in li.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
+<textarea readonly>{{ li.message or draft }}</textarea>{% endif %}
+
+<h2>History</h2>
+{% for e in events %}<div>{{ e.at }} · {{ e.type }}{% if e.opp_id %} · <a href="/jobs/{{ e.opp_id }}">{{ e.title }}</a>{% endif %}{% if e.notes %} <span class="muted">{{ e.notes }}</span>{% endif %}</div>{% endfor %}
+{% for h in replies %}<div>{{ h.found_at }} · {{ 'replied by email' if h.source == 'gmail' else 'you noted they replied' }}{% if h.answered_at %} · answered {{ h.answered_at }}{% elif h.dismissed_at %} · not a reply{% endif %}</div>{% endfor %}
+{% if not events and not replies %}<p class="empty">Nothing yet</p>{% endif %}
+{% if p.notes %}<p class="muted">{{ p.notes }}</p>{% endif %}
+
+{% if jobs %}<h2>Jobs at {{ p.org }}</h2>
+{% for j in jobs %}<div><a href="/jobs/{{ j.id }}">{{ j.title }}</a>{% if j.status != 'new' %} <span class="status">{{ j.status }}</span>{% endif %}</div>{% endfor %}{% endif %}
+{% include "chain.html" %}
+{% endblock %}

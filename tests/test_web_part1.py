@@ -19,13 +19,13 @@ class NavAndRedirects(WebBase):
 
     def test_every_page_has_nav(self):
         c = self.client()
-        for path in ("/today", "/status", "/scout"):
+        for path in ("/today", "/status", "/jobs", "/people"):
             body = c.get(path).text
-            for href in ("/today", "/status", "/scout"):
+            for href in ("/today", "/status", "/jobs", "/people"):
                 self.assertIn(f'href="{href}"', body, (path, href))
 
     def test_applied_button_renamed(self):
-        body = self.client().get("/scout").text
+        body = self.client().get(f"/jobs/{self.opp}").text
         self.assertIn("✓ I applied on their site", body)
         self.assertIn("The app doesn't apply for you here.", body)
         self.assertNotIn(">I applied<", body)
@@ -359,16 +359,16 @@ class TodayJobs(WebBase):
         self.conn.commit()
         return opp, item
 
-    def test_applied_dive_nobody_found_links_to_scout_with_backup_links(self):
+    def test_applied_dive_nobody_found_links_to_the_job_with_backup_links(self):
         opp, item = self._empty_org_item()
         r = self.client_with(self.runner(), search=lambda o, t: []).post(f"/today/job/{item}/applied",
                                                                          data={"dive": "1"})
         q = self._nextlink(r)
-        self.assertTrue(q["next"][0].startswith("/scout?"))
+        self.assertTrue(q["next"][0].startswith(f"/jobs/{opp}"))
         self.assertIn("google.com", q["next"][0])           # the backup search links travel with it
         self.assertIn("nobody either", q["msg"][0])
 
-    def test_applied_dive_search_error_links_to_scout(self):
+    def test_applied_dive_search_error_links_to_the_job(self):
         from jobsearch.agents import people_search as ps
         opp, item = self._empty_org_item()
 
@@ -376,16 +376,16 @@ class TodayJobs(WebBase):
             raise ps.NoKey("no key")
         r = self.client_with(self.runner(), search=boom).post(f"/today/job/{item}/applied", data={"dive": "1"})
         q = self._nextlink(r)
-        self.assertTrue(q["next"][0].startswith("/scout?"))
+        self.assertTrue(q["next"][0].startswith(f"/jobs/{opp}"))
         self.assertTrue(q["nextlabel"][0])
 
-    def test_applied_dive_suggestions_link_to_scout_pick(self):
+    def test_applied_dive_suggestions_link_to_the_job(self):
         from jobsearch.agents import people_search as ps
         opp, item = self._empty_org_item()
         hit = ps.Hit("team", "Alex Example", "Engineer", "https://www.linkedin.com/in/alex")
         r = self.client_with(self.runner(), search=lambda o, t: [hit]).post(f"/today/job/{item}/applied",
                                                                            data={"dive": "1"})
-        self.assertIn(f"pick={opp}", self._nextlink(r)["next"][0])
+        self.assertEqual(self._nextlink(r)["next"][0], f"/jobs/{opp}")
 
     def test_applied_unknown_job_has_next_link(self):
         r = self.client_with(self.runner()).post("/today/job/9999/applied")
@@ -625,7 +625,7 @@ class TodaySteps(WebBase):
         pid = tracker.upsert_person(self.conn, "Tess Tracker", self.org_a)
         self.conn.commit()
         c = self.client_with()
-        self.assertIn(f'action="/people/{pid}/replied"', c.get("/status").text)
+        self.assertIn(f'action="/people/{pid}/replied"', c.get(f"/people/{pid}").text)
         r = c.post(f"/people/{pid}/replied")
         self.assertTrue(r.headers["location"].startswith("/status?"))
         self.assertIn("next=%2Ftoday%23step-2", r.headers["location"])        # item 8: onward link to Today

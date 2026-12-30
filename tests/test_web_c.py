@@ -75,9 +75,9 @@ class ScoutButtons(WebBase):
 
     def test_dive_button_only_on_applied_rows(self):
         c = self.client()
-        self.assertNotIn(f"/scout/{self.opp}/dive", c.get("/scout?list=summer").text)
+        self.assertNotIn(f"/scout/{self.opp}/dive", c.get(f"/jobs/{self.opp}").text)
         c.post(f"/scout/{self.opp}/applied")
-        self.assertIn(f"/scout/{self.opp}/dive", c.get("/scout?list=summer").text)
+        self.assertIn(f"/scout/{self.opp}/dive", c.get(f"/jobs/{self.opp}").text)
 
     def test_dive_route_refuses_unapplied_job(self):
         r = self.client().post(f"/scout/{self.opp}/dive")
@@ -87,10 +87,10 @@ class ScoutButtons(WebBase):
 
     def test_laidlaw_box_only_on_summer_rows(self):
         c = self.client()
-        summer = c.get("/scout?list=summer").text
+        summer = c.get(f"/jobs/{self.opp}").text
         self.assertIn(f"/scout/{self.opp}/laidlaw", summer)
         self.assertIn(f"/scout/{self.opp}/applied", summer)
-        long_ = c.get("/scout?list=long").text
+        long_ = c.get(f"/jobs/{self.opp_long}").text
         self.assertIn(f"/scout/{self.opp_long}/applied", long_)
         self.assertNotIn(f"/scout/{self.opp_long}/laidlaw", long_)
 
@@ -101,7 +101,7 @@ class ChainButtons(WebBase):
         r = c.post(f"/orgs/{self.org_a}/chain/start")
         self.assertEqual(r.status_code, 303)
         self.assertEqual(self.conn.execute("SELECT status FROM org_chains").fetchone()[0], "active")
-        page = c.get("/status").text
+        page = c.get(f"/jobs/{self.opp}").text       # the chain lives on the job and person pages
         self.assertIn("Org A", page)
         self.assertIn("next step: new_contact", page)
         r = c.post(f"/orgs/{self.org_a}/chain/give-up")

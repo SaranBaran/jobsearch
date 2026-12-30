@@ -1,0 +1,10 @@
+{# The org's follow-up chain; `here` = the page to come back to. #}
+{% for ch in chains %}
+<h2>Follow-ups at {{ ch.org }}</h2>
+<div>{% if ch.status %}<span class="status">{{ ch.status }}</span>
+  {% if ch.status == 'active' and ch.step %} next step: {{ ch.step.kind }} on {{ ch.step.due }}
+  {% elif ch.note %} <span class="muted">{{ ch.note }}</span>{% endif %}
+  {% else %}<span class="muted">No chain. A chain plans the next people to write to here.</span>{% endif %}
+  {% if ch.status != 'active' %}<form class="inline" method="post" action="/orgs/{{ ch.org_id }}/chain/start"><input type="hidden" name="back" value="{{ here }}"><button>Start chain</button></form>{% endif %}
+  {% if ch.status and ch.status != 'given_up' %}<form class="inline" method="post" action="/orgs/{{ ch.org_id }}/chain/give-up"><input type="hidden" name="back" value="{{ here }}"><button>Give up</button></form>{% endif %}</div>
+{% endfor %}

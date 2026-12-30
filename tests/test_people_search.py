@@ -146,9 +146,9 @@ class Web(WebBase):
         r = c.post(f"/scout/{opp}/dive")
         self.assertEqual(calls, [("Lumen Optics", "Camera Software Intern")])
         loc = r.headers["location"]
-        self.assertIn(f"pick={opp}", loc)
+        self.assertTrue(loc.startswith(f"/jobs/{opp}?"), loc)
         page = c.get(loc).text
-        top = page.split("<table>")[0]                        # suggestions sit above the job table
+        top = page.split("<table>")[0]                        # (the job page has no table)
         self.assertIn("Alex Example", top)
         self.assertIn("https://www.linkedin.com/in/alex", top)
         self.assertIn("Use this person", top)

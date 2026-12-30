@@ -96,15 +96,15 @@ class AddFoundWeb(WebBase):
 
     def test_form_on_applied_rows_and_labelled_links(self):
         c = self.client()
-        self.assertNotIn(f"/scout/{self.opp}/add-person", c.get("/scout?list=summer").text)
+        self.assertNotIn(f"/scout/{self.opp}/add-person", c.get(f"/jobs/{self.opp}").text)
         c.post(f"/scout/{self.opp}/applied")
-        self.assertIn(f"/scout/{self.opp}/add-person", c.get("/scout?list=summer").text)
+        self.assertIn(f"/scout/{self.opp}/add-person", c.get(f"/jobs/{self.opp}").text)
         links = people.dive_search_urls("Org A", "Camera Software Intern")
-        page = c.get("/scout", params={"list": "summer", "link": links}).text
+        page = c.get(f"/jobs/{self.opp}", params={"link": links}).text
         self.assertIn("Brown alumni", page)
         self.assertIn("Team lead / manager", page)
 
     def test_only_google_links_are_shown(self):
-        page = self.client().get("/scout", params={"link": ["javascript:alert(1)", "https://evil.example/x"]}).text
+        page = self.client().get(f"/jobs/{self.opp}", params={"link": ["javascript:alert(1)", "https://evil.example/x"]}).text
         self.assertNotIn("javascript:alert", page)
         self.assertNotIn("evil.example", page)

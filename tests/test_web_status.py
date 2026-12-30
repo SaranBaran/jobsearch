@@ -1,5 +1,4 @@
 """UI part 2: the Status page (coming up, applications, people)."""
-import re
 from datetime import timedelta
 
 from jobsearch import tracker
@@ -69,7 +68,7 @@ class Status(WebBase):
         self.assertEqual(c.post(f"/jobs/{self.opp}/result", data={"etype": "offer"}).status_code, 404)  # never applied
         self.assertEqual(c.post("/jobs/9999/result", data={"etype": "offer"}).status_code, 404)
 
-    def test_people_next_action_first_and_not_messaged_folded(self):
+    def test_people_next_action_first_then_not_messaged(self):
         for name, days in (("Ann Later", 9), ("Bo Soon", 2)):
             pid = tracker.upsert_person(self.conn, name, self.org_a)
             tracker.record_event(self.conn, "sent", person_id=pid, at=DAY1 - D(20 - days))
@@ -84,9 +83,9 @@ class Status(WebBase):
         self.assertIn("Di Never", [p["name"] for p in got["rest"]])
         page = self.client().get("/status").text
         self.assertIn("3 contacted · 1 replied", page)
-        fold = re.search(r"<details><summary>Not messaged yet.*?</details>", page, re.S).group(0)
-        self.assertIn("Di Never", fold)
-        self.assertNotIn("Bo Soon", fold)
+        self.assertNotIn("Di Never", page)                      # only counted here; the People page lists everyone
+        listed = self.client().get("/people").text
+        self.assertLess(listed.index("Cy Replied"), listed.index("Di Never"))
 
 
 del WebBase         # imported base class: don't run its tests here
