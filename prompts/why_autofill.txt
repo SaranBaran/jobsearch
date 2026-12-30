@@ -1,4 +1,12 @@
-Write one or two sentences, in the first person, saying why this job posting fits the applicant.
-Use only facts stated in the posting below. Do not invent names, numbers, or claims about the applicant
-(no degrees, skills, projects or experience). Do not praise ("passionate", "excited"). Plain words.
-Reply with the sentences only: no quotes, no heading.
+Read the job posting and fill in two blanks for a student's cover letter. Reply with exactly two lines:
+DETAIL: ...
+HELP: ...
+
+DETAIL completes "I am applying because of ...". Name the one most specific problem, question or project in the posting, as a noun phrase of 8 to 18 words. Not a benefit, not the company's size or fame, not a general goal.
+HELP completes "I would like to help the team ...". Name one concrete task from the posting this student would do, starting with a plain verb, 6 to 16 words.
+
+Use only what the posting says. Plain words, no praise, no "I", "my", "you" or "your". No full stop at the end.
+
+Example posting: Shoreline Trust, Field Data Intern. We are a leading wetlands charity. We record bird calls at night and train volunteers to label them, because software confuses similar species. Interns check labels and write the monthly species report.
+DETAIL: the problem of labelling night recordings of birds that software cannot tell apart
+HELP: check the volunteers' labels and turn them into the monthly species report

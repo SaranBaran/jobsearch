@@ -139,7 +139,7 @@
   <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
     <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
     <button>Approve</button></form>
-  <form class="inline" method="post" action="/today/job/{{ it.id }}/autofill"><button>Auto-fill</button></form>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/autofill">{% if it.why %}<input type="hidden" name="again" value="1">{% endif %}<button>Auto-fill</button></form>
   {% if it.why_source == 'llm' %}<div class="muted">Auto-filled by the local model: check it, and edit if it's off.</div>{% endif %}
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>

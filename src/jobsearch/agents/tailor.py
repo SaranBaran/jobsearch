@@ -64,6 +64,8 @@ class Entry(BaseModel):
     only_if_strong: bool = False      # like Section.only_if_strong, for entries mixed into another section:
                                       # of a section's flagged entries only the best stays, and only if strong
 
+    topics: list[str] = []            # cover letters: a job naming two or more of these puts this role first
+
     @model_validator(mode="after")
     def _one_kind(self):
         kinds = [k for k in ("edu", "role", "line") if getattr(self, k)]

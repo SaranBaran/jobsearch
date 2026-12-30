@@ -130,22 +130,30 @@ class TodayJobs(WebBase):
         self.assertEqual(self.started, [self.item, self.item])      # failed -> making again keeps the stored why
         self.assertEqual(self.conn.execute("SELECT why FROM rundown_items").fetchone()[0], "x")
 
-    def client_chat(self, chat_fn):
+    def client_chat(self, chat_fn, **kw):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
         from tests.test_people_score import CFG
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: date(2027, 1, 4),
                          allowed_hosts=("testserver",), packet_runner=self.runner(), chat_fn=chat_fn,
                          discover=lambda conn, org: None, rundown_pick=lambda conn, day: [],
-                         reply_scan=lambda wanted: set())
+                         reply_scan=lambda wanted: set(), **kw)
+        self.app = app
         return TestClient(app, follow_redirects=False)
 
     def stored(self):
         return tuple(self.conn.execute("SELECT why, why_source FROM rundown_items WHERE id=?", (self.item,)).fetchone())
 
+    HERS = "I would bring my experience with Lab B to this work."
+
     def local_llm(self, with_text=True):
         """Auto-fill needs a localhost model setting and a posting text; set both (config may differ here)."""
         p = mock.patch.dict("jobsearch.config.settings", {"llm": {"base_url": "http://localhost:11434/v1"}})
+        p.start()
+        self.addCleanup(p.stop)
+        # Her part comes from the real fact bank: a fixed sentence here.
+        p = mock.patch("jobsearch.agents.coverletter.auto_why",
+                       side_effect=lambda job, reply, org: f"{reply.strip()} {self.HERS}" if reply.strip() else "")
         p.start()
         self.addCleanup(p.stop)
         if with_text:
@@ -155,12 +163,12 @@ class TodayJobs(WebBase):
 
     def test_autofill_stores_llm_text_and_prefills(self):
         self.local_llm()
-        c = self.client_chat(lambda messages: " I like the research at Org A. ")
+        c = self.client_chat(lambda messages: " The role studies meshes at Org A. ")
         r = c.post(f"/today/job/{self.item}/autofill")
         self.assertEqual(r.headers["location"], f"/today#job-{self.item}")
-        self.assertEqual(self.stored(), ("I like the research at Org A.", "llm"))
+        self.assertEqual(self.stored(), (f"The role studies meshes at Org A. {self.HERS}", "llm"))
         page = c.get("/today").text
-        self.assertIn("I like the research at Org A.</textarea>", page)
+        self.assertIn(f"The role studies meshes at Org A. {self.HERS}</textarea>", page)
         self.assertIn(f'/today/job/{self.item}/autofill', page)
 
     def test_autofill_without_llm(self):
@@ -183,11 +191,11 @@ class TodayJobs(WebBase):
         seen = []
         with mock.patch.object(scout_sources, "fetch_posting",
                                return_value=SimpleNamespace(text="Research on 3D mesh segmentation.")):
-            r = self.client_chat(lambda m: seen.append(m[1]["content"]) or "Meshes fit me.").post(
+            r = self.client_chat(lambda m: seen.append(m[1]["content"]) or "Meshes are studied.").post(
                 f"/today/job/{self.item}/autofill")
         self.assertEqual(r.headers["location"], f"/today#job-{self.item}")
         self.assertIn("3D mesh segmentation", seen[0])
-        self.assertEqual(self.stored(), ("Meshes fit me.", "llm"))
+        self.assertEqual(self.stored(), (f"Meshes are studied. {self.HERS}", "llm"))
         self.assertIn("3D mesh", self.conn.execute("SELECT posting_text FROM opportunities WHERE id=?",
                                                    (self.opp,)).fetchone()[0])
 
@@ -207,20 +215,78 @@ class TodayJobs(WebBase):
         r = c.get(f"/today/job/{self.item}/posting")
         self.assertEqual((r.status_code, r.headers["location"]), (303, "https://jobs.example.org/1"))
 
-    def test_autofill_caps_two_sentences_400_chars(self):
-        self.local_llm()
-        c = self.client_chat(lambda m: "One. Two! Three? " + "x" * 500)
-        c.post(f"/today/job/{self.item}/autofill")
-        self.assertEqual(self.stored(), ("One. Two!", "llm"))
-        c = self.client_chat(lambda m: "y" * 500)
-        c.post(f"/today/job/{self.item}/autofill")
-        self.assertEqual(len(self.stored()[0]), 400)
-
     def test_autofill_empty_reply(self):
         self.local_llm()
         r = self.client_chat(lambda m: "  ").post(f"/today/job/{self.item}/autofill")
         self.assertIn("The+local+model+gave+no+suggestion", r.headers["location"])
         self.assertEqual(self.stored(), (None, None))
+
+    def test_autofill_says_so_when_the_fact_bank_cannot_be_read(self):
+        from jobsearch.facts import FactBankError
+        self.local_llm()
+        with mock.patch("jobsearch.agents.coverletter.auto_why", side_effect=FactBankError("bad fact x")):
+            r = self.client_chat(lambda m: "It studies meshes.").post(f"/today/job/{self.item}/autofill")
+        self.assertIn("bad+fact+x", r.headers["location"])
+        self.assertEqual(self.stored(), (None, None))
+
+    def test_autofill_waits_five_minutes_for_a_slow_laptop(self):
+        """Measured 67-100 s on an Intel i5; llm.chat's usual 120 s limit is too close."""
+        self.local_llm()
+        with mock.patch("jobsearch.llm.chat", return_value="It studies meshes.") as chat:
+            self.client_chat(None).post(f"/today/job/{self.item}/autofill")
+        self.assertEqual(chat.call_args.kwargs.get("timeout"), 300)
+
+    def start_and_wait(self, c):
+        c.post("/today/start")
+        for t in self.app.state.packet_threads:
+            t.join(10)
+
+    def test_start_today_writes_the_whys_ahead_so_autofill_is_instant(self):
+        self.local_llm()
+        calls = []
+        c = self.client_chat(lambda m: calls.append(1) or "It studies meshes.", prewrite=True)
+        self.start_and_wait(c)
+        self.assertEqual(self.stored(), (f"It studies meshes. {self.HERS}", "llm"))
+        c.post(f"/today/job/{self.item}/autofill")
+        self.assertEqual(len(calls), 1)                # the click used the stored text
+
+    def test_autofill_on_a_filled_box_writes_it_again(self):
+        self.local_llm()
+        replies = iter(["First.", "Second."])
+        c = self.client_chat(lambda m: next(replies))
+        c.post(f"/today/job/{self.item}/autofill")
+        self.assertIn('name="again" value="1"', c.get("/today").text)       # the page shows the text: a click redoes it
+        c.post(f"/today/job/{self.item}/autofill", data={"again": "1"})
+        self.assertEqual(self.stored(), (f"Second. {self.HERS}", "llm"))
+
+    def test_writing_ahead_leaves_her_own_text_alone(self):
+        self.local_llm()
+        self.conn.execute("UPDATE rundown_items SET why = 'Mine.', why_source = 'typed' WHERE id=?", (self.item,))
+        self.conn.commit()
+        self.start_and_wait(self.client_chat(lambda m: "It studies meshes.", prewrite=True))
+        self.assertEqual(self.stored(), ("Mine.", "typed"))
+
+    def test_writing_ahead_does_not_overwrite_a_job_approved_meanwhile(self):
+        self.local_llm()
+
+        def slow(messages):          # she types and approves while the model is writing
+            c2 = db.connect(self.db_path)           # the model runs in another thread
+            c2.execute("UPDATE rundown_items SET why='Mine.', why_source='typed', status='making' WHERE id=?",
+                       (self.item,))
+            c2.commit()
+            c2.close()
+            return "It studies meshes."
+        self.start_and_wait(self.client_chat(slow, prewrite=True))
+        self.assertEqual(self.stored(), ("Mine.", "typed"))
+
+    def test_autofill_reads_only_the_focused_posting(self):
+        self.local_llm()
+        self.conn.execute("UPDATE opportunities SET posting_text=? WHERE id=?", ("word " * 2000, self.opp))
+        self.conn.commit()
+        seen = []
+        self.client_chat(lambda m: seen.append(m[1]["content"]) or "It studies meshes.").post(
+            f"/today/job/{self.item}/autofill")
+        self.assertLess(len(seen[0]), 2000)
 
     def test_autofill_refuses_remote_model(self):
         called = []
@@ -232,17 +298,17 @@ class TodayJobs(WebBase):
 
     def test_edit_makes_typed(self):
         self.local_llm()
-        c = self.client_chat(lambda m: "I like Org A.")
+        c = self.client_chat(lambda m: "Org A studies meshes.")
         c.post(f"/today/job/{self.item}/autofill")
         c.post(f"/today/job/{self.item}/approve", data={"why": "I like Org A a lot.", "why_source": "llm"})
         self.assertEqual(self.stored(), ("I like Org A a lot.", "typed"))
 
     def test_unedited_llm_stays_llm(self):
         self.local_llm()
-        c = self.client_chat(lambda m: "I like Org A.")
+        c = self.client_chat(lambda m: "Org A studies meshes.")
         c.post(f"/today/job/{self.item}/autofill")
-        c.post(f"/today/job/{self.item}/approve", data={"why": "I like Org A.", "why_source": "typed"})
-        self.assertEqual(self.stored(), ("I like Org A.", "llm"))
+        c.post(f"/today/job/{self.item}/approve", data={"why": f"Org A studies meshes. {self.HERS}", "why_source": "typed"})
+        self.assertEqual(self.stored(), (f"Org A studies meshes. {self.HERS}", "llm"))
 
     def test_web_skip(self):
         self.client_with(self.runner()).post(f"/today/job/{self.item}/skip")

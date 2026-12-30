@@ -56,6 +56,7 @@ class Block:
     role: str | None
     bullets: list[str]
     score: float
+    topics: list[str] = field(default_factory=list)      # the role's topic words, when the job is on that topic
 
 
 def usable_bullet(text: str) -> bool:
@@ -78,14 +79,16 @@ def choose_blocks(job_text: str, facts_path: Path | None = None, base_path: Path
             bs = [b for b in e.bullets if b in text and usable_bullet(text[b])]
             if not bs or (e.role and e.role not in text):
                 continue
-            blocks.append(Block(e.role, bs, max(plan.scores.get(b, 0.0) for b in bs)))
+            topics = e.topics if tailor.keyword_count(job_text, e.topics) >= 2 else []      # one word can be in passing
+            blocks.append(Block(e.role, bs, max(plan.scores.get(b, 0.0) for b in bs), topics))
     if roles:
         by_role = {b.role: b for b in blocks if b.role}
         missing = [r for r in roles if r not in by_role]
         if missing:
             raise CoverError(f"--role not a role with usable bullets for this job: {', '.join(missing)}")
         return [by_role[r] for r in roles]
-    return sorted(blocks, key=lambda b: -b.score)    # stable: ties keep CV order
+    # Word overlap alone is fooled by generic words ("manage", "technical"), so a role on the job's topic leads.
+    return sorted(blocks, key=lambda b: (not b.topics, -b.score))    # stable: ties keep CV order
 
 
 def _clause(text: str, also: bool) -> str:
@@ -107,6 +110,83 @@ def paragraph(block: Block, n: int, text: dict[str, str], relate: str | None = N
     if relate:
         sentences.append(_end(relate))
     return " ".join(sentences)
+
+
+# ---------------------------------------------------------------- Auto-fill's "why"
+
+# Words that make a sentence about the applicant or who they want to hire ("US" and "IT" are not "us"/"it").
+_ABOUT_APPLICANT = re.compile(r"\b(I|[Mm]y|[Mm]e|[Mm]yself|[Ww]e|[Oo]ur|us|[Yy]ou|[Yy]our|[Aa]pplicants?|[Cc]andidates?|seeks?|seeking)\b")
+
+
+WHY_WORDS = 90          # a full opening paragraph that still leaves the letter under 400 words
+
+_ROLE_HEADING = re.compile(r"^\W*(about the (role|job|position|internship)|the role|key job responsibilities|(your )?responsibilities"
+                           r"|what you.{1,3}ll (do|be doing)|(job|internship|role|position) description|description"
+                           r"|the research focus|activities|your (role|tasks|mission))\b", re.I | re.M)
+
+
+def focus(posting: str) -> str:
+    """The part of a posting worth reading: the first lines (who they are) and the start of the role section.
+    Reading is what makes the local model slow (about 16 tokens a second on an Intel i5)."""
+    text = posting.strip()
+    m = _ROLE_HEADING.search(text, 300)
+    return f"{text[:300]}\n...\n{text[m.start():m.start() + 1300]}" if m else text[:1600]
+
+
+def _words(*parts: str) -> int:
+    return sum(len(p.split()) for p in parts)
+
+
+def _blank(reply: str, label: str) -> str:
+    """One of the two things the model picked from the posting, ready to go mid-sentence; "" if unusable."""
+    m = re.search(rf"^\W*{label}\W*:\s*(.+)$", reply or "", re.M | re.I)
+    text = _lcfirst(" ".join(m.group(1).split()).strip("\"'*. ")) if m else ""
+    text = text.removeprefix("to ")
+    return "" if _ABOUT_APPLICANT.search(text) or _words(text) > 30 else text
+
+
+def _short(text: str) -> str:
+    """A fact as you would say it: without brackets, and up to the first ", ...ing" add-on. Only cuts, never rewords."""
+    text = re.sub(r"\s*\([^)]*\)", "", text)
+    m = re.search(r",\s+\w+ing\b", text)
+    return text[:m.start()] if m and _words(text[:m.start()]) >= 6 else text
+
+
+def _story_id(role: str) -> str:
+    """The fact holding her own story of a role: "lab-role" -> "lab-story"."""
+    return role.removesuffix("-role") + "-story"
+
+
+def _story(block: Block, text: dict[str, str]) -> str:
+    """"At <org>, I <fact>.": the role's best fact, or on the job's topic the one that names it most."""
+    best = max(block.bullets, key=lambda b: tailor.keyword_count(text[b], block.topics))      # ties: best match first
+    org = re.sub(r"\s*\([^)]*\)", "", tailor.parse_role(text[block.role])["org"])
+    return f"At {org}, {_clause(_short(text[best]), also=False)}"
+
+
+def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = None, base_path: Path | None = None) -> str:
+    """Why this job, in her voice (prompts/cover/why.txt). The model only names two things from the posting: the detail
+    she cares about (DETAIL) and what she would help with (HELP). What she did comes from approved facts, so nothing
+    about her is written by the model (rule 3). "" when a blank is missing."""
+    detail, task = _blank(reply, "DETAIL"), _blank(reply, "HELP")
+    if not (detail and task):
+        return ""
+    text = {f.id: f.text for f in factbank.approved_facts("cv", facts_path)}
+    blocks = [b for b in choose_blocks(job_text, facts_path, base_path) if b.role][:2]
+    # Her own approved story of the best role (fact id "<role>-story") if there is one; else its best fact, and the
+    # second role's if that fits about as well.
+    told = [text[x] for x in (_story_id(b.role) for b in blocks[:1]) if x in text]
+    told = told or [_story(b, text) for b in blocks if b is blocks[0] or b.topics or b.score >= 0.6 * blocks[0].score]
+    versions = [x for x in (ROOT / "prompts" / "cover" / "why.txt").read_text(encoding="utf-8").splitlines()
+                if x.strip() and not x.startswith("#")]
+    version = versions[sum(org.encode()) % len(versions)]       # the same org always gets the same one
+    why = ""
+    for n in (2, 1):            # both stories if that stays within a normal opening paragraph
+        why = _fill(version, {"detail": detail, "help": task, "org": org,
+                              "story": " ".join(told[:n])})
+        if _words(why) <= WHY_WORDS:
+            break
+    return why
 
 
 # ---------------------------------------------------------------- rendering
@@ -218,8 +298,12 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
         if b.role in skip:
             continue
         b.bullets = [x for x in b.bullets if x not in skip]
+        # A fact already told in the why is not told again (unless it is the role's only one).
+        b.bullets = [x for x in b.bullets if _lcfirst(_short(text[x])).strip(". ") not in (why or "")] or b.bullets
         if b.bullets:
             blocks.append(b)
+    # A role whose story is already in the why is not described again, as long as another role is left.
+    blocks = [b for b in blocks if not (b.role and text.get(_story_id(b.role), "\0") in (why or ""))] or blocks
     blocks = blocks[:2]
     if not blocks:
         raise CoverError("no role with usable bullets matched; name roles with --role")

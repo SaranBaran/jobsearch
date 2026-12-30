@@ -218,7 +218,7 @@ def main(argv=None) -> int:
         import uvicorn
         from .web.app import create_app
         # Bound to localhost only: this app holds personal data and has no login.
-        uvicorn.run(create_app(a.db), host="127.0.0.1", port=a.port)
+        uvicorn.run(create_app(a.db, prewrite=True), host="127.0.0.1", port=a.port)
     return 0
 
 

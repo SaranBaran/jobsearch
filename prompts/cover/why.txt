@@ -1,0 +1,7 @@
+# Auto-fill's "Why this job?", from Brown's "Writing a Cover Letter" (resources/): why this specific job, a story
+# from your work, and what you can do for them. Edit freely. One version per line; each organization gets one.
+# $detail and $help come from the posting (local model), $story from your approved facts, $org is the organization.
+I want to work on $detail. $story At $org, I would like to $help.
+$story When I read this posting, $detail stood out to me, and I would like to $help.
+The main reason I want this role is $detail. $story I would like to $help at $org.
+What interests me at $org is $detail. $story I would like to $help.

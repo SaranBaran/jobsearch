@@ -366,7 +366,7 @@ allow_generic = true
 [llm]
 # Any OpenAI-compatible server (Ollama, LM Studio). Optional: the Scout works without it.
 base_url = "http://localhost:11434/v1"
-model = "qwen2.5:14b"
+model = "qwen2.5:7b"
 strong_model = ""
 api_key_env = "JOBSEARCH_LLM_KEY"
 

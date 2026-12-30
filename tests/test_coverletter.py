@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 import docx
 import yaml
@@ -69,6 +70,102 @@ class Cover(unittest.TestCase):
         kw.setdefault("position", "Research Intern position")
         return coverletter.make(job, self.out, facts_path=self.facts, base_path=self.base,
                                 today=date(2026, 12, 23), check_pages=False, **kw)
+
+    def auto_why(self, reply, job=CV_JOB, **kw):
+        return coverletter.auto_why(job, reply, facts_path=self.facts, base_path=self.base, **kw)
+
+    def use_topics(self, topics):
+        base = json.loads(json.dumps(BASE))
+        base["sections"][1]["entries"][2]["topics"] = topics        # shop-role: the weakest word match
+        self.base.write_text(yaml.safe_dump(base))
+
+    def first_role(self, job):
+        return coverletter.choose_blocks(job, self.facts, self.base)[0].role
+
+    def test_role_on_the_jobs_topic_beats_a_better_word_match(self):
+        self.use_topics(["human rights", "forensic"])
+        job = "Human rights and forensic work. Segmentation of 3D mesh datasets on a cluster."
+        self.assertEqual(self.first_role(job), "shop-role")
+
+    def test_one_topic_word_in_passing_does_not_change_the_order(self):
+        self.use_topics(["human rights", "forensic"])
+        self.assertEqual(self.first_role("Forensic 3D mesh segmentation on a cluster."), "lab-role")
+
+    MESH_JOB = "Train models for 3D mesh segmentation on datasets."      # lab-1 is the best fact for it
+    REPLY = "DETAIL: The problem of cutting 3D meshes into parts.\nHELP: to test new models on real scans"
+
+    def test_auto_why_is_her_reason_her_story_and_what_she_would_help_with(self):
+        got = self.auto_why(self.REPLY, self.MESH_JOB, org="Org A")
+        self.assertIn("the problem of cutting 3D meshes into parts", got)
+        self.assertIn("At Example Vision Lab, I train segmentation models on 3D mesh datasets.", got)
+        self.assertIn("test new models on real scans", got)
+        self.assertNotIn("to to ", got)
+        self.assertNotIn("$", got)
+        self.assertNotIn("DETAIL", got)
+
+    def test_auto_why_reads_differently_for_different_orgs(self):
+        self.assertGreater(len({self.auto_why(self.REPLY, org=o).split(" ")[0:3][-1] for o in ("A", "B", "C", "D", "E", "F")}), 1)
+
+    def test_auto_why_is_empty_when_a_blank_is_missing_or_about_the_applicant(self):
+        for bad in ("The role studies meshes.", "DETAIL: meshes", "HELP: test models",
+                    "DETAIL: my degree in law\nHELP: test models", "DETAIL: meshes\nHELP: use my law degree"):
+            self.assertEqual(self.auto_why(bad, org="Org A"), "", bad)
+
+    def test_auto_why_tells_the_short_form_of_a_long_fact(self):
+        self.facts.write_text(FACTS.replace("Train segmentation models on 3D mesh datasets.",
+            "Train segmentation models on 3D mesh datasets (e.g., scans), collaborating with a team on tools."), encoding="utf-8")
+        got = self.auto_why(self.REPLY, self.MESH_JOB, org="Org A")
+        self.assertIn("I train segmentation models on 3D mesh datasets.", got)
+        self.assertNotIn("collaborating", got)
+
+    def test_auto_why_tells_the_fact_that_is_on_the_jobs_topic(self):
+        base = json.loads(json.dumps(BASE))
+        base["sections"][1]["entries"][0]["topics"] = ["weekly", "reading group"]
+        self.base.write_text(yaml.safe_dump(base))
+        got = self.auto_why(self.REPLY, "3D mesh segmentation with a weekly reading group.", org="Org A")
+        self.assertIn("I organize the weekly reading group.", got)
+
+    def story(self, status):
+        self.facts.write_text(FACTS + f"""  - {{id: lab-story, text: "At the vision lab, I teach models to find the parts of a 3D object.",
+     source: s, allowed_uses: [cv], status: {status}}}
+""", encoding="utf-8")
+        return self.auto_why(self.REPLY, self.MESH_JOB, org="Org A")
+
+    def test_auto_why_tells_her_approved_story_of_the_role_and_only_that(self):
+        got = self.story("approved")
+        self.assertIn("At the vision lab, I teach models to find the parts of a 3D object.", got)
+        self.assertNotIn("Example Vision Lab", got)
+        self.assertNotIn("Example Shop", got)          # one story, not a list
+
+    def test_letter_moves_on_to_other_roles_when_the_opening_told_a_story(self):
+        why = self.story("approved")
+        self.make(self.MESH_JOB, why=why, why_source="llm")
+        body = " ".join(self.texts())
+        self.assertIn("find the parts of a 3D object", body)
+        self.assertNotIn("Example Vision Lab", body)       # its bullets would say the same thing again
+        self.assertIn("Example Shop", body)
+
+    def test_auto_why_never_tells_a_story_she_has_not_approved(self):
+        self.assertNotIn("find the parts", self.story("pending"))
+
+    def test_auto_why_leaves_out_brackets_in_an_org_name(self):
+        self.facts.write_text(FACTS.replace("The Example Project,", "The Example Project (a lab project),"), encoding="utf-8")
+        self.assertIn("At The Example Project, I", self.auto_why(self.REPLY, HR_JOB, org="Org A"))
+
+    def test_letter_does_not_repeat_the_fact_told_in_the_opening(self):
+        why = self.auto_why(self.REPLY, self.MESH_JOB, org="Org A")
+        self.make(self.MESH_JOB, why=why, why_source="llm")
+        self.assertEqual(" ".join(self.texts()).lower().count("train segmentation models on 3d mesh"), 1)
+
+    def test_focus_keeps_the_intro_and_jumps_to_the_role_section(self):
+        text = "Org studies light.\n" + "Benefits and perks. " * 200 + "\nAbout the role\nBuild a laser map.\n" + "x " * 3000
+        got = coverletter.focus(text)
+        self.assertIn("Org studies light.", got)
+        self.assertIn("Build a laser map.", got)
+        self.assertLess(len(got), 1800)
+
+    def test_focus_takes_the_start_when_there_is_no_role_heading(self):
+        self.assertEqual(coverletter.focus("Short posting."), "Short posting.")
 
     def texts(self):
         return [p.text for p in docx.Document(str(self.out)).paragraphs]

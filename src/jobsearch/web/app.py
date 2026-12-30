@@ -3,6 +3,7 @@ The approval queue arrives in a later stage and will live on the same page struc
 import hashlib
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
@@ -58,7 +59,7 @@ def _split_draft(text: str) -> tuple[list[str], str]:
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, discover=None, packet_runner=None, rundown_pick=None,
-               reply_scan=None, chat_fn=None) -> FastAPI:
+               reply_scan=None, chat_fn=None, prewrite=False) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -74,7 +75,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     profile and settings; tests pass a no-op). reply_scan: the Gmail replies check for step 2, called as
     reply_scan({address: since}) -> set of addresses (default: one read-only IMAP login).
     chat_fn: the local model call for the Why box's Auto-fill, called as chat_fn(messages) (default: llm.chat;
-    tests pass a fake). allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
+    tests pass a fake). prewrite: "Start today" also writes the Why boxes in the background (the serve command
+    turns it on). allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
     extra_hosts = {h.lower() for h in (allowed_hosts or ())}
@@ -384,51 +386,87 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _jobs_back()
 
-    @app.post("/today/job/{item_id}/autofill")
-    def job_autofill(item_id: int):
-        """Suggest a 'Why this job?' sentence with the LOCAL model only; nothing changes if it can't run."""
+    model_lock = threading.Lock()       # one posting at a time: the local model is slow enough already
+
+    def _write_why(c, item_id: int, ahead: bool = False, again: bool = False) -> tuple[str, str, str] | None:
+        """Write a complete 'Why this job?': the LOCAL model picks two things from the posting, coverletter.auto_why
+        writes the rest from her approved facts. Returns None when stored (or already there), else (message, link, link label).
+        ahead: written before she asks, so only an empty box of a job she has not decided on is filled.
+        again: she clicked with the text already on the page, so write a new one."""
         import httpx
         from .. import llm
+        from ..agents import coverletter, tailor
+        from ..facts import FactBankError
         from ..config import ROOT, settings
+        r = c.execute("SELECT i.status, i.why, i.why_source, o.id, o.title, o.url, o.posting_text, g.name AS org "
+                      "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
+                      "LEFT JOIN organizations g ON g.id = o.org_id WHERE i.id = ?", (item_id,)).fetchone()
+        if not r or r["status"] not in ("shown", "failed", "needs_you"):
+            return None
+        if r["why"] and (ahead or (r["why_source"] == "llm" and not again)):
+            return None
+        host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
+        if host not in ("localhost", "127.0.0.1"):
+            return "Auto-fill only uses a model running on this computer; type it instead.", "", ""
+        text = (r["posting_text"] or "").strip()
+        if not text:            # fetch it once (same helper as the packet), so the model has it to go on
+            from ..agents import packet, scout_fetch
+            try:
+                if not (r["url"] or "").strip():
+                    raise scout_fetch.FetchError("no link")
+                text = packet._fetch_text(c, r, fetcher).strip()
+            except (scout_fetch.FetchError, OSError):
+                text = ""
+            if not text:        # nothing to ground it in: the model would invent
+                return ("Couldn't get the posting text; type it instead.",
+                        f"/today/job/{item_id}/posting" if r["url"] else "", "Open posting")
+        prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
+        head = f"{r['org'] or ''}: {r['title'] or ''}\n\n"
+        try:
+            ask = chat_fn or (lambda m: llm.chat(m, timeout=300))     # a minute or more on an Intel laptop
+            reply = ask([{"role": "system", "content": prompt},
+                         {"role": "user", "content": head + coverletter.focus(text)}])
+        except (httpx.HTTPError, llm.LLMUnavailable, OSError):
+            return "Auto-fill needs the local model (Ollama) running; type it instead.", "", ""
+        try:
+            why = coverletter.auto_why(head + text, reply, org=r["org"] or "your organization")
+        except (FactBankError, tailor.TailorError, coverletter.CoverError, OSError) as e:
+            return f"Couldn't use your approved facts: {e}", "", ""
+        if not why:
+            return "The local model gave no suggestion; type it instead.", "", ""
+        only = " AND status = 'shown' AND COALESCE(why, '') = ''" if ahead else ""
+        c.execute(f"UPDATE rundown_items SET why = ?, why_source = 'llm' WHERE id = ?{only}", (why, item_id))
+        c.commit()
+        return None
+
+    def _write_ahead():
+        """After Start today: fill the empty Why boxes one by one, so Auto-fill is instant. She still approves each."""
+        def run():
+            c = db.connect(db_path)
+            try:
+                ids = [r["id"] for r in c.execute("SELECT id FROM rundown_items WHERE status = 'shown' "
+                                                  "AND COALESCE(why, '') = '' ORDER BY id")]
+                for i in ids:
+                    with model_lock:
+                        problem = _write_why(c, i, ahead=True)
+                    if problem and "(Ollama)" in problem[0]:
+                        break                   # no model: the button will say so
+                    time.sleep(0.2)             # let a waiting Auto-fill click go first
+            finally:
+                c.close()
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
+
+    @app.post("/today/job/{item_id}/autofill")
+    def job_autofill(item_id: int, again: str = Form("")):
         c = conn()
         try:
-            r = c.execute("SELECT i.status, o.id, o.title, o.url, o.posting_text, g.name AS org FROM rundown_items i "
-                          "JOIN opportunities o ON o.id = i.opportunity_id "
-                          "LEFT JOIN organizations g ON g.id = o.org_id WHERE i.id = ?", (item_id,)).fetchone()
-            if not r or r["status"] not in ("shown", "failed", "needs_you"):
-                return _go("/today", f"job-{item_id}")
-            host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
-            if host not in ("localhost", "127.0.0.1"):
-                return _go("/today", f"job-{item_id}", "Auto-fill only uses a model running on this computer; type it instead.")
-            text = (r["posting_text"] or "").strip()
-            if not text:            # fetch it once (same helper as the packet), so the model has it to go on
-                from ..agents import packet, scout_fetch
-                try:
-                    if not (r["url"] or "").strip():
-                        raise scout_fetch.FetchError("no link")
-                    text = packet._fetch_text(c, r, fetcher).strip()
-                except (scout_fetch.FetchError, OSError):
-                    text = ""
-                if not text:        # nothing to ground it in: the model would invent
-                    return _go("/today", f"job-{item_id}", "Couldn't get the posting text; type it instead.",
-                               f"/today/job/{item_id}/posting" if r["url"] else "", "Open posting")
-            prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
-            posting = f"{r['org'] or ''}: {r['title'] or ''}\n\n{text[:6000]}"
-            try:
-                text = (chat_fn or llm.chat)([{"role": "system", "content": prompt},
-                                              {"role": "user", "content": posting}])
-            except (httpx.HTTPError, llm.LLMUnavailable, OSError):
-                return _go("/today", f"job-{item_id}", "Auto-fill needs the local model (Ollama) running; type it instead.")
-            text = " ".join((text or "").split()).strip("\"' ")
-            if not text:
-                return _go("/today", f"job-{item_id}", "The local model gave no suggestion; type it instead.")
-            # Keep at most the first two sentences and 400 characters.
-            text = " ".join(re.split(r"(?<=[.!?])\s+", text)[:2])[:400].strip()
-            c.execute("UPDATE rundown_items SET why = ?, why_source = 'llm' WHERE id = ?", (text, item_id))
-            c.commit()
+            with model_lock:
+                problem = _write_why(c, item_id, again=bool(again))
         finally:
             c.close()
-        return _go("/today", f"job-{item_id}")
+        return _go("/today", f"job-{item_id}", *(problem or ()))
 
     @app.post("/today/job/{item_id}/retry")
     def job_retry(item_id: int):
@@ -820,6 +858,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             safe_checks(c)
         finally:
             c.close()
+        if prewrite:
+            _write_ahead()
         return _go("/today", "step-1", "; ".join(reply_failures))
 
     def safe_checks(c):
