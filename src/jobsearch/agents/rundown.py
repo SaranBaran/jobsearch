@@ -129,7 +129,7 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
     used: dict[str, list] = {L: [] for L in LISTS}
     for r in conn.execute(_SELECT + "WHERE i.first_shown = ? OR (i.status = 'shown' AND i.first_shown < ?)",
                           (d, d)):
-        if not _stale(r, day):
+        if not _stale(r, day) and not r["added"]:
             used[r["list"]].append(r)
 
     # Eligible new jobs per list, best order first. Lists overlap (a job can be in both), so nothing is removed
@@ -310,6 +310,19 @@ def items(conn: sqlite3.Connection, day: date) -> dict[str, list[Item]]:
 
 
 # ---- actions on one row (task 5) ----
+
+def add(conn: sqlite3.Connection, opp_id: int, day: date) -> int:
+    """She puts a job on Today herself (also one she skipped before). Returns the row id; a job that is already
+    there stays as it is. It comes on top of the day's picks."""
+    o = conn.execute("SELECT lists, kind FROM opportunities WHERE id = ?", (opp_id,)).fetchone()
+    lst = "summer" if "summer" in (o["lists"] or "summer").split(",") else "long"
+    conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown, added) VALUES (?, ?, ?, ?, 1) "
+                 "ON CONFLICT (opportunity_id) DO UPDATE SET status = 'shown', first_shown = excluded.first_shown, "
+                 "added = 1, decided_at = NULL, packet_name = NULL, error = NULL WHERE status = 'skipped'",
+                 (opp_id, lst, _kind(o["kind"]), day.isoformat()))
+    conn.commit()
+    return conn.execute("SELECT id FROM rundown_items WHERE opportunity_id = ?", (opp_id,)).fetchone()["id"]
+
 
 def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime) -> bool:
     """shown/failed/needs_you -> making (needs_you = "Remake" with a new why). False for any other status, so a

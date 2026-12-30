@@ -25,6 +25,37 @@ class JobPage(WebBase):
         self.assertIn(f"/scout/{self.opp}/dive", c.get(f"/jobs/{self.opp}").text)
         self.assertEqual(c.get("/jobs/9999").status_code, 404)
 
+    def row(self):
+        return self.conn.execute("SELECT * FROM rundown_items WHERE opportunity_id = ?", (self.opp,)).fetchone()
+
+    def test_put_on_today(self):
+        c = self.client()
+        self.assertIn("Put on Today", c.get(f"/jobs/{self.opp}").text)
+        r = c.post(f"/jobs/{self.opp}/today")
+        self.assertEqual(r.headers["location"], f"/today#job-{self.row()['id']}")
+        page = c.get("/today").text
+        self.assertIn(f'id="job-{self.row()["id"]}"', page)
+        self.assertIn("Start today", page)                                      # the day's own list can still be made
+        self.assertNotIn("Put on Today", c.get(f"/jobs/{self.opp}").text)
+        c.post(f"/jobs/{self.opp}/today")                                       # a second click adds nothing
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM rundown_items").fetchone()[0], 1)
+
+    def test_put_a_skipped_job_back(self):
+        c = self.client()
+        c.post(f"/jobs/{self.opp}/today")
+        c.post(f"/today/job/{self.row()['id']}/skip")
+        self.assertIn("Put on Today", c.get(f"/jobs/{self.opp}").text)
+        c.post(f"/jobs/{self.opp}/today")
+        self.assertEqual((self.row()["status"], self.row()["decided_at"]), ("shown", None))
+
+    def test_put_on_today_refused(self):
+        c = self.client()
+        c.post(f"/scout/{self.opp}/applied")
+        self.assertNotIn("Put on Today", c.get(f"/jobs/{self.opp}").text)
+        self.assertEqual(c.post(f"/jobs/{self.opp}/today").headers["location"], f"/jobs/{self.opp}")
+        self.assertIsNone(self.row())
+        self.assertEqual(c.post("/jobs/9999/today").status_code, 404)
+
     def test_packet_links_and_people_messaged(self):
         item = self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, first_shown, status, packet_name) "
                                  "VALUES (?, 'summer', 'x', 'ready', 'zebra-1')", (self.opp,)).lastrowid

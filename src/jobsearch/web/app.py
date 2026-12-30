@@ -236,6 +236,31 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _go(f"/jobs/{opp_id}")
 
+    @app.post("/jobs/{opp_id}/today")
+    def job_to_today(opp_id: int):
+        """"Put on Today": from there she approves it like any pick (why, CV + letter)."""
+        from fastapi import HTTPException
+        from ..agents import packet, scout_fetch, status
+        c = conn()
+        try:
+            ctx = status.job(c, opp_id)
+            if not ctx:
+                raise HTTPException(404)
+            if ctx["applied"]:
+                return _go(f"/jobs/{opp_id}")
+            j = ctx["job"]
+            if (j["url"] or "").strip() and not (j["posting_text"] or "").strip():
+                try:                            # so the warnings on Today come from the real posting
+                    packet._fetch_text(c, j, fetcher or scout_fetch.Fetcher())
+                except (scout_fetch.FetchError, OSError):
+                    pass                        # the row says the posting was not read
+            item_id = rundown.add(c, opp_id, _day())
+        finally:
+            c.close()
+        if prewrite:
+            _write_ahead()
+        return _go("/today", f"job-{item_id}")
+
     @app.post("/interviews/{interview_id}/delete")
     def interview_delete(interview_id: int):
         """Typed wrong or cancelled. Only the date goes away; the application's result stays."""
@@ -864,7 +889,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             cant = _job_warnings(c, jobs)
             org_asks = {it.id: reviewer.org_question(c, packet.out_dirs()[1] / f"{it.packet_name}.docx")
                         for it in jobs["submit"] if it.status == "needs_you" and it.packet_name}
-            made = bool(rows) or bool(c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ?",
+            made = bool(rows) or bool(c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ? AND added = 0",
                                                 (day.isoformat(),)).fetchone())
         finally:
             c.close()

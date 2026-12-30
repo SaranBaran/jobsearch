@@ -124,6 +124,13 @@ class PickTest(unittest.TestCase):
                                (0, 0.5, (0, 0))]:
             self.assertEqual(rundown.target_split(n, share), want, (n, share))
 
+    def test_a_job_she_added_takes_no_place(self):
+        mine = self.add("summer", "target", final=0.1)
+        ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(12)]
+        rundown.add(self.conn, mine, date(2027, 1, 10))
+        got = [i.opportunity_id for i in self.pick(date(2027, 1, 10))]
+        self.assertEqual(sorted(got), sorted([mine] + ids[:10]))
+
     def test_jobs_she_cannot_apply_to_come_last(self):
         ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(12)]
         self.conn.execute("UPDATE opportunities SET posting_text = 'Eligibility: PhD student' WHERE id <= ?", (ids[2],))

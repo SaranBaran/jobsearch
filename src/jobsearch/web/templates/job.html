@@ -21,6 +21,9 @@
 {% endif %}
 {% for kind, label, verdict in files %}<div><a href="/today/job/{{ item.id }}/{{ kind }}">{{ label }}</a>
   <span class="{{ 'ok' if verdict in ('pass', 'pass_with_ok') else 'warn' }}">{{ {'pass': 'passed review', 'pass_with_ok': 'passed review with your OK', 'fail': 'failed review', 'needs_you': 'needs you'}.get(verdict, 'not reviewed since its last change') }}</span></div>{% endfor %}
+{% if not applied and (not item or item.status == 'skipped') %}
+<form method="post" action="{{ here }}/today"><button>Put on Today</button>
+  <span class="muted">to make a CV and letter for it</span></form>{% endif %}
 {% if item and item.status in ('shown', 'making', 'failed', 'ready', 'needs_you') %}<p><a href="/today#job-{{ item.id }}">Open it on Today</a></p>{% endif %}
 {% if 'summer' in lists %}
 <form method="post" action="/scout/{{ job.id }}/laidlaw"><input type="hidden" name="on" value="0">
