@@ -1,0 +1,19 @@
+# Standard questions on application forms. The owner's answers live in data/answers.yaml (gitignored), typed on /answers.
+# match: any one line is enough; all the parts of a line (split by " + ") must be in the question.
+# not: words that mean it is a different question. A question no entry matches, or two entries answer differently,
+# is left for the owner. Work permits are asked per country on purpose: never guess the country.
+- {id: first_name, ask: First name, match: [first name, given name], not: [preferred]}
+- {id: last_name, ask: Last name, match: [last name, family name, surname]}
+- {id: full_name, ask: Full name, exact: [name, full name, legal name, your name]}
+- {id: email, ask: Email, exact: [email, email address, e-mail]}
+- {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number]}
+- {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence]}
+- {id: github, ask: GitHub link, match: [github]}
+- {id: website, ask: Website link, match: [home page, homepage, personal website, portfolio], exact: [website]}
+- {id: linkedin, ask: LinkedIn link, match: [linkedin], not: [hear, find]}
+- {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date], not: [end date]}
+- {id: school, ask: University, exact: [school, university, current university]}
+- {id: us_authorized, ask: "Are you legally authorized to work in the United States? (Yes / No)", match: [authorized to work + united states, authorized to work + u.s., work authorization in the united states], not: [sponsor, sponsorship, visa, without, united kingdom, uk, canada, europe, eu]}
+- {id: us_sponsorship, ask: "Will you now or in the future need visa sponsorship in the United States? (Yes / No)", match: [require + sponsorship + united states, require + sponsorship + u.s.], not: [without, not require, united kingdom, uk, canada, europe, eu]}
+- {id: uk_authorized, ask: "Do you have valid work authorization in the United Kingdom? (Yes / No)", match: [authorization + united kingdom, authorised to work + uk, right to work + uk, right to work + united kingdom], not: [sponsor, sponsorship, visa, without, united states, u.s., usa, canada, europe, eu]}
+- {id: uk_sponsorship, ask: "Would you need visa sponsorship in the United Kingdom? (Yes / No)", match: [require + sponsorship + united kingdom, require + sponsorship + uk], not: [without, not require, united states, u.s., usa, canada, europe, eu]}

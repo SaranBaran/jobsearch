@@ -59,7 +59,7 @@ def _split_draft(text: str) -> tuple[list[str], str]:
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, discover=None, packet_runner=None, rundown_pick=None,
-               reply_scan=None, chat_fn=None, prewrite=False) -> FastAPI:
+               reply_scan=None, chat_fn=None, prewrite=False, form_opener=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -76,7 +76,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     reply_scan({address: since}) -> set of addresses (default: one read-only IMAP login).
     chat_fn: the local model call for the Why box's Auto-fill, called as chat_fn(messages) (default: llm.chat;
     tests pass a fake). prewrite: "Start today" also writes the Why boxes in the background (the serve command
-    turns it on). allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
+    turns it on). form_opener: opens and fills an application form (default: formfill.open_and_fill).
+    allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
     extra_hosts = {h.lower() for h in (allowed_hosts or ())}
@@ -529,6 +530,33 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             f"{res.reason}; the search found nobody either" if out else res.reason)
         return _jobs_back(f"Marked applied. {why}", "/scout?" + urlencode(scout_q, doseq=True), "Find people myself")
 
+    @app.post("/today/job/{item_id}/right-company")
+    def job_right_company(item_id: int):
+        """She confirms the company name the posting spells differently. Clears only that warning, then the CV and
+        letter are reviewed again, so any other problem still blocks."""
+        from ..agents import packet, reviewer
+        here = f"job-{item_id}"
+        c = conn()
+        try:
+            r = c.execute("SELECT status, packet_name FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
+            if not r or r["status"] != "needs_you" or not r["packet_name"]:
+                return _go("/today", here)
+            try:
+                reviewer.confirm_org(c, packet.out_dirs()[1] / f"{r['packet_name']}.docx")
+                problems = packet.open_problems(reviewer.review_packet(c, r["packet_name"]))
+            except reviewer.ReviewError as e:
+                return _go("/today", here, f"Nothing changed: {e}.")
+            except Exception as e:      # noqa: BLE001 - the row stays "needs you"
+                return _go("/today", here, f"The review couldn't run ({type(e).__name__}); try again.")
+            # Only the packet that was just reviewed: a Remake started meanwhile keeps its own result.
+            c.execute("UPDATE rundown_items SET status = ?, error = ? "
+                      "WHERE id = ? AND status = 'needs_you' AND packet_name = ?",
+                      ("needs_you" if problems else "ready", " ".join(problems) or None, item_id, r["packet_name"]))
+            c.commit()
+        finally:
+            c.close()
+        return _go("/today", here)
+
     @app.get("/today/job/{item_id}/posting")
     def job_posting(item_id: int):
         """Open a job's posting: a redirect to the link stored for it (message links stay on this site)."""
@@ -543,6 +571,60 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         if not url.lower().startswith(("https://", "http://")):
             raise HTTPException(404)
         return RedirectResponse(url, status_code=303)
+
+    form_state: dict = {}       # rundown item -> what happened to its form: {'busy'} | {'filled', 'left'} | {'error'}
+
+    @app.get("/answers")
+    def answers_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
+        from ..agents import formfill
+        return _page(request, "answers.html", "answers", msg, next, nextlabel,
+                     {"questions": formfill.questions(), "answers": formfill.load_answers()})
+
+    @app.post("/answers")
+    async def answers_save(request: Request):
+        from ..agents import formfill
+        formfill.save_answers({k: str(v) for k, v in (await request.form()).items()})
+        return _go("/answers", msg="Saved.", next_href="/today#step-4", next_label="Back to the jobs")
+
+    @app.post("/today/job/{item_id}/fill")
+    def job_fill(item_id: int):
+        """Fill in the job's application form in a Chrome window (rule 1). She checks it and presses Submit herself."""
+        from ..agents import formfill, packet, reviewer
+        here = f"job-{item_id}"
+        c = conn()
+        try:
+            r = c.execute("SELECT i.status, i.packet_name, o.url, o.posting_text FROM rundown_items i "
+                          "JOIN opportunities o ON o.id = i.opportunity_id WHERE i.id = ?", (item_id,)).fetchone()
+            if not r or r["status"] != "ready" or not r["packet_name"]:
+                return _go("/today", here, "The CV and letter must pass the review first.")
+            files = {k: d / f"{r['packet_name']}.docx" for k, d in zip(("cv", "letter"), packet.out_dirs())}
+            if any(reviewer.current_status(c, p) not in ("pass", "pass_with_ok") for p in files.values()):
+                return _go("/today", here, "The CV or letter changed since its review, so I didn't open the form.")
+        finally:
+            c.close()
+        if not formfill.site(r["url"]):
+            return _go("/today", here, "I can only fill in Greenhouse and Ashby forms.")
+        if formfill.forbids_ai(r["posting_text"]):
+            return _go("/today", here, "This posting seems to ask applicants not to use AI, so fill it in yourself.")
+        answers = formfill.load_answers()
+        if not answers:
+            return _go("/today", here, "Type your answers first.", "/answers", "Open Answers")
+        if form_state.get(item_id, {}).get("busy"):
+            return _go("/today", here)
+        form_state[item_id] = {"busy": True}
+
+        def run():
+            try:
+                (form_opener or formfill.open_and_fill)(r["url"], answers, files,
+                                                        lambda res: form_state.__setitem__(item_id, res))
+            except formfill.FormError as e:
+                form_state[item_id] = {"error": str(e)}
+            except Exception as e:      # noqa: BLE001 - never leave the row saying "filling in"
+                form_state[item_id] = {"error": f"Something went wrong ({type(e).__name__}); fill it in yourself."}
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
+        return _go("/today", here)
 
     @app.get("/today/job/{item_id}/{kind}")
     def job_file(item_id: int, kind: str):
@@ -638,6 +720,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             hits_done = [h for h in replies.done_on(c, day) if first_time(h["person_id"])]
             connected_done = [r for r in _messaged_on(c, day) if first_time(r["id"])]
             jobs = rundown.items(c, day)
+            from ..agents import packet, reviewer
+            org_asks = {it.id: reviewer.org_question(c, packet.out_dirs()[1] / f"{it.packet_name}.docx")
+                        for it in jobs["submit"] if it.status == "needs_you" and it.packet_name}
             made = bool(rows) or bool(c.execute("SELECT 1 FROM rundown_items WHERE first_shown = ?",
                                                 (day.isoformat(),)).fetchone())
         finally:
@@ -660,8 +745,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         }
         # Start today again after a failed job or people list (pick and make_today add only what is missing).
         show_start = not made or bool(job_fail or people_fail)
+        from ..agents import formfill
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
+                      "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks,
                       "day": day.isoformat()}, at)
 
     def _gmail_link(addr) -> str:

@@ -19,6 +19,7 @@ dependencies = [
   "python-docx",
   "openpyxl",
   "pyyaml",
+  "playwright",      # fills application forms in the installed Chrome (approved 2026-12-30)
 ]
 
 [tool.setuptools.packages.find]

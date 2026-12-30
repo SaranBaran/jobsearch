@@ -4,6 +4,8 @@ import unittest
 from datetime import date
 from pathlib import Path
 
+import docx
+
 from jobsearch import db, tracker
 from jobsearch.agents import reviewer
 from tests import test_coverletter as tc
@@ -54,6 +56,28 @@ class Packet(CoverBase):
 
     def test_packet_org(self):
         self.build(org="Other Institute")
+        self.assertIn("packet_org", codes(self.run_packet()))
+
+    def test_confirmed_org_clears_only_the_org_warning(self):
+        self.build(org="Other Institute")
+        letter = self.covers / "job.docx"
+        self.assertIsNone(reviewer.org_question(self.conn, letter))            # not reviewed yet: nothing to confirm
+        with self.assertRaises(reviewer.ReviewError):
+            reviewer.confirm_org(self.conn, letter)
+        self.run_packet()
+        self.assertEqual(reviewer.org_question(self.conn, letter), "Other Institute")
+        reviewer.confirm_org(self.conn, letter)
+        self.assertEqual([r.verdict for r in self.run_packet()], ["pass_with_ok"] * 2)
+        self.assertIsNone(reviewer.org_question(self.conn, letter))
+        (self.cvs / "job.docx").unlink()                                       # another problem still blocks
+        self.assertIn("packet_missing", codes(self.run_packet()))
+
+    def test_confirmed_org_is_asked_again_for_a_changed_letter(self):
+        self.build(org="Other Institute")
+        letter = self.covers / "job.docx"
+        self.run_packet()
+        reviewer.confirm_org(self.conn, letter)
+        d = docx.Document(letter); d.add_paragraph("Edited."); d.save(letter)
         self.assertIn("packet_org", codes(self.run_packet()))
 
     def test_packet_either_or(self):

@@ -537,6 +537,32 @@ def followup_items(conn, path: Path, rec: dict, text: str) -> list[Item]:
     return out
 
 
+def org_question(conn, letter: Path) -> str | None:
+    """The company name in this letter that you can confirm: its latest packet review couldn't find it in the
+    posting ("Lumen Research Institute" when the posting says only "Lumen"). None = nothing to confirm."""
+    letter = Path(letter).resolve()
+    if not letter.exists():
+        return None
+    row = conn.execute("SELECT report_json FROM reviews WHERE path = ? AND file_hash = ? AND packet IS NOT NULL "
+                       "ORDER BY id DESC LIMIT 1", (str(letter), file_hash(letter))).fetchone()
+    for i in json.loads(row["report_json"])["blocking"] if row else []:
+        m = re.search(r'names "(.*)", which', i["message"]) if i["code"] == "packet_org" else None
+        if m:
+            return m.group(1)
+    return None
+
+
+def confirm_org(conn, letter: Path) -> None:
+    """You say the company name is right. Counts for this exact letter and name only; nothing else is OK'd."""
+    org = org_question(conn, letter)
+    if org is None:
+        raise ReviewError("there is no company name to confirm for this letter")
+    letter = Path(letter).resolve()
+    conn.execute("INSERT INTO review_oks (path, file_hash, item, note) VALUES (?, ?, ?, ?)",
+                 (str(letter), file_hash(letter), f"packet_org:{org}", "right company"))
+    conn.commit()
+
+
 def _posting_digest(rec: dict) -> str:
     """sha256 of the posting text a file was made for ('' if none): same text = same posting."""
     if not rec.get("posting"):
@@ -572,6 +598,7 @@ def review_packet(conn, name: str, *, check_pages: bool = True, cvs_dir: Path | 
             reports.append(Report(path=str(p), kind=kind, verdict="needs_you"))
             recs.append(None)
     extra: list[Item] = []
+    confirmed: list[Item] = []         # the company name, when you said it is the right one
     if None in recs:
         missing = [str(p) for p, r in zip(paths, recs) if r is None]
         extra.append(Item("packet_missing", f"missing: {', '.join(missing)}"))
@@ -582,7 +609,9 @@ def review_packet(conn, name: str, *, check_pages: bool = True, cvs_dir: Path | 
         post = sources(conn, cover_rec, "cover", **{k: v for k, v in src.items() if k == "facts_path"})["posting"]
         org = (cover_rec.get("inputs") or {}).get("org") or cover_rec.get("org") or ""
         if post and org and org.lower() not in post.lower():
-            extra.append(Item("packet_org", f'cover letter names "{org}", which is not in the posting'))
+            ok = f"packet_org:{org}" in oks_for(conn, paths[1])
+            (confirmed if ok else extra).append(
+                Item("packet_org", f'cover letter names "{org}", which is not in the posting'))
         b = Path(src.get("base_path") or ROOT / settings["tailor"].get("base", "data/cv_base.yaml"))
         base = tailor.load_plan(b) if b.exists() else None
         forms = {_either_or_form(cv_rec.get("facts") or [], base), _either_or_form(cover_rec.get("facts") or [], base)}
@@ -592,6 +621,7 @@ def review_packet(conn, name: str, *, check_pages: bool = True, cvs_dir: Path | 
     for r in reports:
         r.packet = name
         r.blocking += [Item(i.code, i.message) for i in extra]      # packet items need you: not auto-fixed
+        r.accepted += confirmed
         r.verdict = _verdict(r)
         if Path(r.path).exists():
             save_report(conn, r)

@@ -126,13 +126,17 @@ def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=
         return Result(name, None, None, "failed", [_one_sentence(str(e))])
     except Exception as e:                 # anything else (disk, LLM connection, database): never leave a row stuck
         return Result(name, None, None, "failed", [f"Something went wrong ({type(e).__name__}); try again."])
-    bad = [r for r in reports if r.verdict not in ("pass", "pass_with_ok")]
-    problems = extra + [i.message + (f" ({i.where})" if i.where else "") for r in bad for i in r.blocking]
-    if not reports:
-        problems.append("Not reviewed.")
-    if bad and not problems:
-        problems = ["The review needs you to look at it."]
+    problems = extra + open_problems(reports)
     return Result(name, cv, cover, "needs_you" if problems else "pass", problems)
+
+
+def open_problems(reports: list) -> list[str]:
+    """What the reviews still block, as sentences for the page. Empty = passed."""
+    if not reports:
+        return ["Not reviewed."]
+    bad = [r for r in reports if r.verdict not in ("pass", "pass_with_ok")]
+    problems = [i.message + (f" ({i.where})" if i.where else "") for r in bad for i in r.blocking]
+    return problems or (["The review needs you to look at it."] if bad else [])
 
 
 def _one_sentence(msg: str) -> str:

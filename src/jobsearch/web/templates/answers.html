@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Answers for application forms</h1>
+<p>Type only what is true today. The app copies these into forms word for word. Leave a box empty and it leaves that question to you.</p>
+<form method="post" action="/answers">
+{% for q in questions %}<p><label>{{ q.ask }}<br>
+  <input name="{{ q.id }}" value="{{ answers.get(q.id, '') }}" size="50"></label></p>
+{% endfor %}
+<button>Save</button></form>
+{% endblock %}

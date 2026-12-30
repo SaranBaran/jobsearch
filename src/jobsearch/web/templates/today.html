@@ -164,10 +164,23 @@
   <a href="/today/job/{{ it.id }}/cv">CV</a> <a href="/today/job/{{ it.id }}/letter">Letter</a>
   {{ note('job-%d' % it.id) }}
   {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>
+    {% if org_asks.get(it.id) %}<form method="post" action="/today/job/{{ it.id }}/right-company">
+      <button>Yes, {{ org_asks[it.id] }} is the right company</button>
+      <span class="muted">clears only this warning</span></form>{% endif %}
     {# Fix the why (or the plan) and make the CV + letter again. #}
     <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
       <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
       <button>Remake</button></form>{% endif %}
+  {% set form = forms.get(it.id, {}) %}
+  {% if it.status == 'ready' and can_fill(it.url) %}
+    {% if form.busy %}<p class="muted">Filling in the form in a new Chrome window… (reload in 20 seconds)</p>
+    {% else %}<form method="post" action="/today/job/{{ it.id }}/fill"><button>Fill in the form</button>
+      <span class="muted">opens Chrome; you check it and press Submit</span></form>{% endif %}
+    {% if form.error %}<p class="warn">{{ form.error }}</p>{% endif %}
+    {% if form.filled is defined %}<div class="ok">Filled in {{ form.filled|length }} answers. Check them in the Chrome window.</div>
+      {% if form.left %}<details open><summary>Left for you ({{ form.left|length }}, outlined in orange)</summary>
+        <ul>{% for q in form.left %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}{% endif %}
+  {% endif %}
   <form method="post" action="/today/job/{{ it.id }}/applied">
     <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>
     <button>✓ I applied on their site</button></form>

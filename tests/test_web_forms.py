@@ -1,0 +1,145 @@
+"""Stage 10 on the page: the Answers page and the "Fill in the form" button (the browser part is faked)."""
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from jobsearch.agents import formfill, packet, reviewer
+from tests.test_people_score import CFG
+from tests.test_web_c import DAY1, WebBase
+
+URL = "https://jobs.ashbyhq.com/org-a/1"
+
+
+class Forms(WebBase):
+    def setUp(self):
+        super().setUp()
+        self.out2 = tempfile.TemporaryDirectory()
+        self.addCleanup(self.out2.cleanup)
+        root = Path(self.out2.name)
+        self.dirs = (root / "cvs", root / "covers")
+        for d in self.dirs:
+            d.mkdir()
+            (d / "org-a-1.docx").write_bytes(b"docx")
+        self.answers = root / "answers.yaml"
+        self.verdict = "pass"
+        for p in (mock.patch.object(packet, "out_dirs", lambda: self.dirs),
+                  mock.patch.object(formfill, "answers_path", lambda: self.answers),
+                  mock.patch.object(reviewer, "current_status", lambda conn, path: self.verdict)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.conn.execute("UPDATE opportunities SET url = ?, posting_text = 'We study meshes.' WHERE id = ?", (URL, self.opp))
+        self.item = self.conn.execute(
+            "INSERT INTO rundown_items (opportunity_id, list, kind, first_shown, status, packet_name) "
+            "VALUES (?, 'summer', 'target', ?, 'ready', 'org-a-1')", (self.opp, DAY1.isoformat())).lastrowid
+        self.conn.commit()
+        self.opened = []
+
+    def forms_client(self, result=None, error=None):
+        from fastapi.testclient import TestClient
+        from jobsearch.web.app import create_app
+
+        def opener(url, answers, files, report):
+            self.opened.append((url, answers, files))
+            if error:
+                raise error
+            report(result or {"filled": ["Name"], "left": ["Zebra essay"]})
+        self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
+                              allowed_hosts=("testserver",), rundown_pick=lambda conn, d: [],
+                              reply_scan=lambda wanted: set(), form_opener=opener)
+        return TestClient(self.app, follow_redirects=False)
+
+    def click(self, c):
+        r = c.post(f"/today/job/{self.item}/fill")
+        for t in self.app.state.packet_threads:
+            t.join(5)
+        return r.headers["location"]
+
+    def test_answers_page_saves_what_is_typed(self):
+        c = self.forms_client()
+        self.assertIn('name="us_authorized"', c.get("/answers").text)
+        c.post("/answers", data={"full_name": "Alex Example", "phone": ""})
+        self.assertEqual(formfill.load_answers(), {"full_name": "Alex Example"})
+        self.assertIn('value="Alex Example"', c.get("/answers").text)
+
+    def test_fill_opens_the_form_and_lists_what_is_left(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        c = self.forms_client()
+        self.assertIn("Fill in the form", c.get("/today").text)
+        self.assertEqual(self.click(c), f"/today#job-{self.item}")
+        url, answers, files = self.opened[0]
+        self.assertEqual((url, answers), (URL, {"full_name": "Alex Example"}))
+        self.assertEqual([files[k].parent.name for k in ("cv", "letter")], ["cvs", "covers"])
+        page = c.get("/today").text
+        self.assertIn("Zebra essay", page)
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")   # not "applied"
+
+    def test_not_opened_when_a_rule_says_no(self):
+        c = self.forms_client()
+        self.assertIn("next=%2Fanswers", self.click(c))                        # no answers yet
+        formfill.save_answers({"full_name": "Alex Example"})
+        self.verdict = "needs_you"
+        self.assertIn("msg=", self.click(c))
+        self.verdict = None                                                    # edited since the review
+        self.assertIn("msg=", self.click(c))
+        self.verdict = "pass"
+        for sql in ("UPDATE opportunities SET posting_text = 'Please do not use AI to apply.'",
+                    "UPDATE opportunities SET posting_text = 'x', url = 'https://example.org/1'",
+                    f"UPDATE opportunities SET url = '{URL}'"):
+            self.conn.execute(sql)
+            if sql.endswith(f"'{URL}'"):
+                self.conn.execute("UPDATE rundown_items SET status = 'needs_you'")
+            self.conn.commit()
+            self.assertIn("msg=", self.click(c), sql)
+        self.assertEqual(self.opened, [])
+
+    def test_no_button_for_other_sites(self):
+        self.conn.execute("UPDATE opportunities SET url = 'https://example.org/1'")
+        self.conn.commit()
+        self.assertNotIn("Fill in the form", self.forms_client().get("/today").text)
+
+    def org_warning(self, *others):
+        """The row waits for her: the letter's name for the company is not in the posting."""
+        letter = self.dirs[1] / "org-a-1.docx"
+        items = [reviewer.Item("packet_org", 'cover letter names "Org A", which is not in the posting')]
+        reviewer.save_report(self.conn, reviewer.Report(
+            path=str(letter), kind="cover", verdict="needs_you", blocking=items + list(others),
+            file_hash=reviewer.file_hash(letter), packet="org-a-1"))
+        self.conn.execute("UPDATE rundown_items SET status = 'needs_you', error = 'names \"Org A\"'")
+        self.conn.commit()
+
+    def confirm(self, c, reports):
+        with mock.patch.object(reviewer, "review_packet", lambda conn, name: reports):
+            r = c.post(f"/today/job/{self.item}/right-company")
+        self.assertIn(f"#job-{self.item}", r.headers["location"])
+        return tuple(self.conn.execute("SELECT status, error FROM rundown_items").fetchone())
+
+    def test_right_company_makes_the_row_ready(self):
+        c = self.forms_client()
+        self.assertNotIn("right company", c.get("/today").text)
+        self.org_warning()
+        self.assertIn("Yes, Org A is the right company", c.get("/today").text)
+        ok = reviewer.Report(path="x", kind="cover", verdict="pass_with_ok")
+        self.assertEqual(self.confirm(c, [ok, ok]), ("ready", None))
+        self.assertIn("Fill in the form", c.get("/today").text)
+
+    def test_right_company_keeps_other_problems(self):
+        c = self.forms_client()
+        self.org_warning()
+        bad = reviewer.Report(path="x", kind="cv", verdict="needs_you", blocking=[reviewer.Item("pages", "2 pages; must be 1")])
+        self.assertEqual(self.confirm(c, [bad]), ("needs_you", "2 pages; must be 1"))
+
+    def test_right_company_without_a_warning_changes_nothing(self):
+        c = self.forms_client()
+        self.conn.execute("UPDATE rundown_items SET status = 'needs_you', error = 'zebra'")
+        self.conn.commit()
+        self.assertEqual(self.confirm(c, []), ("needs_you", "zebra"))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM review_oks").fetchone()[0], 0)
+
+    def test_problem_is_shown_in_the_row(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        c = self.forms_client(error=formfill.FormError("Couldn't open Google Chrome."))
+        self.click(c)
+        self.assertIn("Couldn&#39;t open Google Chrome.", c.get("/today").text)
+
+
+del WebBase         # imported base class: don't run its tests here
