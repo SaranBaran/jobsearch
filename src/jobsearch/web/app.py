@@ -178,22 +178,39 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     @app.get("/status")
     def status_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
-        from ..agents import linkedin_flow
+        from ..agents import linkedin_flow, status
         c = conn()
         try:
+            day = _day()
             ctx = {
-                "people": tracker.list_people(c),
-                "followups": tracker.followups_due(c),
-                "deadlines": tracker.deadlines_soon(c),
-                "unmessaged": tracker.unmessaged_contacts(c, 8),
+                "coming": status.coming_up(c, day),
+                "other": status.other_deadlines(c, day),
+                "apps": status.applications(c),
+                "people": status.people(c),
                 "events": tracker.EVENT_TYPES,
                 "chains": _chain_rows(c),
-                "waiting": [_li_row(c, p) for p in linkedin_flow.pending(c, _day())],
-                "no_answer": [_li_row(c, p) for p in linkedin_flow.no_answer(c, _day())],
+                "waiting": [_li_row(c, p) for p in linkedin_flow.pending(c, day)],
+                "no_answer": [_li_row(c, p) for p in linkedin_flow.no_answer(c, day)],
             }
         finally:
             c.close()
-        return _page(request, "tracker.html", "status", msg, next, nextlabel, ctx)
+        return _page(request, "status.html", "status", msg, next, nextlabel, ctx)
+
+    @app.post("/jobs/{opp_id}/result")
+    def job_result(opp_id: int, etype: str = Form(...)):
+        """She heard back about an application: interview, offer or rejection."""
+        from fastapi import HTTPException
+        from ..agents import status
+        if etype not in status.STATES:
+            raise HTTPException(400)
+        c = conn()
+        try:
+            if not c.execute("SELECT 1 FROM events WHERE opportunity_id = ? AND type = 'applied'", (opp_id,)).fetchone():
+                raise HTTPException(404)
+            tracker.record_event(c, etype, opportunity_id=opp_id, at=_day())
+        finally:
+            c.close()
+        return _go("/status", "applications")
 
     @app.get("/scout")
     def scout_page(request: Request, list: str = "summer", msg: str = "", link: list[str] = Query(default=[]),

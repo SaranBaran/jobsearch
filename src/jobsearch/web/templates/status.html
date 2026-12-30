@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Status{% endblock %}
+{% macro when(n) %}{{ 'today' if n == 0 else 'tomorrow' if n == 1 else 'in %d days' % n if n > 0 else 'overdue by %d day%s' % (-n, '' if n == -1 else 's') }}{% endmacro %}
+{% macro person_table(rows) %}
+<table>
+  <tr><th>Person</th><th>Org</th><th>Status</th><th>Last contact</th><th>Next follow-up</th><th>Mark</th></tr>
+  {% for p in rows %}
+  <tr>
+    <td>{% if p.warm %}<span class="warm">★</span> {% endif %}{% if p.profile_url %}<a href="{{ p.profile_url }}" target="_blank" rel="noopener noreferrer">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}
+        <span class="muted">{{ p.role or '' }}</span></td>
+    <td>{{ p.org or '-' }}</td>
+    <td><span class="status">{{ p.status }}</span></td>
+    <td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td>
+    <td><form class="inline" method="post" action="/people/{{ p.id }}/replied"><button>They replied</button></form>
+      <form class="inline" method="post" action="/people/{{ p.id }}/event">
+      <select name="etype">{% for e in events %}<option>{{ e }}</option>{% endfor %}</select>
+      <button>Set</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endmacro %}
+{% macro waiting_row(r) %}
+<div class="pick"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">request sent {{ r.p.li_request_at }}</span>
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>{% endif %}
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/accepted"><button>They accepted</button></form></div>
+{% endmacro %}
+{% block content %}
+<h1>Status</h1>
+
+<section id="coming-up" class="step">
+<h2>Coming up, next 14 days ({{ coming|length }})</h2>
+{% for r in coming %}
+<div class="{{ 'warn' if r.days < 0 }}">{{ r.kind }} <b>{{ when(r.days) }}</b> <span class="muted">({{ r.date }})</span> ·
+  {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.what }}</a>{% else %}{{ r.what }}{% endif %}
+  {% if r.org and r.org != r.what %}<span class="muted">· {{ r.org }}</span>{% endif %}</div>
+{% else %}<p class="empty">Nothing due ✓</p>{% endfor %}
+{% if other %}<details class="done"><summary>Other saved jobs with a deadline ({{ other|length }})</summary>
+  {% for d in other %}<div>{{ d.deadline }} · {{ d.title }} <span class="muted">· {{ d.org or '-' }}</span></div>{% endfor %}
+</details>{% endif %}
+</section>
+
+<section id="applications" class="step">
+<h2>Applications</h2>
+{% if apps %}
+{% set by = {} %}{% for a in apps %}{% set _ = by.update({a.state: by.get(a.state, 0) + 1}) %}{% endfor %}
+<p>{{ apps|length }} applied · {{ by.get('interview', 0) }} interviews · {{ by.get('offer', 0) }} offers · {{ by.get('rejected', 0) }} rejected · {{ by.get('waiting', 0) }} waiting</p>
+<table>
+  <tr><th>Job</th><th>Org</th><th>Applied</th><th>Result</th><th>People messaged there</th><th>Did they answer?</th></tr>
+  {% for a in apps %}
+  <tr><td>{% if a.url %}<a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title }}</a>{% else %}{{ a.title }}{% endif %}</td>
+    <td>{{ a.org or '-' }}</td><td>{{ a.applied_on }}</td><td><span class="status">{{ a.state }}</span></td>
+    <td>{{ a.contacted }}</td>
+    <td>{% for e, label in (('call booked', 'Interview'), ('offer', 'Offer'), ('rejected', 'Rejected')) %}<form class="inline" method="post" action="/jobs/{{ a.id }}/result"><input type="hidden" name="etype" value="{{ e }}"><button>{{ label }}</button></form>{% endfor %}</td></tr>
+  {% endfor %}
+</table>
+{% else %}<p class="empty">No applications yet</p>{% endif %}
+</section>
+
+<section id="people" class="step">
+<h2>People</h2>
+<p>{{ people.contacted|length }} contacted · {{ people.contacted|rejectattr('status', 'equalto', 'sent')|list|length }} replied · {{ waiting|length }} waiting to accept on LinkedIn</p>
+{% if waiting %}<h3>Waiting for LinkedIn acceptance</h3>{% for r in waiting %}{{ waiting_row(r) }}{% endfor %}{% endif %}
+{% if no_answer %}<h3>No answer after 21 days</h3>{% for r in no_answer %}{{ waiting_row(r) }}{% endfor %}{% endif %}
+{% if people.contacted %}{{ person_table(people.contacted) }}{% endif %}
+{% if people.rest %}<details><summary>Not messaged yet ({{ people.rest|length }})</summary>{{ person_table(people.rest) }}</details>{% endif %}
+</section>
+
+{# These two move to the job page and the People list when those pages exist. #}
+<details><summary>Follow-up chains ({{ chains|length }})</summary>
+<table>
+  <tr><th>Org</th><th>Chain</th><th></th></tr>
+  {% for ch in chains %}
+  <tr>
+    <td>{{ ch.org }}</td>
+    <td>{% if ch.status %}<span class="status">{{ ch.status }}</span>
+      {% if ch.status == 'active' and ch.step %} next step: {{ ch.step.kind }} on {{ ch.step.due }}
+      {% elif ch.note %} <span class="muted">{{ ch.note }}</span>{% endif %}
+      {% else %}<span class="muted">none</span>{% endif %}</td>
+    <td>{% if ch.status != 'active' %}<form class="inline" method="post" action="/orgs/{{ ch.org_id }}/chain/start"><button>Start chain</button></form>{% endif %}
+        {% if ch.status != 'given_up' %}<form class="inline" method="post" action="/orgs/{{ ch.org_id }}/chain/give-up"><button>Give up</button></form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</details>
+<details><summary>Add person</summary>
+<form method="post" action="/people">
+  <input name="name" placeholder="Name" required> <input name="org" placeholder="Organization">
+  <input name="role" placeholder="Role"> <input name="profile_url" placeholder="Profile URL (stored only)">
+  <label><input type="checkbox" name="warm" value="true"> warm lead</label> <button>Add</button>
+</form>
+</details>
+{% endblock %}
