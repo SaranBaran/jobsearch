@@ -10,14 +10,15 @@ import re
 import sqlite3
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import tracker
-from . import scout
+from . import eligible, rundown, scout
 from .scout_fetch import (FetchError, Posting, _slug_name, html_to_text, is_linkedin, links, parse_ashby,
                           parse_greenhouse, parse_lever)
+from .scout_profile import load_profile
 
 SOURCE = "board"
 _SLUG = r"([A-Za-z0-9][\w.-]*)"
@@ -127,15 +128,26 @@ def _from_website(url: str, fetcher) -> tuple[str, str] | None:
     return None
 
 
-def _save(conn, org: str, jobs: list[Posting], cfg: dict, postings_dir: Path) -> int:
-    added = 0
+def _save(conn, org: str, jobs: list[Posting], cfg: dict, postings_dir: Path) -> list[int]:
+    """Save the jobs that can fit; returns the ids of the new ones."""
+    new = []
     for p in jobs:
         p.lists_hint = fits(p.title, cfg)
         if p.lists_hint is None:
             continue
         p.org, p.source = org, SOURCE
-        added += scout.save_posting(conn, p, postings_dir=postings_dir, cfg=cfg).status in ("new", "possible_duplicate")
-    return added
+        r = scout.save_posting(conn, p, postings_dir=postings_dir, cfg=cfg)
+        if r.status in ("new", "possible_duplicate"):
+            new.append(r.id)
+    return new
+
+
+def _to_today(conn, new: list[int], profile: dict, cfg: dict) -> None:
+    """New summer jobs at a company she put first go on Today, unless something says she can't apply."""
+    for i in new:
+        o = conn.execute("SELECT title, location, lists, posting_text AS text FROM opportunities WHERE id = ?", (i,)).fetchone()
+        if "summer" in o["lists"] and not eligible.warnings(dict(o), "summer", profile, cfg):
+            rundown.add(conn, i, date.today())
 
 
 def _now() -> str:
@@ -181,7 +193,7 @@ def flag(conn: sqlite3.Connection, text: str, fetcher, *, cfg: dict, postings_di
                  (org_id, site, slug, len(jobs), _now()))
     conn.commit()
     places = dict.fromkeys(x.strip() for j in jobs for x in j.location.split(";") if x.strip())
-    return Flagged(name, site, len(jobs), _save(conn, name, jobs, cfg, postings_dir), ", ".join(list(places)[:3]), org_id)
+    return Flagged(name, site, len(jobs), len(_save(conn, name, jobs, cfg, postings_dir)), ", ".join(list(places)[:3]), org_id)
 
 
 def flagged(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -190,7 +202,8 @@ def flagged(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                         "FROM boards b JOIN organizations g ON g.id = b.org_id ORDER BY lower(g.name)").fetchall()
 
 
-def refresh(conn: sqlite3.Connection, fetcher, *, cfg: dict, postings_dir: Path, older_than_hours: int = 0) -> int:
+def refresh(conn: sqlite3.Connection, fetcher, *, cfg: dict, postings_dir: Path, older_than_hours: int = 0,
+            profile: dict | None = None) -> int:
     """Look at every flagged company's board again; returns how many new jobs were saved."""
     before = (datetime.now() - timedelta(hours=older_than_hours)).isoformat(timespec="seconds")
     added = 0
@@ -205,7 +218,10 @@ def refresh(conn: sqlite3.Connection, fetcher, *, cfg: dict, postings_dir: Path,
             continue
         conn.execute("UPDATE boards SET checked_at = ?, error = NULL, open_jobs = ? WHERE id = ?", (_now(), len(jobs), b["id"]))
         conn.commit()
-        added += _save(conn, b["name"], jobs, cfg, postings_dir)
+        new = _save(conn, b["name"], jobs, cfg, postings_dir)
+        added += len(new)
+        if b["first"] and new:
+            _to_today(conn, new, profile or load_profile(), cfg)
     return added
 
 

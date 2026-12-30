@@ -104,6 +104,20 @@ class Boards(unittest.TestCase):
         self.assertEqual(boards.refresh(self.conn, Site({}), cfg=CFG, postings_dir=self.dir), 0)
         self.assertIn("404", boards.flagged(self.conn)[0]["error"])   # a broken board is reported, not dropped
 
+    def test_new_summer_job_at_a_first_company_goes_on_today(self):
+        """She waits for a job she can take there; one with the wrong dates, a long-term one or another company's isn't it."""
+        profile = {"us_status": "f1", "work_authorized": []}
+        self.flag("Tiny Robots", {ASHBY: ashby("Robotics Intern")})
+        def look(*titles):
+            jobs = ashby(*titles)
+            jobs["jobs"][1]["descriptionPlain"] = "Start date: March 2027"
+            boards.refresh(self.conn, Site({ASHBY: jobs}), cfg=CFG, postings_dir=self.dir, profile=profile)
+            return [r["title"] for r in self.conn.execute(
+                "SELECT o.title FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id")]
+        self.assertEqual(look("Robotics Intern", "Vision Intern"), [])
+        boards.toggle_first(self.conn, 1)
+        self.assertEqual(look("Robotics Intern", "Vision Intern", "Data Intern", "Research Scientist"), ["Data Intern"])
+
     def test_unflag_takes_untouched_jobs_along(self):
         self.flag("Tiny Robots", {ASHBY: ashby("Robotics Intern", "Computer Vision Intern")})
         self.conn.execute("UPDATE opportunities SET status = 'applied' WHERE title = 'Robotics Intern'")
