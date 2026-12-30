@@ -130,7 +130,7 @@ def focus(posting: str) -> str:
     Reading is what makes the local model slow (about 16 tokens a second on an Intel i5)."""
     text = posting.strip()
     m = _ROLE_HEADING.search(text, 300)
-    return f"{text[:300]}\n...\n{text[m.start():m.start() + 1300]}" if m else text[:1600]
+    return f"{text[:200]}\n...\n{text[m.start():m.start() + 800]}" if m else text[:1000]
 
 
 def _words(*parts: str) -> int:
@@ -164,10 +164,11 @@ def _story(block: Block, text: dict[str, str]) -> str:
     return f"At {org}, {_clause(_short(text[best]), also=False)}"
 
 
-def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = None, base_path: Path | None = None) -> str:
+def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = None, base_path: Path | None = None,
+             turn: int = 0) -> str:
     """Why this job, in her voice (prompts/cover/why.txt). The model only names two things from the posting: the detail
     she cares about (DETAIL) and what she would help with (HELP). What she did comes from approved facts, so nothing
-    about her is written by the model (rule 3). "" when a blank is missing."""
+    about her is written by the model (rule 3). "" when a blank is missing. `turn` 1, 2, ... give the next wordings."""
     detail, task = _blank(reply, "DETAIL"), _blank(reply, "HELP")
     if not (detail and task):
         return ""
@@ -179,7 +180,7 @@ def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = N
     told = told or [_story(b, text) for b in blocks if b is blocks[0] or b.topics or b.score >= 0.6 * blocks[0].score]
     versions = [x for x in (ROOT / "prompts" / "cover" / "why.txt").read_text(encoding="utf-8").splitlines()
                 if x.strip() and not x.startswith("#")]
-    version = versions[sum(org.encode()) % len(versions)]       # the same org always gets the same one
+    version = versions[(sum(org.encode()) + turn) % len(versions)]       # the same org always starts at the same one
     why = ""
     for n in (2, 1):            # both stories if that stays within a normal opening paragraph
         why = _fill(version, {"detail": detail, "help": task, "org": org,

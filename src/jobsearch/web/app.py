@@ -114,10 +114,15 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     boot = db.connect(db_path)
     db.migrate(boot)
     from ..agents import rundown
-    rundown.reset_stale(boot, datetime.now())       # a packet cut off by a server stop must not stay 'making'
+    # A packet cut off by a server stop must not stay 'making': `serve` makes it again (below).
+    unfinished = [r["id"] for r in boot.execute("SELECT id FROM rundown_items WHERE status = 'making' "
+                                                "ORDER BY started_at")] if prewrite else []
+    if not prewrite:
+        rundown.reset_stale(boot, datetime.now())
     boot.close()
 
     threads: list = []          # packet threads started (tests join them)
+    packet_lock = threading.Lock()      # one packet at a time: several at once made the whole computer slow
 
     def _thread_runner(item_id: int):
         """Default packet runner: a daemon thread with its own DB connection (SQLite connections are per thread)."""
@@ -129,7 +134,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 try:
                     r = c.execute("SELECT opportunity_id, why, why_source FROM rundown_items WHERE id = ?",
                                   (item_id,)).fetchone()
-                    res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"])
+                    with packet_lock:
+                        res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"])
                 except Exception as e:      # never leave the row 'making'
                     res = packet.Result("", None, None, "failed",
                                         [f"Something went wrong ({type(e).__name__}); try again."])
@@ -140,6 +146,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         threads.append(t)
         t.start()
     start_packet = packet_runner or _thread_runner
+    for item_id in unfinished:
+        start_packet(item_id)
 
     def conn():
         # One short-lived connection per request: SQLite connections aren't shared across threads.
@@ -388,11 +396,13 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     model_lock = threading.Lock()       # one posting at a time: the local model is slow enough already
 
+    picked: dict = {}       # rundown item -> [posting text, the model's reply, wordings shown]: a second click needs no model
+
     def _write_why(c, item_id: int, ahead: bool = False, again: bool = False) -> tuple[str, str, str] | None:
         """Write a complete 'Why this job?': the LOCAL model picks two things from the posting, coverletter.auto_why
         writes the rest from her approved facts. Returns None when stored (or already there), else (message, link, link label).
         ahead: written before she asks, so only an empty box of a job she has not decided on is filled.
-        again: she clicked with the text already on the page, so write a new one."""
+        again: she clicked with the text already on the page, so give the next wording."""
         import httpx
         from .. import llm
         from ..agents import coverletter, tailor
@@ -420,20 +430,26 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             if not text:        # nothing to ground it in: the model would invent
                 return ("Couldn't get the posting text; type it instead.",
                         f"/today/job/{item_id}/posting" if r["url"] else "", "Open posting")
-        prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
         head = f"{r['org'] or ''}: {r['title'] or ''}\n\n"
+        known = picked.get(item_id)
+        if known and known[0] == text:
+            reply, turn = known[1], known[2] + 1
+        else:
+            prompt = (ROOT / "prompts" / "why_autofill.txt").read_text(encoding="utf-8")
+            turn = 1 if again else 0
+            try:
+                ask = chat_fn or (lambda m: llm.chat(m, timeout=300))     # can take a minute on a busy Intel laptop
+                reply = ask([{"role": "system", "content": prompt},
+                             {"role": "user", "content": head + coverletter.focus(text)}])
+            except (httpx.HTTPError, llm.LLMUnavailable, OSError):
+                return "Auto-fill needs the local model (Ollama) running; type it instead.", "", ""
         try:
-            ask = chat_fn or (lambda m: llm.chat(m, timeout=300))     # a minute or more on an Intel laptop
-            reply = ask([{"role": "system", "content": prompt},
-                         {"role": "user", "content": head + coverletter.focus(text)}])
-        except (httpx.HTTPError, llm.LLMUnavailable, OSError):
-            return "Auto-fill needs the local model (Ollama) running; type it instead.", "", ""
-        try:
-            why = coverletter.auto_why(head + text, reply, org=r["org"] or "your organization")
+            why = coverletter.auto_why(head + text, reply, org=r["org"] or "your organization", turn=turn)
         except (FactBankError, tailor.TailorError, coverletter.CoverError, OSError) as e:
             return f"Couldn't use your approved facts: {e}", "", ""
         if not why:
             return "The local model gave no suggestion; type it instead.", "", ""
+        picked[item_id] = [text, reply, turn]
         only = " AND status = 'shown' AND COALESCE(why, '') = ''" if ahead else ""
         c.execute(f"UPDATE rundown_items SET why = ?, why_source = 'llm' WHERE id = ?{only}", (why, item_id))
         c.commit()
@@ -958,4 +974,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _go("/status")
 
     app.state.packet_threads = threads
+    if prewrite:
+        _write_ahead()          # boxes still empty from before (a stopped server, a posting that wouldn't download)
     return app

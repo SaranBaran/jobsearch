@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from jobsearch import db, tracker
 from jobsearch.agents import packet, tailor
@@ -53,6 +54,13 @@ class PacketTest(unittest.TestCase):
         self.assertEqual(packet.packet_name("Lab X / ETH", "Research Intern, Vision", 42),
                          "lab-x-eth-research-intern-vision-42")
         self.assertLessEqual(len(packet.packet_name("a" * 50, "b" * 50, 7)), 60 + len("-7"))
+
+    def test_review_asks_no_model_for_notes(self):
+        """The Today page never shows the model's quality notes, and they cost minutes of model time per job."""
+        with mock.patch.object(packet.reviewer_fix, "safe_loop", return_value=report("pass")) as loop, \
+                mock.patch.object(packet.reviewer, "review_packet", return_value=[]):
+            packet._review(conn=self.conn, name="n", cv="cv.docx", cover="cover.docx")
+        self.assertEqual([c.kwargs.get("suggest") for c in loop.call_args_list], [False, False])
 
     def test_all_pass_is_pass(self):
         r = self.run_make(self.opp())

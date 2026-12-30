@@ -106,6 +106,13 @@ class Cover(unittest.TestCase):
     def test_auto_why_reads_differently_for_different_orgs(self):
         self.assertGreater(len({self.auto_why(self.REPLY, org=o).split(" ")[0:3][-1] for o in ("A", "B", "C", "D", "E", "F")}), 1)
 
+    def test_auto_why_next_turn_is_another_wording_of_the_same_things(self):
+        got = [self.auto_why(self.REPLY, self.MESH_JOB, org="Org A", turn=n) for n in range(5)]
+        self.assertEqual(len(set(got[:4])), 4)
+        self.assertEqual(got[4], got[0])
+        for x in got:
+            self.assertIn("the problem of cutting 3D meshes into parts", x)
+
     def test_auto_why_is_empty_when_a_blank_is_missing_or_about_the_applicant(self):
         for bad in ("The role studies meshes.", "DETAIL: meshes", "HELP: test models",
                     "DETAIL: my degree in law\nHELP: test models", "DETAIL: meshes\nHELP: use my law degree"):
@@ -162,7 +169,8 @@ class Cover(unittest.TestCase):
         got = coverletter.focus(text)
         self.assertIn("Org studies light.", got)
         self.assertIn("Build a laser map.", got)
-        self.assertLess(len(got), 1800)
+        self.assertLess(len(got), 1100)
+        self.assertLessEqual(len(coverletter.focus("word " * 2000)), 1000)
 
     def test_focus_takes_the_start_when_there_is_no_role_heading(self):
         self.assertEqual(coverletter.focus("Short posting."), "Short posting.")

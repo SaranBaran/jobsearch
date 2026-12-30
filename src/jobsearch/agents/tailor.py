@@ -995,15 +995,18 @@ def _drop_one(plan: Plan) -> str | None:
     return None
 
 
+FIT_BATCH = 4          # versions counted in the first LibreOffice run; each later run takes three times as many
+
+
 def fit(plan: Plan, out_path: Path, facts_path: Path | None = None, template: Path | None = None,
         counter: Callable[[list[Path]], list[int | None]] = pagecheck.page_counts, max_drops: int = 60,
         posting: str | None = None, base_path: Path | str | None = None, layout: str | None = None,
         slack_lines: int = SLACK_LINES) -> dict:
     """Write the fullest version of the plan that fits on one page.
 
-    Builds the whole drop sequence first (full plan, minus weakest bullet, minus the next, ...),
-    renders each to a temp folder, and counts pages of all of them in ONE LibreOffice run (its
-    startup is the slow part). Keeps the first version that is one page.
+    Builds the whole drop sequence first (full plan, minus weakest bullet, minus the next, ...), then
+    renders and counts them in growing batches, one LibreOffice run each (its startup is slow, but so is converting
+    60 files when the first few already fit). Keeps the first version that is one page.
 
     Returns the citation record plus `pages` (None = soffice missing, not checked) and `dropped`.
     """
@@ -1016,17 +1019,25 @@ def fit(plan: Plan, out_path: Path, facts_path: Path | None = None, template: Pa
         versions.append(nxt)
         dropped.append(gone)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = [Path(tmp) / f"v{i}.docx" for i in range(len(versions))]
-        slack = [Path(tmp) / f"s{i}.docx" for i in range(len(versions))] if slack_lines else []
-        for i, v in enumerate(versions):
-            render(v, paths[i], facts_path, template)
-            if slack_lines:
-                render(v, slack[i], facts_path, template, slack_lines=slack_lines)
-        counts = counter(paths + slack)
-    pages, spages = counts[:len(paths)], counts[len(paths):]
-
     fits = lambda ns: next((i for i, n in enumerate(ns) if n is not None and n <= 1), None)
+    pages, spages = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        size = FIT_BATCH
+        while len(pages) < len(versions):
+            batch = range(len(pages), min(len(pages) + size, len(versions)))
+            size *= 3
+            paths = [Path(tmp) / f"v{i}.docx" for i in batch]
+            slack = [Path(tmp) / f"s{i}.docx" for i in batch] if slack_lines else []
+            for n, i in enumerate(batch):
+                render(versions[i], paths[n], facts_path, template)
+                if slack_lines:
+                    render(versions[i], slack[n], facts_path, template, slack_lines=slack_lines)
+            counts = counter(paths + slack)
+            pages += counts[:len(paths)]
+            spages += counts[len(paths):]
+            if pages[0] is None or fits(spages if slack_lines else pages) is not None:
+                break
+
     slack_ok = None
     if pages[0] is None:                                     # soffice missing: keep everything
         k = 0

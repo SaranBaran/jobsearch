@@ -74,8 +74,9 @@ def _make_cover(*, job_text, name, org, position, why, why_source=None, laidlaw,
 
 
 def _review(*, conn, name, cv, cover, **_) -> list:
-    """Fix what can be fixed on each file, then check the two together. Returns every Report."""
-    reports = [reviewer_fix.safe_loop(conn, Path(p)) for p in (cv, cover)]
+    """Fix what can be fixed on each file, then check the two together. Returns every Report.
+    No quality notes from the model: the page doesn't show them (`review` on the command line does)."""
+    reports = [reviewer_fix.safe_loop(conn, Path(p), suggest=False) for p in (cv, cover)]
     reports += reviewer.review_packet(conn, name)
     return reports
 

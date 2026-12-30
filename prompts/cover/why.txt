@@ -4,4 +4,4 @@
 I want to work on $detail. $story At $org, I would like to $help.
 $story When I read this posting, $detail stood out to me, and I would like to $help.
 The main reason I want this role is $detail. $story I would like to $help at $org.
-What interests me at $org is $detail. $story I would like to $help.
+The work that interests me most at $org is $detail. $story I would like to $help.

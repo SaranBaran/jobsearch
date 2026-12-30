@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from jobsearch import facts
 
@@ -37,6 +38,19 @@ class FactBankTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_unchanged_file_is_parsed_once_and_changes_are_seen(self):
+        write(self.path, GOOD)
+        with mock.patch.object(facts.yaml, "safe_load", wraps=facts.yaml.safe_load) as parse:
+            first = facts.load(self.path)
+            first.facts[0].text = "changed in memory only"
+            first.facts[0].allowed_uses.append("cv")
+            again = facts.load(self.path)
+            self.assertLessEqual(parse.call_count, 1)
+        self.assertEqual(again.facts[0].text, "Research assistant at Example Lab.")
+        self.assertEqual(again.facts[0].allowed_uses, ["cv", "outreach"])
+        write(self.path, GOOD.replace("Example Lab.", "Another Lab."))
+        self.assertIn("Another Lab", facts.load(self.path).facts[0].text)
 
     def load_bad(self, text):
         write(self.path, text)

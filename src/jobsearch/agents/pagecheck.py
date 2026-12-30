@@ -7,6 +7,7 @@ Returns None when soffice is not installed, so callers can say "not checked" ins
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -39,20 +40,47 @@ def count_pdf_pages(pdf: bytes) -> int | None:
     return pages or None
 
 
+_seen: dict[str, int] = {}         # sha256 of a .docx -> its page count (the same file is checked up to 3 times)
+
+
 def page_counts(docx_paths: list[Path], timeout: int = 600) -> list[int | None]:
     """Page counts for several files with one soffice start (startup takes most of the time).
     Files must have different names. All None when soffice is not installed."""
     soffice = find_soffice()
     if not soffice or not docx_paths:
         return [None] * len(docx_paths)
+    keys = [hashlib.sha256(Path(d).read_bytes()).hexdigest() for d in docx_paths]
+    new = {k: d for k, d in zip(keys, docx_paths) if k not in _seen}
+    if new:
+        counts = _convert_and_count(soffice, list(new.values()), timeout)
+        _seen.update({k: n for k, n in zip(new, counts) if n is not None})
+    return [_seen.get(k) for k in keys]
+
+
+_warm: tempfile.TemporaryDirectory | None = None      # a LibreOffice profile that is already set up
+
+
+def _keep_warm(profile: Path) -> None:
+    """Remember a copy of a used profile: a new one takes LibreOffice about 10 seconds to set up, every time."""
+    global _warm
+    if _warm is None and profile.exists():
+        keep = tempfile.TemporaryDirectory()
+        shutil.copytree(profile, Path(keep.name, "profile"))
+        _warm = keep
+
+
+def _convert_and_count(soffice: str, docx_paths: list[Path], timeout: int) -> list[int | None]:
     with tempfile.TemporaryDirectory() as tmp:
         # A private LibreOffice profile, so a LibreOffice window you have open doesn't block this.
-        profile = Path(tmp, "profile").as_uri()
+        profile = Path(tmp, "profile")
+        if _warm:
+            shutil.copytree(Path(_warm.name, "profile"), profile)
         subprocess.run(
-            [soffice, f"-env:UserInstallation={profile}", "--headless",
+            [soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless",
              "--convert-to", "pdf", "--outdir", tmp, *map(str, docx_paths)],
             check=True, capture_output=True, timeout=timeout,
         )
+        _keep_warm(profile)
         out = []
         for d in docx_paths:
             pdf = Path(tmp) / (Path(d).stem + ".pdf")

@@ -19,6 +19,7 @@ stages call. A pending or TODO fact can't leak into a CV because agents never se
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -104,13 +105,19 @@ class FactBankError(Exception):
 
 # ---------- load / save ----------
 
+@lru_cache(maxsize=4)
+def _parse(text: str) -> dict:
+    """The YAML as plain data, remembered by the file's text: fitting one CV loads the bank ~100 times.
+    Callers never change it (FactBank.model_validate copies)."""
+    return yaml.safe_load(text) or {}
+
+
 def load(path: Path | None = None) -> FactBank:
     path = Path(path or facts_path())
     if not path.exists():
         return FactBank()
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return FactBank.model_validate(raw)
+        return FactBank.model_validate(_parse(path.read_text(encoding="utf-8")))
     except yaml.YAMLError as e:
         raise FactBankError(f"{path}: not valid YAML: {e}") from e
     except ValidationError as e:

@@ -1,5 +1,6 @@
 """UI part 1, task 1: shared nav, / -> /today, tracker at /status, renamed applied button, next links."""
 import tempfile
+import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -153,7 +154,7 @@ class TodayJobs(WebBase):
         self.addCleanup(p.stop)
         # Her part comes from the real fact bank: a fixed sentence here.
         p = mock.patch("jobsearch.agents.coverletter.auto_why",
-                       side_effect=lambda job, reply, org: f"{reply.strip()} {self.HERS}" if reply.strip() else "")
+                       side_effect=lambda job, reply, org, turn=0: f"{reply.strip()} {self.HERS}" if reply.strip() else "")
         p.start()
         self.addCleanup(p.stop)
         if with_text:
@@ -250,14 +251,33 @@ class TodayJobs(WebBase):
         c.post(f"/today/job/{self.item}/autofill")
         self.assertEqual(len(calls), 1)                # the click used the stored text
 
-    def test_autofill_on_a_filled_box_writes_it_again(self):
+    def test_autofill_on_a_filled_box_words_it_differently_without_the_model(self):
+        """The model always picks the same two things from a posting, so a second click only takes the next wording."""
         self.local_llm()
-        replies = iter(["First.", "Second."])
-        c = self.client_chat(lambda m: next(replies))
-        c.post(f"/today/job/{self.item}/autofill")
-        self.assertIn('name="again" value="1"', c.get("/today").text)       # the page shows the text: a click redoes it
-        c.post(f"/today/job/{self.item}/autofill", data={"again": "1"})
-        self.assertEqual(self.stored(), (f"Second. {self.HERS}", "llm"))
+        calls, turns = [], []
+
+        def auto_why(job, reply, *, org, turn=0):
+            turns.append(turn)
+            return f"{reply} Wording {turn}."
+        c = self.client_chat(lambda m: calls.append(1) or "It studies meshes.")
+        with mock.patch("jobsearch.agents.coverletter.auto_why", side_effect=auto_why):
+            c.post(f"/today/job/{self.item}/autofill")
+            self.assertIn('name="again" value="1"', c.get("/today").text)   # the page shows the text: a click redoes it
+            for _ in range(2):
+                c.post(f"/today/job/{self.item}/autofill", data={"again": "1"})
+            self.assertEqual((len(calls), turns), (1, [0, 1, 2]))
+            self.assertEqual(self.stored(), ("It studies meshes. Wording 2.", "llm"))
+            self.conn.execute("UPDATE opportunities SET posting_text = 'Another posting.' WHERE id=?", (self.opp,))
+            self.conn.commit()
+            c.post(f"/today/job/{self.item}/autofill", data={"again": "1"})
+        self.assertEqual(len(calls), 2)                 # a changed posting is read again
+
+    def test_server_start_fills_empty_boxes(self):
+        self.local_llm()
+        self.client_chat(lambda m: "It studies meshes.", prewrite=True)
+        for t in self.app.state.packet_threads:
+            t.join(10)
+        self.assertEqual(self.stored(), (f"It studies meshes. {self.HERS}", "llm"))
 
     def test_writing_ahead_leaves_her_own_text_alone(self):
         self.local_llm()
@@ -435,6 +455,38 @@ class TodayJobs(WebBase):
                 t.join(5)
         self.assertEqual(m.call_args.kwargs["why"], "w")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")
+
+    def test_default_runner_makes_one_packet_at_a_time(self):
+        app, c = self._default_runner_client()
+        other = tracker.add_opportunity(self.conn, None, "Second job", posting_text="Text")
+        second = self.conn.execute("INSERT INTO rundown_items (opportunity_id, list, kind, first_shown) "
+                                   "VALUES (?, 'summer', 'target', '2027-01-04')", (other,)).lastrowid
+        self.conn.commit()
+        running, most = [], []
+
+        def make(*a, **kw):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.2)
+            running.pop()
+            return packet.Result("Org-A", None, None, "pass", [])
+        with mock.patch.object(packet, "make", side_effect=make):
+            for i in (self.item, second):
+                c.post(f"/today/job/{i}/approve", data={"why": "w"})
+            for t in app.state.packet_threads:
+                t.join(5)
+        self.assertEqual(most, [1, 1])
+        self.assertEqual({r[0] for r in self.conn.execute("SELECT status FROM rundown_items")}, {"ready"})
+
+    def test_server_start_goes_on_with_unfinished_packets(self):
+        """`serve` stopped while jobs were being made or waiting: they are made again, however old they are."""
+        from jobsearch.web.app import create_app
+        self.conn.execute("UPDATE rundown_items SET status = 'making', why = 'w', started_at = '2020-01-01T00:00:00'")
+        self.conn.commit()
+        started = []
+        create_app(self.db_path, packet_runner=started.append, prewrite=True)
+        self.assertEqual(started, [self.item])
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "making")
 
     def test_default_runner_failure_becomes_failed(self):
         app, c = self._default_runner_client()

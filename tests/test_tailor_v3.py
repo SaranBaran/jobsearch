@@ -3,6 +3,7 @@ Made-up facts and a synthetic template only."""
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import docx
@@ -91,6 +92,25 @@ class V3(unittest.TestCase):
         self.assertEqual(r["slack_lines"], tailor.SLACK_LINES)
         self.assertEqual(tailor.SLACK_LINES, 4)
         self.assertTrue(r["slack_ok"])
+
+    def test_fit_stops_counting_at_the_first_version_that_fits(self):
+        """Versions are counted a few at a time, fullest first; the version kept is the first one that fits."""
+        p = tailor.select(self.plan(bullets=("lab-1",)), "x", self.facts)
+
+        def run(plain_from, slack_from):
+            seen = []
+
+            def counter(paths):
+                seen.extend(paths)
+                return [1 if int(x.stem[1:]) >= (plain_from if x.name.startswith("v") else slack_from) else 2
+                        for x in paths]
+            with mock.patch.object(tailor, "_drop_one", return_value="lab-1"):
+                r = tailor.fit(p, self.dir / "cv.docx", self.facts, self.tpl, counter=counter, max_drops=19)
+            return len(r["dropped"]), r["slack_ok"], r["pages"], len(seen)
+        self.assertEqual(run(0, 0), (0, True, 1, 8))           # 4 of the 20 versions, each with its slack copy
+        self.assertEqual(run(3, 5), (5, True, 1, 32))        # then the next 12
+        self.assertEqual(run(6, 99), (6, False, 1, 40))        # none with room to spare: first plain fit
+        self.assertEqual(run(99, 99), (19, False, 2, 40))      # nothing fits: the shortest one
 
     def test_render_slack_adds_lines(self):
         p = tailor.select(self.plan(), "x", self.facts)
