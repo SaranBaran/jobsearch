@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from .. import tracker
-from . import eligible, packet, people, scout, scout_fetch
+from . import eligible, formfill, packet, people, scout, scout_fetch
 
 DEFAULTS = {
     "season": [{"until": "02-28", "summer": 7, "long": 3},
@@ -25,6 +25,7 @@ DEFAULTS = {
     "deadline_days": 14,
 }
 LISTS = ("summer", "long")
+FORM_BONUS = 0.5          # head start (scores run 0-10) for an industry job whose form the app can fill in
 READ_LIMIT = 25           # postings read from the web per Start today (about a second each)
 
 
@@ -121,6 +122,11 @@ def dive_reason(conn: sqlite3.Connection, opp_id: int, profile: dict) -> str | N
     return None
 
 
+def _posting(url: str | None) -> str:
+    """The same string for every saved link to one posting (some lists link to its /application page)."""
+    return re.sub(r"/(application|apply)$", "", scout_fetch.normalize_url(url)) if (url or "").strip() else ""
+
+
 def _kind(k: str | None) -> str:
     return "target" if k == "target" else "generic"          # None counts as generic
 
@@ -155,7 +161,13 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
 
     # Eligible new jobs per list, best order first. Lists overlap (a job can be in both), so nothing is removed
     # here; a job summer actually takes is removed from long below.
+    # The same posting can be saved twice, from two sources: once applied to or shown, its copies stay away.
+    posting = {o["id"]: (_posting(o["url"]), o["status"]) for o in conn.execute("SELECT id, url, status FROM opportunities")}
+    gone = {k for i, (k, st) in posting.items() if k and (i in ever or tracker.RANK.get(st, 0) >= tracker.RANK["applied"])}
+
     ranked, scores = {}, {}
+    fillable = {o["id"] for o in conn.execute("SELECT id, url FROM opportunities WHERE status = 'new'")
+                if formfill.site(o["url"]) and not dive_reason(conn, o["id"], profile)}
     for L in LISTS:
         raw = rank_fn(conn, L, profile, cfg, write=False)
         scores.update({(L, r.id): r.final for r in raw})
@@ -164,14 +176,18 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
             f"SELECT id, status FROM opportunities WHERE id IN ({','.join('?' * len(rows))})",
             [r.id for r in rows])} if rows else {}
         rows = [r for r in rows if r.id in info and tracker.RANK.get(info[r.id]["status"], 0) < tracker.RANK["applied"]]
-        keep = []
-        for r in rows:
+        keep, seen = [], {}
+        for r in sorted(rows, key=lambda r: (-r.final, r.id)):
+            key = posting[r.id][0]
+            if key and (key in gone or seen.setdefault(key, r.id) != r.id):
+                continue
             due = _due_days(r.deadline, day)
             if due is not None and due < 0:
                 continue                                     # deadline passed
             keep.append(r)
-        # Selection is by score only; a near deadline only reorders the rows already chosen (_sorted).
-        ranked[L] = sorted(keep, key=lambda r: (-r.final, r.id))
+        # Selection is by score, plus FORM_BONUS for near ties; a near deadline only reorders the rows already
+        # chosen (_sorted).
+        ranked[L] = sorted(keep, key=lambda r: (-r.final - (FORM_BONUS if r.id in fillable else 0), r.id))
 
     def choose(L, total, pool):
         """The rows list L takes to reach `total` places (carried rows already count)."""

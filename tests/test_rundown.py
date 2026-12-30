@@ -131,6 +131,32 @@ class PickTest(unittest.TestCase):
         got = [i.opportunity_id for i in self.pick(date(2027, 1, 10))]
         self.assertEqual(sorted(got), sorted([mine] + ids[:10]))
 
+    def test_the_same_posting_saved_twice_is_one_job(self):
+        url = "https://jobs.ashbyhq.com/org/abc-1"
+        done, again, one, two = (self.add("summer", "target", final=9.0) for _ in range(4))
+        for i, u in ((done, url), (again, url + "/application?embed=true"),
+                     (one, "https://job-boards.greenhouse.io/org/jobs/7"), (two, "https://job-boards.greenhouse.io/org/jobs/7?gh_src=x")):
+            self.conn.execute("UPDATE opportunities SET url = ? WHERE id = ?", (u, i))
+        self.conn.execute("UPDATE opportunities SET status = 'applied' WHERE id = ?", (done,))
+        self.conn.commit()
+        self.assertEqual([it.opportunity_id for it in self.pick(date(2027, 1, 10))], [one])
+
+    def test_a_form_the_app_can_fill_wins_near_ties_only(self):
+        """Industry jobs with a Greenhouse / Ashby form get a small head start; "Dive deeper" jobs do not."""
+        form = "https://jobs.ashbyhq.com/org/1"
+        best = [self.add("summer", "target", final=8.0) for _ in range(6)]
+        plain = [self.add("summer", "target", final=6.0) for _ in range(20)]
+        near, far, dive = (self.add("summer", "target", final=f) for f in (5.8, 5.2, 5.8))
+        for i in (near, far, dive):
+            self.conn.execute("UPDATE opportunities SET url = ?, title = 'Vision Intern', track = ? WHERE id = ?",
+                              (form, "ai_for_good" if i == dive else "other", i))
+        self.conn.commit()
+        got = {it.opportunity_id for it in self.pick(date(2027, 1, 10))}
+        self.assertTrue(set(best) <= got)
+        self.assertIn(near, got)
+        self.assertFalse({far, dive} & got)
+        self.assertTrue(got & set(plain))
+
     def test_jobs_she_cannot_apply_to_come_last(self):
         ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(12)]
         self.conn.execute("UPDATE opportunities SET posting_text = 'Eligibility: PhD student' WHERE id <= ?", (ids[2],))
