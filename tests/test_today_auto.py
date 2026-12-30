@@ -99,7 +99,7 @@ class Auto(WebBase):
         self.assertEqual([self.status(i) for i in (easy, dive, cannot, no_ai)], ["ready", "shown", "shown", "shown"])
         page = c.get("/today").text
         self.assertIn("Dive deeper:", page)
-        self.assertIn("I like meshes.", page[page.index("4b "):])          # she can read what the app wrote
+        self.assertIn("I like meshes.", page[page.index("3b "):])          # she can read what the app wrote
 
     def test_no_model_leaves_the_job_to_her(self):
         easy, _ = self.job()

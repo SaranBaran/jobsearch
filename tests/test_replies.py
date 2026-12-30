@@ -1,4 +1,4 @@
-"""Replies on Today step 2 (UI part 1, task 6): read-only Gmail scan, hits, answered / dismissed / manual.
+"""Replies on Today step 1 (UI part 1, task 6): read-only Gmail scan, hits, answered / dismissed / manual.
 No network: the IMAP object and the check function are fakes (example.org addresses only)."""
 import tempfile
 import unittest

@@ -115,6 +115,10 @@ summer_words = ["summer 2027", "summer", "intern", "internship", "research assis
                 "summer program", "co-op"]
 # Extra words that make a role technical (added to track, research and generic words); long list no-tech demotion.
 tech = ["engineer", "engineering", "data", "machine learning", "software", "developer", "scientist", "technical", "AI", "ML"]
+# Title only: work in another field, whatever the text mentions. The score is halved.
+off_field = ["annotator", "annotation", "operator", "teleoperation", "technician", "field engineer", "microbiology",
+             "chemist", "chemistry", "chemical", "electrical engineer", "electrical design", "mechanical engineer",
+             "civil engineer", "design release", "accounting", "marketing", "sales"]
 long_words = ["full-time", "full time", "new grad", "new graduate", "graduate program", "2028 start",
               "permanent", "entry level", "entry-level", "early career"]
 
@@ -173,7 +177,7 @@ europe = ["poland", "warsaw", "czech", "prague", "hungary", "budapest", "greece"
           "europe", "eu"]
 
 # Public job lists (`scout lists` / `scout refresh`).
-# format: simplify_json | markdown_table | jobdrop_html | reliefweb_rss | 80k_algolia | yc_jobs.
+# format: simplify_json | markdown_table | jobdrop_html | reliefweb_rss | 80k_algolia | yc_jobs | arbeitnow_api.
 # lists: summer | long | auto (auto: each row's own hint, e.g. "Internship" -> summer).
 [[scout.list_sources]]
 name = "simplify-summer-2027"
@@ -363,6 +367,16 @@ name = "yc-science"
 url = "https://www.ycombinator.com/jobs/role/science"
 format = "yc_jobs"
 lists = "auto"
+allow_generic = true
+
+# Arbeitnow: free public API, mostly German companies, links lead back to its site.
+[[scout.list_sources]]
+name = "arbeitnow-berlin"
+url = "https://www.arbeitnow.com/api/job-board-api"
+format = "arbeitnow_api"
+lists = "auto"
+place = "berlin"
+pages = 4
 allow_generic = true
 
 [llm]

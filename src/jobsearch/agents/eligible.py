@@ -29,6 +29,11 @@ _MONTHS = "january february march april may june july august september october n
 _START = re.compile(r"\bstart(?:s|ing)?(?: date)?\s*:(?!\s*from\b)[^.\n]{0,12}?\b(early|%s)\b[^.\n]{0,12}?\b(20\d\d)\b"
                     % "|".join(_MONTHS), re.I)
 
+# Hired beside their studies (a German "Werkstudent"), so during term. Only the title counts: postings often name
+# these jobs in the text of a real internship.
+_DURING_TERM = re.compile(r"\bworking student|\bstudent worker\b|werkstudent|\bpart[- ]time\b"
+                          r"|\b(?:[12]?\d\s*(?:-|\u2013|to)\s*)?[12]\d\s*(?:hours|hrs|h)\s*(?:/|per|a)\s*(?:week|wk)\b", re.I)
+
 _PERMIT = re.compile(r"\bwork(?:ing)? (?:authori[sz]ation|permits?|visa)\b|\bright to (?:live and )?work\b"
                      r"|\b(?:authori[sz]ed|eligible) to work\b", re.I)
 _NEEDED = re.compile(r"\b(?:must|required?|requires|already|only if|need to|valid|unable|cannot|not able)\b|\bcan['’]t\b", re.I)
@@ -87,6 +92,8 @@ def warnings(p: dict, lst: str, profile: dict, cfg: dict) -> list[str]:
         t = _other_term(title, segs, cfg)
         if t:
             out.append(f"Not summer: {t}")
+        elif _DURING_TERM.search(title) and not re.search(r"\bintern(?:ship)?s?\b|\bsummer\b", title, re.I):
+            out.append("Not summer: this looks like a part-time job during term")
     # In the US an F-1 student interns on CPT; scout.screen already handles US wording.
     if not scout.is_us(loc, geo) and not scout._authorized(loc, profile, geo):
         need = next((s for s in segs if _PERMIT.search(s) and _NEEDED.search(s)

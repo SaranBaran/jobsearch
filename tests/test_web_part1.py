@@ -39,7 +39,7 @@ class NavAndRedirects(WebBase):
         from jobsearch.web.app import _safe_next
         self.assertEqual(_safe_next("/\\evil.example"), "")
         self.assertEqual(_safe_next("//evil.example"), "")
-        self.assertEqual(_safe_next("/today#step-4"), "/today#step-4")
+        self.assertEqual(_safe_next("/today#step-3"), "/today#step-3")
 
     def test_status_shows_waiting_lists(self):
         pid = tracker.upsert_person(self.conn, "Waiting Wendy", self.org_a)
@@ -94,7 +94,7 @@ class TodayJobs(WebBase):
         c = self.client_with(self.runner())
         for _ in range(2):
             r = c.post(f"/today/job/{self.item}/approve", data={"why": "I like it"})
-            self.assertEqual(r.headers["location"], "/today#step-4")
+            self.assertEqual(r.headers["location"], "/today#step-3")
         self.assertEqual(self.started, [self.item])
 
     def test_web_approve_to_ready(self):
@@ -346,10 +346,10 @@ class TodayJobs(WebBase):
         self.assertEqual(self.conn.execute("SELECT status FROM opportunities WHERE id=?", (self.opp,)).fetchone()[0],
                          "applied")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "applied")
-        # Org A has people in the pool, so a dive pick is made and the message links to step 5.
+        # Org A has people in the pool, so a dive pick is made and the message links to step 4.
         self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks WHERE purpose='dive'").fetchone()[0], 1)
         q = self._nextlink(r)
-        self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-5"], ["Open Today"]))
+        self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-4"], ["Open Today"]))
 
     def _empty_org_item(self):
         org = tracker.get_or_create_org(self.conn, "Lumen Optics", in_tracker=0)
@@ -390,18 +390,18 @@ class TodayJobs(WebBase):
     def test_applied_unknown_job_has_next_link(self):
         r = self.client_with(self.runner()).post("/today/job/9999/applied")
         q = self._nextlink(r)
-        self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-4"], ["Back to jobs"]))
+        self.assertEqual((q["next"], q["nextlabel"]), (["/today#step-3"], ["Back to jobs"]))
 
     def test_approve_needs_a_why(self):
-        """Item 3a: an empty Why changes nothing and says so in step 4, linking to the job."""
+        """Item 3a: an empty Why changes nothing and says so in step 3, linking to the job."""
         c = self.client_with(self.runner())
         self.assertNotIn("(optional)", c.get("/today").text)
         r = c.post(f"/today/job/{self.item}/approve", data={"why": "   "})
         q = self._nextlink(r)
         self.assertEqual(q["msg"], ["Type a sentence on why this job, or click Auto-fill."])
         self.assertEqual(q["next"], [f"/today#job-{self.item}"])
-        self.assertEqual(q["at"], ["step-4"])
-        self.assertTrue(r.headers["location"].endswith("#step-4"))
+        self.assertEqual(q["at"], ["step-3"])
+        self.assertTrue(r.headers["location"].endswith("#step-3"))
         self.assertEqual(self.started, [])
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "shown")
 
@@ -422,7 +422,7 @@ class TodayJobs(WebBase):
         c = self.client_with(self.runner())
         c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
         body = c.get("/today").text
-        sub = body[body.index("4b You submit these"):]
+        sub = body[body.index("3b You submit these"):]
         self.assertIn(f'action="/today/job/{self.item}/skip"', sub)
         c.post(f"/today/job/{self.item}/skip")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "skipped")
@@ -532,19 +532,20 @@ class TodaySteps(WebBase):
 
     def test_steps_in_order(self):
         body = self.client_with().get("/today").text
-        at = [body.index(f'id="step-{n}"') for n in range(1, 6)]
+        at = [body.index(f'id="step-{n}"') for n in range(1, 5)]
         self.assertEqual(at, sorted(at))
-        self.assertIn("Auto-submit isn't built yet.", self.step(body, 1))
+        self.assertNotIn("Auto-submit", body)
+        self.assertIn("1. Replied to you", self.step(body, 1))
         self.assertIn("Start today", body)
 
     def test_empty_step_collapses(self):
         body = self.client_with().get("/today").text
-        s2 = self.step(body, 2)
-        self.assertIn("No replies waiting ✓", s2)
-        self.assertNotIn("<form", s2)
-        self.assertIn("No new connections ✓", self.step(body, 3))
-        self.assertIn("No jobs yet — click Start today", self.step(body, 4))
-        self.assertIn("No people for today ✓", self.step(body, 5))
+        s1 = self.step(body, 1)
+        self.assertIn("No replies waiting ✓", s1)
+        self.assertNotIn("<form", s1)
+        self.assertIn("No new connections ✓", self.step(body, 2))
+        self.assertIn("No jobs yet — click Start today", self.step(body, 3))
+        self.assertIn("No people for today ✓", self.step(body, 4))
 
     def test_start_today_with_failing_gmail(self):
         ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
@@ -562,10 +563,10 @@ class TodaySteps(WebBase):
         self.assertIn("Gmail+check+failed%3A+OSError", r.headers["location"])
         self.assertEqual(picked, [self.DAY])
         body = c.get("/today").text
-        for n in range(1, 6):
+        for n in range(1, 5):
             self.assertIn(f'id="step-{n}"', body)
-        self.assertIn("Gmail check failed: OSError", self.step(body, 2))
-        self.assertNotIn("down", self.step(body, 2))
+        self.assertIn("Gmail check failed: OSError", self.step(body, 1))
+        self.assertNotIn("down", self.step(body, 1))
 
     def test_start_today_rundown_error_is_a_line(self):
         def boom(conn, day):
@@ -586,15 +587,15 @@ class TodaySteps(WebBase):
         self.conn.commit()
         body = self.client_with().get("/today").text
         self.assertEqual(body.count("Zed Unique"), 1)
-        self.assertIn("Zed Unique", self.step(body, 3))
+        self.assertIn("Zed Unique", self.step(body, 2))
 
     def test_copy_button_present(self):
         pid = self.connected("Cora Copy")
-        s3 = self.step(self.client_with().get("/today").text, 3)
-        self.assertIn(f'data-copy="msg-{pid}"', s3)
-        self.assertIn(f'id="msg-{pid}"', s3)
-        self.assertIn("navigator.clipboard.writeText", s3)
-        self.assertIn("✓ I sent it on LinkedIn", s3)
+        s2 = self.step(self.client_with().get("/today").text, 2)
+        self.assertIn(f'data-copy="msg-{pid}"', s2)
+        self.assertIn(f'id="msg-{pid}"', s2)
+        self.assertIn("navigator.clipboard.writeText", s2)
+        self.assertIn("✓ I sent it on LinkedIn", s2)
 
     def test_reply_row_and_buttons(self):
         from jobsearch.agents import replies
@@ -603,24 +604,24 @@ class TodaySteps(WebBase):
         self.conn.execute("UPDATE reply_hits SET source='gmail'")
         self.conn.commit()
         c = self.client_with()
-        s2 = self.step(c.get("/today").text, 2)
-        self.assertIn("Ann Example", s2)
-        self.assertIn("replied by email", s2)
-        self.assertIn("https://mail.google.com/mail/u/0/#search/from%3Aann%40example.org", s2)
+        s1 = self.step(c.get("/today").text, 1)
+        self.assertIn("Ann Example", s1)
+        self.assertIn("replied by email", s1)
+        self.assertIn("https://mail.google.com/mail/u/0/#search/from%3Aann%40example.org", s1)
         hit = replies.open_hits(self.conn)[0]["id"]
         r = c.post(f"/replies/{hit}/answered")
-        self.assertEqual(r.headers["location"], "/today#step-2")
+        self.assertEqual(r.headers["location"], "/today#step-1")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type='replied'").fetchone()[0], 1)
-        s2 = self.step(c.get("/today").text, 2)
-        self.assertIn("No replies waiting ✓", s2)
-        self.assertIn("Done today (1)", s2)
+        s1 = self.step(c.get("/today").text, 1)
+        self.assertIn("No replies waiting ✓", s1)
+        self.assertIn("Done today (1)", s1)
 
     def test_dismiss_route(self):
         from jobsearch.agents import replies
         ann = tracker.upsert_person(self.conn, "Ann Example", self.org_a, email="ann@example.org")
         replies.add_manual(self.conn, ann, self.DAY)
         r = self.client_with().post(f"/replies/{replies.open_hits(self.conn)[0]['id']}/dismiss")
-        self.assertEqual(r.headers["location"], "/today#step-2")
+        self.assertEqual(r.headers["location"], "/today#step-1")
         self.assertEqual(replies.open_hits(self.conn), [])
 
     def test_they_replied_button_on_status(self):
@@ -630,9 +631,9 @@ class TodaySteps(WebBase):
         self.assertIn(f'action="/people/{pid}/replied"', c.get(f"/people/{pid}").text)
         r = c.post(f"/people/{pid}/replied")
         self.assertTrue(r.headers["location"].startswith("/status?"))
-        self.assertIn("next=%2Ftoday%23step-2", r.headers["location"])        # item 8: onward link to Today
+        self.assertIn("next=%2Ftoday%23step-1", r.headers["location"])        # item 8: onward link to Today
         self.assertIn("nextlabel=Open+Today", r.headers["location"])
-        self.assertIn("Tess Tracker", self.step(c.get("/today").text, 2))
+        self.assertIn("Tess Tracker", self.step(c.get("/today").text, 1))
 
     def test_start_today_people_error_is_a_line(self):
         from jobsearch.agents import people
@@ -671,11 +672,11 @@ class TodaySteps(WebBase):
         self.assertNotIn('action="/today/check"', c.get("/today").text)    # before Start today: that button covers it
         c.post("/today/start")
         picks = self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0]
-        self.assertIn('action="/today/check"', self.step(c.get("/today").text, 2))
+        self.assertIn('action="/today/check"', self.step(c.get("/today").text, 1))
         self.conn.execute("DELETE FROM reply_hits")
         self.conn.commit()
         r = c.post("/today/check")
-        self.assertEqual(r.headers["location"], "/today#step-2")
+        self.assertEqual(r.headers["location"], "/today#step-1")
         self.assertEqual(len(accepted), 2)
         self.assertEqual(picked, [self.DAY])                                # no new job pick
         self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0], picks)
@@ -689,7 +690,7 @@ class TodaySteps(WebBase):
         tracker.record_event(self.conn, "sent", person_id=ann, at=date(2027, 1, 1))
         self.conn.commit()
         r = self.client_with(scan=boom).post("/today/check")
-        self.assertTrue(r.headers["location"].endswith("#step-2"))
+        self.assertTrue(r.headers["location"].endswith("#step-1"))
         self.assertIn("Gmail+check+failed%3A+OSError", r.headers["location"])
 
     def test_copy_shows_only_message_body(self):
@@ -698,29 +699,29 @@ class TodaySteps(WebBase):
                  "CHECK FIRST: confirm the lab name\nNOTE: shared Brown line\nTo: https://www.linkedin.com/in/x\n"
                  + "-" * 60 + "\nHello Cora,\n\nThanks for connecting.\n")
         pid = self.connected("Cora Copy", draft)
-        s3 = self.step(self.client_with().get("/today").text, 3)
-        area = s3[s3.index(f'id="msg-{pid}">') + len(f'id="msg-{pid}">'):]
+        s2 = self.step(self.client_with().get("/today").text, 2)
+        area = s2[s2.index(f'id="msg-{pid}">') + len(f'id="msg-{pid}">'):]
         area = area[:area.index("</textarea>")]
         self.assertEqual(area.strip(), "Hello Cora,\n\nThanks for connecting.")
-        self.assertNotIn("=== DRAFT", s3)
-        self.assertNotIn("NOTE: shared", s3)
-        self.assertIn('class="warn">CHECK FIRST: confirm the lab name', s3)
-        self.assertLess(s3.index("CHECK FIRST"), s3.index(f'id="msg-{pid}"'))
+        self.assertNotIn("=== DRAFT", s2)
+        self.assertNotIn("NOTE: shared", s2)
+        self.assertIn('class="warn">CHECK FIRST: confirm the lab name', s2)
+        self.assertLess(s2.index("CHECK FIRST"), s2.index(f'id="msg-{pid}"'))
 
     def test_go_passes_target_step(self):
         from jobsearch.web.app import _go
-        loc = _go("/today", "step-4", "hello").headers["location"]
-        self.assertIn("at=step-4", loc)
-        self.assertNotIn("at=", _go("/today", "step-4").headers["location"])      # no message: no target
+        loc = _go("/today", "step-3", "hello").headers["location"]
+        self.assertIn("at=step-3", loc)
+        self.assertNotIn("at=", _go("/today", "step-3").headers["location"])      # no message: no target
 
     def test_message_renders_in_target_step(self):
-        body = self.client_with().get("/today?msg=Zebra+42&next=/scout&nextlabel=Open+jobs&at=step-4").text
+        body = self.client_with().get("/today?msg=Zebra+42&next=/scout&nextlabel=Open+jobs&at=step-3").text
         self.assertEqual(body.count("Zebra 42"), 1)
-        s4 = self.step(body, 4)
-        self.assertIn('Zebra 42 <a href="/scout">Open jobs</a>', s4)
-        self.assertLess(s4.index("Zebra 42"), s4.index("Jobs ("))        # top of the section
+        s3 = self.step(body, 3)
+        self.assertIn('Zebra 42 <a href="/scout">Open jobs</a>', s3)
+        self.assertLess(s3.index("Zebra 42"), s3.index("Jobs ("))        # top of the section
         # Other pages keep the top banner.
-        self.assertIn("Zebra 42", self.client_with().get("/status?msg=Zebra+42&at=step-4").text)
+        self.assertIn("Zebra 42", self.client_with().get("/status?msg=Zebra+42&at=step-3").text)
 
     def test_unknown_target_falls_back_to_top(self):
         body = self.client_with().get("/today?msg=Zebra+42&at=job-9999").text
@@ -740,30 +741,30 @@ class TodaySteps(WebBase):
         """Item 5: a LinkedIn pick whose request is sent is done on Today (Done fold), not open or counted."""
         self._pick("Rhea Requested", self.DAY.isoformat(), li_request_at=self.DAY.isoformat())
         self._pick("Opal Open", self.DAY.isoformat())
-        s5 = self.step(self.client_with().get("/today").text, 5)
-        self.assertIn("People (1)", s5)
-        done = s5[s5.index("Done today"):]
+        s4 = self.step(self.client_with().get("/today").text, 4)
+        self.assertIn("People (1)", s4)
+        done = s4[s4.index("Done today"):]
         self.assertIn("Rhea Requested", done)
-        self.assertNotIn("Rhea Requested", s5[:s5.index("Done today")])
-        self.assertIn("Opal Open", s5[:s5.index("Done today")])
+        self.assertNotIn("Rhea Requested", s4[:s4.index("Done today")])
+        self.assertIn("Opal Open", s4[:s4.index("Done today")])
 
     def test_requested_earlier_pick_leaves_still_open(self):
         self._pick("Ezra Earlier", "2027-01-02", li_request_at="2027-01-02")
-        s5 = self.step(self.client_with().get("/today").text, 5)
-        self.assertNotIn("Still open from earlier", s5)
-        self.assertIn("People (0)", s5)
+        s4 = self.step(self.client_with().get("/today").text, 4)
+        self.assertNotIn("Still open from earlier", s4)
+        self.assertIn("People (0)", s4)
 
-    def test_job_list_failure_shows_in_step4_with_start_again(self):
-        """Item 6: the job list failure is a line in step 4 and Start today comes back."""
+    def test_job_list_failure_shows_in_step3_with_start_again(self):
+        """Item 6: the job list failure is a line in step 3 and Start today comes back."""
         def boom(conn, day):
             raise ValueError("bad profile")
         c = self.client_with(pick=boom)
         c.post("/today/start")
         body = c.get("/today").text
-        self.assertIn("Job list failed: ValueError", self.step(body, 4))
+        self.assertIn("Job list failed: ValueError", self.step(body, 3))
         self.assertIn('action="/today/start"', body)
 
-    def test_people_list_failure_shows_in_step5_with_start_again(self):
+    def test_people_list_failure_shows_in_step4_with_start_again(self):
         from jobsearch.agents import people
         c = self.client_with()
         with mock.patch.object(people, "make_today", side_effect=RuntimeError("boom")):
@@ -772,7 +773,7 @@ class TodaySteps(WebBase):
                           "VALUES (?, 'summer', 'target', ?)", (self.opp, self.DAY.isoformat()))
         self.conn.commit()                                      # jobs were made: only the failure brings Start back
         body = c.get("/today").text
-        self.assertIn("People list failed: RuntimeError", self.step(body, 5))
+        self.assertIn("People list failed: RuntimeError", self.step(body, 4))
         self.assertIn('action="/today/start"', body)
 
     def test_start_button_hidden_after_clean_start(self):
@@ -786,14 +787,14 @@ class TodaySteps(WebBase):
                                  "VALUES (?, 'summer', 'target', ?)", (self.opp, self.DAY.isoformat())).lastrowid
         self.conn.commit()
         c = self.client_with()
-        s4 = self.step(c.get("/today").text, 4)
-        self.assertIn("Jobs (1 today)", s4)
-        self.assertIn("4a Decide", s4)
-        self.assertIn("The app doesn't apply for you here.", s4)
+        s3 = self.step(c.get("/today").text, 3)
+        self.assertIn("Jobs (1 today)", s3)
+        self.assertIn("3a Decide", s3)
+        self.assertIn("You always press Submit.", s3)
         c.post(f"/today/job/{item}/skip")
-        s4 = self.step(c.get("/today").text, 4)
-        self.assertIn("Done today (1)", s4)
-        self.assertNotIn(f"/today/job/{item}/approve", s4)
+        s3 = self.step(c.get("/today").text, 3)
+        self.assertIn("Done today (1)", s3)
+        self.assertNotIn(f"/today/job/{item}/approve", s3)
 
 
 if __name__ == "__main__":

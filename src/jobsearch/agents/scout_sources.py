@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 from . import scout
-from .scout_fetch import Blocked, FetchError, Posting, fetch_posting, is_linkedin, normalize_url
+from .scout_fetch import Blocked, FetchError, Posting, fetch_posting, html_to_text, is_linkedin, normalize_url
 from .. import tracker
 
 FETCH_LIMIT = 40          # posting pages fetched per run; later runs fill in the rest
@@ -271,6 +271,24 @@ def parse_yc_jobs(page_html: str) -> list[Posting]:
     return out
 
 
+def fetch_arbeitnow(fetcher, url: str, src: dict, cfg: dict) -> list[Posting]:
+    """Arbeitnow's free public job API (mostly Germany, newest first): jobs in src["place"] that can fit,
+    from at most src["pages"] pages."""
+    from .boards import fits
+    out = []
+    for page in range(1, int(src.get("pages", 1)) + 1):
+        d = fetcher.get_json(f"{url}?page={page}")
+        for j in d["data"]:
+            lst = fits(j.get("title") or "", cfg)
+            if lst and src["place"] in (j.get("location") or "").lower():
+                out.append(Posting(org=(j.get("company_name") or "").strip(), title=j["title"].strip(), location=j["location"],
+                                   text=html_to_text(html.unescape(j.get("description") or "")), url=j["url"],
+                                   source="list", lists_hint=lst, posted=_iso(j.get("created_at"))))
+        if not (d.get("links") or {}).get("next"):
+            break
+    return out
+
+
 def keep_row(p: Posting, src: dict, cfg: dict, big_tech: list[str]) -> bool:
     """Which rows to save. Long-list rows: all. Summer rows: a track/research/NGO title, or a generic
     engineering title from a big_tech org or a source marked allow_generic."""
@@ -305,6 +323,8 @@ def import_lists(conn: sqlite3.Connection, fetcher, sources: list[dict], cfg: di
                 rows = parse_simplify_json(fetcher.get_json(src["url"]), lists)
             elif fmt == "80k_algolia":
                 rows = fetch_80k(fetcher, src["url"], src)
+            elif fmt == "arbeitnow_api":
+                rows = fetch_arbeitnow(fetcher, src["url"], src, cfg)
             elif fmt == "yc_jobs":
                 rows = parse_yc_jobs(fetcher.get_text(src["url"]))
             elif fmt == "reliefweb_rss":

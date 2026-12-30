@@ -104,6 +104,8 @@ def main(argv=None) -> int:
     p.add_argument("--limit", type=int, help=f"how many pages to fetch (default {scout_sources_limit()})")
     p = ssub.add_parser("reclassify", help="re-decide summer/long for ReliefWeb and 80,000 Hours rows")
     p.add_argument("--dry-run", action="store_true", help="show the changes, save nothing")
+    p = ssub.add_parser("follow", help="flag companies: find their job boards, save the jobs that fit")
+    p.add_argument("companies", nargs="+", metavar="COMPANY", help="a name, website or job page link")
     p = ssub.add_parser("watch", help="check watched program pages for changes")
     p.add_argument("--add", metavar="URL", help="add a page to data/watch.yaml"); p.add_argument("--name")
     p = ssub.add_parser("h1b-update", help="load USCIS H-1B Employer Data Hub counts")
@@ -224,10 +226,11 @@ def main(argv=None) -> int:
         return _people(conn, a)
     elif a.cmd == "serve":
         import uvicorn
-        from .agents import network_label, spotter
+        from .agents import boards, network_label, spotter
         from .web.app import create_app
         # Bound to localhost only: this app holds personal data and has no login.
-        uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run, labeler=network_label.run),
+        uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run, labeler=network_label.run,
+                               board_check=boards.daily),
                     host="127.0.0.1", port=a.port)
     return 0
 
@@ -594,6 +597,9 @@ def _scout(conn, a) -> int:
             return 0
         if not dry:
             _alerts(conn, cfg, postings_dir, dry_run=False, days=14, profile=profile)   # a problem prints one line; refresh goes on
+            from .agents import boards
+            n = boards.refresh(conn, scout_fetch.Fetcher(), cfg=cfg, postings_dir=postings_dir)
+            print(f"flagged companies: {n} new job(s)")
             _fetch_text(conn, scout_sources, scout_fetch, cfg, postings_dir, None, profile)
         print()
         return _check_watch(conn, cfg, watch_path)
@@ -610,6 +616,18 @@ def _scout(conn, a) -> int:
         for i, old, new in changes:
             print(f"#{i}: {old} -> {new}")
         print(f"{len(changes)} row(s) {'would change' if a.dry_run else 'changed'}.")
+        return 0
+
+    if a.scout_cmd == "follow":
+        from .agents import boards
+        web = scout_fetch.Fetcher()
+        for text in a.companies:
+            try:
+                r = boards.flag(conn, text, web, cfg=cfg, postings_dir=postings_dir)
+            except ValueError as e:
+                print(f"{text}: {e}")
+                continue
+            print(f"{r.name[:28]:<28} {r.site or 'no job board':<12} open {r.open:>4}  added {r.added:>3}  {r.places[:60]}")
         return 0
 
     if a.scout_cmd == "watch":

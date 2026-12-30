@@ -1,4 +1,4 @@
-"""Replies for Today step 2 (UI part 1): people who wrote back after she emailed them.
+"""Replies for Today step 1 (UI part 1): people who wrote back after she emailed them.
 
 scan() looks in Gmail (read-only IMAP: EXAMINE + SEARCH) for mail from everyone she emailed, since her last
 email to them, and keeps one reply_hits row per reply found. A row stays on Today until she clicks
@@ -113,7 +113,7 @@ def answered(conn: sqlite3.Connection, hit_id: int, day: date) -> None:
 
 
 def close_after_send(conn: sqlite3.Connection, person_id: int, day: date) -> None:
-    """She wrote to them again through the app ("Approve & send"): their open hit leaves step 2.
+    """She wrote to them again through the app ("Approve & send"): their open hit leaves step 1.
     No event here: the send already logged 'sent', and a 'replied' now would close the new follow-up."""
     conn.execute("UPDATE reply_hits SET answered_at = ? WHERE person_id = ? AND answered_at IS NULL "
                  "AND dismissed_at IS NULL", (day.isoformat(), person_id))

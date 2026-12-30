@@ -156,6 +156,17 @@ class ScoreTests(unittest.TestCase):
         self.assertGreater(s, 0)
         self.assertTrue(parts["no_text"])
 
+    def test_title_from_another_field_counts_half(self):
+        """Robotics words in the text don't make a data-labelling or lab-bench job a match."""
+        text = "Join our robotics lab. Computer vision and perception research."
+        for lst in ("summer", "long"):
+            fits, _ = self.score(post(title="Robotics Engineer", text=text), lst)
+            for t in ("Robotics Data Annotator", "Robot Operator", "Robotics Engineer, Microbiology", "Robotics Technician"):
+                s, parts = self.score(post(title=t, text=text), lst)
+                self.assertAlmostEqual(s, fits / 2, delta=0.11, msg=t)
+                self.assertTrue(parts["off_field"]["words"], t)
+        self.assertIsNone(self.score(post(title="Robotics Engineer", text="Work with operators and technicians."), "long")[1]["off_field"])
+
     def test_zero_weights(self):
         prof = copy.deepcopy(PROFILE)
         prof["weights"]["summer"] = {k: 0.0 for k in prof["weights"]["summer"]}

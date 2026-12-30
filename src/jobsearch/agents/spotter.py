@@ -213,7 +213,7 @@ def sort_mail(msg, kn: dict, own: set[str]) -> dict | None:
     elif not bulk and rejected and re.search(r"\byour application\b|\bbewerbung\b", text, _F):
         kind = "unsure"
     if kind is None and person and not bulk:
-        # A reply from the address she wrote to is already found by Today step 2 (agents/replies.py).
+        # A reply from the address she wrote to is already found by Today step 1 (agents/replies.py).
         kind = "followup" if _LATER.search(body) else "reply" if person["email"] != addr else None
     if kind is None:
         return None

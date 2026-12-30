@@ -396,6 +396,13 @@ def rule_score(p: dict, lst: str, profile: dict, cfg: dict, h1b_approvals: int |
             factor = float(profile.get("long_no_tech_factor", 0.6))
             score *= factor
             no_tech = {"factor": factor}
+    # A title from another field ("Robotics Data Annotator") counts half, however many track words the text has.
+    off_field = None
+    off = hits(title, _sig(cfg, "off_field"))
+    if off:
+        factor = float(profile.get("off_field_factor", 0.5))
+        score *= factor
+        off_field = {"factor": factor, "words": off}
     score = round(score, 1)
     parts = {
         "research": {"value": round(research, 2), "words": r_hits},
@@ -408,6 +415,7 @@ def rule_score(p: dict, lst: str, profile: dict, cfg: dict, h1b_approvals: int |
         "no_text": not body.strip(),
         "penalty": penalty,
         "no_tech": no_tech,
+        "off_field": off_field,
         "score": score,
     }
     return score, parts

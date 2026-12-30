@@ -6,16 +6,24 @@
   <a href="/jobs?list=summer" class="{{ 'on' if lst == 'summer' }}">Summer 2027</a>
   <a href="/jobs?list=long" class="{{ 'on' if lst == 'long' }}">Long-term</a>
 </p>
+<form method="post" action="/companies" onsubmit="this.querySelector('button').textContent = 'Looking… (up to 20 seconds)'">
+  <input name="company" size="40" maxlength="200" required placeholder="Company name, website or job page link">
+  <button>Find its jobs</button> <span class="muted">flags the company and checks it every day</span></form>
+{% if companies %}<details {{ 'open' if show == 'flagged' }}><summary>★ Flagged companies ({{ companies|length }})</summary>
+  {% for b in companies %}<div><a href="/jobs?list={{ lst }}&q={{ b.name|urlencode }}">{{ b.name }}</a>
+    <span class="muted">{% if not b.site %}no job board found{% else %}{{ b.open_jobs or 0 }} open, {{ b.saved }} saved{% endif %}{% if b.error %} · last check failed{% endif %}</span>
+    <form class="inline" method="post" action="/companies/{{ b.id }}/remove"><button>Remove</button></form></div>{% endfor %}
+</details>{% endif %}
 <form method="get" action="/jobs"><input type="hidden" name="list" value="{{ lst }}">
   <input name="q" value="{{ q }}" size="40" placeholder="Search title, company or place">
-  <select name="show">{% for v, label in (('', 'All'), ('applied', 'Applied'), ('ready', 'Ready to submit'), ('skipped', 'Skipped')) %}<option value="{{ v }}" {{ 'selected' if v == show }}>{{ label }}</option>{% endfor %}</select>
+  <select name="show">{% for v, label in (('', 'All'), ('applied', 'Applied'), ('ready', 'Ready to submit'), ('skipped', 'Skipped'), ('flagged', '★ Flagged companies')) %}<option value="{{ v }}" {{ 'selected' if v == show }}>{{ label }}</option>{% endfor %}</select>
   <button>Search</button></form>
 <p class="muted">{{ rows|length }} of {{ total }}, best fit first, jobs you may not be able to apply to last{% if total > rows|length %}. Search to find the rest{% endif %}</p>
 {% if rows %}<table>
   <tr><th>Fit</th><th>Job</th><th>Company</th><th>Place</th><th></th></tr>
   {% for r in rows %}
   <tr class="{{ 'skipped' if r.screen == 'skip' }}"><td>{{ '%.1f'|format(r.final) }}</td>
-    <td><a href="/jobs/{{ r.id }}">{{ r.title }}</a></td><td>{{ r.org or '-' }}</td><td>{{ r.location or '-' }}</td>
+    <td><a href="/jobs/{{ r.id }}">{{ r.title }}</a></td><td>{{ '★ ' if (r.org or '')|lower in starred }}{{ r.org or '-' }}</td><td>{{ r.location or '-' }}</td>
     <td>{% if state.get(r.id) %}<span class="status">{{ {'needs_you': 'needs you', 'shown': 'on Today'}.get(state[r.id], state[r.id]) }}</span>{% endif %}
       {% if r.screen == 'skip' %}<span class="muted">not a fit</span>{% elif cant[r.id] %}<span class="check">{{ cant[r.id]|join('; ') }}</span>{% elif r.screen == 'check' %}<span class="check">check: {{ r.screen_why }}</span>{% endif %}</td></tr>
   {% endfor %}

@@ -274,7 +274,7 @@ class TodayButtons(WebBase):
         self.conn.commit()
         c = self.make()
         page = c.get("/today").text
-        self.assertIn("5. People", page)
+        self.assertIn("4. People", page)
         self.assertIn("New people", page)
         self.assertNotIn("From Dive deeper", page)    # empty sub-groups collapse (no dive or chain picks here)
         self.assertNotIn("Follow-ups due", page)

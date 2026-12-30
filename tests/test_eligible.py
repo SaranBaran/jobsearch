@@ -54,6 +54,18 @@ class Term(unittest.TestCase):
                   "Start date: June 2027", "Expected graduation between Fall 2027 and Spring 2029.", "Start: May 2027"):
             self.assertEqual(warn(t), [], t)
 
+    def test_job_during_term(self):
+        """A working student is hired beside their studies, 15-20 hours a week: not a summer internship."""
+        for t in ("Working Student - Robot Learning", "Werkstudent (m/w/d) 3D", "Werkstudent:in Research",
+                  "Robotics Operator (20hrs / week)", "Research Assistant, 15-20 hours per week", "Data Analyst - Part-Time"):
+            self.assertEqual([w.split(":")[0] for w in warn("We study meshes.", title=t)], ["Not summer"], t)
+            self.assertEqual(warn("We study meshes.", title=t, lst="long"), [], t)
+
+    def test_summer_job_with_other_words(self):
+        for t in ("Working Student / Internship - Robot Models", "Research Intern (40 hours per week)", "Research Intern",
+                  "Working Student, Summer 2027"):
+            self.assertEqual(warn("We study meshes.", title=t), [], t)
+
     def test_long_list_has_no_season(self):
         self.assertEqual(warn("Start Date: February 2027", lst="long"), [])
 

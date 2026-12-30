@@ -115,7 +115,7 @@ class Benchmark(Base):
         self.assertEqual((got["kind"], got["person_id"]), ("reply", self.ann))
         got = self.look(mail("Ann Example <ann@lumenoptics.example>", "Re: Hi", "I am away. Please get back to me in February."))
         self.assertEqual((got["kind"], got["person_id"]), ("followup", self.ann))
-        # A plain reply from the address she wrote to is already found by Today step 2.
+        # A plain reply from the address she wrote to is already found by Today step 1.
         self.assertIsNone(self.look(mail("Ann Example <ann@lumenoptics.example>", "Re: Hi", "Nice to hear from you!")))
 
 
