@@ -42,7 +42,7 @@ class Flagged:
 
 def fits(title: str, cfg: dict) -> str | None:
     """The list a job belongs to ('summer' for student jobs, else 'long'), or None: not worth saving."""
-    if scout.hits(title, scout._scr(cfg, "senior_titles")):
+    if scout.hits(title, scout._scr(cfg, "senior_titles") + ["business developer"]):
         return None
     technical = scout.title_matches(title, cfg) or scout.hits(title, scout._sig(cfg, "generic"))
     if _STUDENT.search(title):
@@ -207,6 +207,12 @@ def refresh(conn: sqlite3.Connection, fetcher, *, cfg: dict, postings_dir: Path,
         conn.commit()
         added += _save(conn, b["name"], jobs, cfg, postings_dir)
     return added
+
+
+def toggle_first(conn: sqlite3.Connection, board_id: int) -> None:
+    """Put a company's jobs on top of Today and the Jobs list (a referral there), or stop doing so."""
+    conn.execute("UPDATE boards SET first = 1 - first WHERE id = ?", (board_id,))
+    conn.commit()
 
 
 def daily(conn: sqlite3.Connection) -> None:

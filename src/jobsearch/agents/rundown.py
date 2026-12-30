@@ -48,6 +48,7 @@ class Item:
     first_shown: str
     why: str | None = None          # the Why box text (typed or Auto-filled)
     why_source: str | None = None   # 'typed' | 'llm' | None
+    first: bool = False             # a company she put first (boards.first)
 
 
 def settings_from(profile: dict) -> dict:
@@ -278,7 +279,8 @@ def warnings_for(conn: sqlite3.Connection, it: Item, profile: dict, cfg: dict) -
                              it.list, profile, cfg)
 
 
-_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org "
+_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org, "
+           "EXISTS (SELECT 1 FROM boards b WHERE b.org_id = o.org_id AND b.first = 1) AS first "
            "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
            "LEFT JOIN organizations g ON g.id = o.org_id ")
 
@@ -289,7 +291,7 @@ def _item(r: sqlite3.Row, day: date) -> Item:
                 deadline=r["deadline"], due_days=_due_days(r["deadline"], day),
                 why_fit=r["why_fit"] or track_label(r["track"]),      # rows from before 013 have no stored line
                 packet_name=r["packet_name"], error=r["error"], first_shown=r["first_shown"],
-                why=r["why"], why_source=r["why_source"])
+                why=r["why"], why_source=r["why_source"], first=bool(r["first"]))
 
 
 def _stale(r: sqlite3.Row, day: date) -> bool:
@@ -301,7 +303,7 @@ def _stale(r: sqlite3.Row, day: date) -> bool:
 
 
 def _sorted(its: list[Item], day: date, window: int, scores: dict | None = None) -> list[Item]:
-    """Per list: due soon (by deadline) first, then carried-over rows (by deadline, none last, then current
+    """Per list: companies she put first, then due soon (by deadline) first, then carried-over rows (by deadline, none last, then current
     score; unscored last), then the rest in the order added."""
     scores = scores or {}
 
@@ -310,7 +312,7 @@ def _sorted(its: list[Item], day: date, window: int, scores: dict | None = None)
         carried = it.first_shown != day.isoformat()
         sc = scores.get((it.list, it.opportunity_id))
         rest = ((it.due_days is None, it.due_days or 0, sc is None, -(sc or 0)) if carried else (False, 0, False, 0))
-        return (LISTS.index(it.list), not soon, it.due_days if soon else 0, not carried, *rest, it.id)
+        return (LISTS.index(it.list), not it.first, not soon, it.due_days if soon else 0, not carried, *rest, it.id)
     return sorted(its, key=key)
 
 

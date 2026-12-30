@@ -12,6 +12,7 @@
 {% if companies %}<details {{ 'open' if show == 'flagged' }}><summary>★ Flagged companies ({{ companies|length }})</summary>
   {% for b in companies %}<div><a href="/jobs?list={{ lst }}&q={{ b.name|urlencode }}">{{ b.name }}</a>
     <span class="muted">{% if not b.site %}no job board found{% else %}{{ b.open_jobs or 0 }} open, {{ b.saved }} saved{% endif %}{% if b.error %} · last check failed{% endif %}</span>
+    <form class="inline" method="post" action="/companies/{{ b.id }}/first"><button>{{ '✓ First (undo)' if b.first else 'Put first' }}</button></form>
     <form class="inline" method="post" action="/companies/{{ b.id }}/remove"><button>Remove</button></form></div>{% endfor %}
 </details>{% endif %}
 <form method="get" action="/jobs"><input type="hidden" name="list" value="{{ lst }}">

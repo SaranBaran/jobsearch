@@ -423,6 +423,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 state[r["opportunity_id"]] = "applied"
             companies = boards.flagged(c)
             starred = {b["name"].lower() for b in companies}
+            first = {b["name"].lower() for b in companies if b["first"]}
+            rows = sorted(rows, key=lambda r: (r.org or "").lower() not in first)      # stable: best fit stays first
             if show == "flagged":
                 rows = [r for r in rows if (r.org or "").lower() in starred]
             elif show in ("applied", "ready", "skipped"):
@@ -459,6 +461,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _go("/jobs", q=r.name, list="summer" if n["summer"] or not n["long"] else "long",
                    msg=f"★ {r.name}: {r.open} open job{'' if r.open == 1 else 's'}{where}. Worth a look: {n['summer']} summer, "
                        f"{n['long']} long-term. The app checks it again every day. Wrong company? Remove it below.")
+
+    @app.post("/companies/{board_id}/first")
+    def company_first(board_id: int):
+        from ..agents import boards
+        c = conn()
+        try:
+            boards.toggle_first(c, board_id)
+        finally:
+            c.close()
+        return _go("/jobs", show="flagged")
 
     @app.post("/companies/{board_id}/remove")
     def unflag_company(board_id: int):

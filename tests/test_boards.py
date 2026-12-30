@@ -121,7 +121,8 @@ class Fits(unittest.TestCase):
         for t in ("Software Engineer", "Machine Learning Engineer", "Research Scientist", "Platform Engineer", "Engineering, Product"):
             self.assertEqual(lst(t), "long", t)
         for t in ("Senior Software Engineer", "Staff Research Scientist", "HR Intern", "Working Student Sales",
-                  "Account Executive", "Office Manager", "Sales Engineer"):
+                  "Account Executive", "Office Manager", "Sales Engineer",
+                  "Business Developer B2B"):
             self.assertIsNone(lst(t), t)
 
 
@@ -167,6 +168,23 @@ class Page(WebBase):
         bid = boards.flagged(self.conn)[0]["id"]
         c.post(f"/companies/{bid}/remove")
         self.assertEqual(boards.flagged(self.conn), [])
+
+    def test_put_first(self):
+        """A company she has a referral at: its jobs lead the Jobs list and Today, whatever their score."""
+        from jobsearch.agents import rundown
+        c = self.app(Site({ASHBY: ashby("Data Intern", location="Nowhere")}))
+        c.post("/companies", data={"company": "Tiny Robots"})
+        mine = self.conn.execute("SELECT id FROM opportunities WHERE title = 'Data Intern'").fetchone()[0]
+        self.conn.execute("UPDATE opportunities SET deadline = '2027-01-03' WHERE id = ?", (self.opp,))
+        rundown.add(self.conn, self.opp, DAY1), rundown.add(self.conn, mine, DAY1)
+        first = lambda path: "Data" if (p := c.get(path).text).index("Data Intern") < p.index("Research Intern") else "Research"
+        self.assertEqual((first("/jobs"), first("/today")), ("Research", "Research"))
+        bid = boards.flagged(self.conn)[0]["id"]
+        c.post(f"/companies/{bid}/first")
+        self.assertEqual((first("/jobs"), first("/today")), ("Data", "Data"))
+        self.assertIn("Put first by you", c.get("/today").text)
+        c.post(f"/companies/{bid}/first")                             # the same button undoes it
+        self.assertEqual(first("/today"), "Research")
 
     def test_linkedin_link(self):
         c = self.app(Site({}))

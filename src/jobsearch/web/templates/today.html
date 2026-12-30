@@ -49,6 +49,7 @@
 </div>
 {% endmacro %}
 {% macro job_head(it) %}
+  {% if it.first %}<span class="tag">★ Put first by you</span>{% endif %}
   <b>{{ it.title }}</b> · {{ it.org }}{% if it.location %} <span class="muted">· {{ it.location }}</span>{% endif %}
   {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
