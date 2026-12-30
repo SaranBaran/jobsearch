@@ -1,8 +1,9 @@
 """Stage 10, first half: fill in a Greenhouse or Ashby application form in a Chrome window, and stop there.
 
 The owner reads the form, completes what is left and presses Submit herself: nothing here clicks a submit button or
-presses Enter. Answers come only from data/answers.yaml (typed by the owner on /answers). Long-text questions,
-demographic questions and anything without a clear answer are left alone and outlined in orange.
+presses Enter. Answers come only from data/answers.yaml (typed by the owner on /answers). "Motivation" / "why us?"
+questions get the Why text the owner approved for that job on Today, and the page says to read it. Other long-text
+questions, demographic questions and anything without a clear answer are left alone and outlined in orange.
 """
 from __future__ import annotations
 
@@ -91,6 +92,19 @@ def answer_for(label: str, answers: dict[str, str], qs: list[dict] | None = None
     return found.pop() if len(found) == 1 else None
 
 
+_WHY = re.compile(r"(your )?motivation( letter| statement)?|what motivates you to (apply|join|work)\b.*"
+                  r"|why (do|would) you (want|like) to (work|join|apply|intern|be)\b.*|why are you (interested|applying)\b.*"
+                  r"|why (this|our) (role|job|position|internship|company|team)|why us")
+_WHY_ORG = re.compile(r"^\s*Why [A-Z]\w*(?: [A-Z]\w*){0,2}\s*\?")          # "Why Org A?"
+_MORE = re.compile(r"\b(and|also) (what|how|which|describe|tell|share|give|explain|list)\b|\?.*\w|\. \w")
+
+
+def asks_why(label: str) -> bool:
+    """Is this only "why this job / company"? A question that asks for something else too is the owner's."""
+    text = re.sub(r"[*✱]", "", label or "").strip()
+    return bool((_WHY.fullmatch(_norm(label or "")) or _WHY_ORG.match(text)) and not _MORE.search(text))
+
+
 # ---------------------------------------------------------------- the browser
 
 # Lists the form's questions and tags each control with data-js-field so it can be found again.
@@ -147,7 +161,7 @@ def _pick(page, el, answer: str) -> bool:
     return False
 
 
-def _fill_one(page, f: dict, answers: dict, files: dict[str, Path]) -> bool:
+def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str) -> bool:
     el = page.locator(f'[data-js-field="{f["n"]}"]')
     if f["kind"] == "file":
         lab = _norm(f["label"])
@@ -155,6 +169,11 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path]) -> bool:
         if path:
             el.set_input_files(str(path))
         return bool(path)
+    if why and f["kind"] in ("long", "text") and asks_why(f["label"]):
+        if 0 < (el.evaluate("e => e.maxLength") or 0) < len(why):
+            return False                       # too long for this box: never cut it
+        el.fill(why)
+        return True
     if f["kind"] in ("long", "choice"):
         return False
     answer = answer_for(f["label"], answers)
@@ -186,8 +205,8 @@ _HOLDS = """n => {
 }"""
 
 
-def fill(page, answers: dict, files: dict[str, Path]) -> dict:
-    """Fill what is certain on the open page. {'filled': [labels], 'left': [labels]}: only what the page still holds
+def fill(page, answers: dict, files: dict[str, Path], why: str = "") -> dict:
+    """Fill what is certain on the open page. {'filled', 'left', 'why' (got the Why text): [labels]}: only what the page still holds
     a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
     page.wait_for_selector("input[type=file]", state="attached", timeout=30_000)
     page.wait_for_timeout(1500)
@@ -199,7 +218,7 @@ def fill(page, answers: dict, files: dict[str, Path]) -> dict:
         tried = []
         for f in todo:
             try:
-                if _fill_one(page, f, answers, files):
+                if _fill_one(page, f, answers, files, why):
                     tried.append(f)
             except Exception:                  # noqa: BLE001 - one odd field must not stop the others
                 pass
@@ -217,10 +236,11 @@ def fill(page, answers: dict, files: dict[str, Path]) -> dict:
         page.evaluate("""n => { const b = document.querySelector(`[data-js-box="${n}"]`);
                                 if (b) b.style.outline = "3px solid orange"; }""", f["n"])
     name = lambda f: f["label"] or "(no label)"
-    return {"filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo]}
+    return {"filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo],
+            "why": [name(f) for f in fields if why and f["n"] in held and f["kind"] in ("long", "text") and asks_why(f["label"])]}
 
 
-def open_and_fill(url: str, answers: dict, files: dict[str, Path], report) -> None:
+def open_and_fill(url: str, answers: dict, files: dict[str, Path], report, why: str = "") -> None:
     """Open the form in a new Chrome window, fill it in, call report(result), and keep the window open until the owner
     closes it. Blocks, so run it in a thread."""
     from playwright.sync_api import Error, sync_playwright
@@ -232,7 +252,7 @@ def open_and_fill(url: str, answers: dict, files: dict[str, Path], report) -> No
         page = browser.new_page(no_viewport=True)
         try:
             page.goto(form_url(url), wait_until="domcontentloaded", timeout=60_000)
-            report(fill(page, answers, files))
+            report(fill(page, answers, files, why))
         except Error as e:
             raise FormError("Couldn't find the application form on the page (it may be closed).") from e
         try:

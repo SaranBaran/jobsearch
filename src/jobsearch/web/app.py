@@ -845,7 +845,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         here = f"job-{item_id}"
         c = conn()
         try:
-            r = c.execute("SELECT i.status, i.packet_name, o.url, o.posting_text FROM rundown_items i "
+            r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text FROM rundown_items i "
                           "JOIN opportunities o ON o.id = i.opportunity_id WHERE i.id = ?", (item_id,)).fetchone()
             if not r or r["status"] != "ready" or not r["packet_name"]:
                 return _go("/today", here, "The CV and letter must pass the review first.")
@@ -868,7 +868,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         def run():
             try:
                 (form_opener or formfill.open_and_fill)(r["url"], answers, files,
-                                                        lambda res: form_state.__setitem__(item_id, res))
+                                                        lambda res: form_state.__setitem__(item_id, res),
+                                                        why=(r["why"] or "").strip())
             except formfill.FormError as e:
                 form_state[item_id] = {"error": str(e)}
             except Exception as e:      # noqa: BLE001 - never leave the row saying "filling in"

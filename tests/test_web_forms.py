@@ -38,11 +38,12 @@ class Forms(WebBase):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
 
-        def opener(url, answers, files, report):
+        def opener(url, answers, files, report, why=""):
             self.opened.append((url, answers, files))
+            self.why = why
             if error:
                 raise error
-            report(result or {"filled": ["Name"], "left": ["Zebra essay"]})
+            report(result or {"filled": ["Name"], "left": ["Zebra essay"], "why": ["Motivation"]})
         self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1,
                               allowed_hosts=("testserver",), rundown_pick=lambda conn, d: [],
                               reply_scan=lambda wanted: set(), form_opener=opener)
@@ -63,6 +64,8 @@ class Forms(WebBase):
 
     def test_fill_opens_the_form_and_lists_what_is_left(self):
         formfill.save_answers({"full_name": "Alex Example"})
+        self.conn.execute("UPDATE rundown_items SET why = 'I like meshes.'")
+        self.conn.commit()
         c = self.forms_client()
         self.assertIn("Fill in the form", c.get("/today").text)
         self.assertEqual(self.click(c), f"/today#job-{self.item}")
@@ -71,6 +74,8 @@ class Forms(WebBase):
         self.assertEqual([files[k].parent.name for k in ("cv", "letter")], ["cvs", "covers"])
         page = c.get("/today").text
         self.assertIn("Zebra essay", page)
+        self.assertEqual(self.why, "I like meshes.")
+        self.assertIn("Your Why text went into: Motivation", page)
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")   # not "applied"
 
     def test_not_opened_when_a_rule_says_no(self):

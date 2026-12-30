@@ -105,7 +105,7 @@
 {% endfor %}
 {% if s3.rows %}
 <script>
-  // The only script on the site: copy a stored message to the clipboard (you paste it into LinkedIn yourself).
+  // Copy a stored message to the clipboard (you paste it into LinkedIn yourself).
   document.querySelectorAll("button[data-copy]").forEach(function (b) {
     b.addEventListener("click", function () {
       navigator.clipboard.writeText(document.getElementById(b.dataset.copy).value).then(function () {
@@ -149,7 +149,7 @@
 {% for it in mk %}
 <div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
-  {% if it.status == 'making' %}<div class="muted">Making CV + letter… (reload in a minute)</div>
+  {% if it.status == 'making' %}<div class="muted" data-wait="job-{{ it.id }}">Making CV + letter… (about 30 seconds, this page updates by itself)</div>
   {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
     <form class="inline" method="post" action="/today/job/{{ it.id }}/retry"><button>Try again</button></form>{% endif %}
 </div>
@@ -175,11 +175,12 @@
       <button>Remake</button></form>{% endif %}
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
-    {% if form.busy %}<p class="muted">Filling in the form in a new Chrome window… (reload in 20 seconds)</p>
+    {% if form.busy %}<p class="muted" data-wait="job-{{ it.id }}">Filling in the form in a new Chrome window… (this page updates by itself)</p>
     {% else %}<form method="post" action="/today/job/{{ it.id }}/fill"><button>Fill in the form</button>
       <span class="muted">opens Chrome; you check it and press Submit</span></form>{% endif %}
     {% if form.error %}<p class="warn">{{ form.error }}</p>{% endif %}
     {% if form.filled is defined %}<div class="ok">Filled in {{ form.filled|length }} answers. Check them in the Chrome window.</div>
+      {% if form.why %}<div>Your Why text went into: {{ form.why|join(', ') }}. Read it there before you submit.</div>{% endif %}
       {% if form.left %}<details open><summary>Left for you ({{ form.left|length }}, outlined in orange)</summary>
         <ul>{% for q in form.left %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}{% endif %}
   {% endif %}
@@ -210,4 +211,32 @@
   {% for x in s5.done %}{{ card(x) }}{% endfor %}
 </details>{% endif %}
 </section>
+<script>
+  // While something is being made (data-wait), look at this page again every 4 seconds. When it is done: reload,
+  // or, if she has typed something that isn't saved, only say so.
+  (function () {
+    if (!document.querySelector("[data-wait]")) return;
+    var timer = setInterval(function () {
+      fetch("/today").then(function (r) { return r.ok ? r.text() : Promise.reject(); }).then(function (html) {
+        var now = new DOMParser().parseFromString(html, "text/html");
+        document.querySelectorAll("[data-wait]").forEach(function (el) {
+          var id = el.dataset.wait;
+          if (now.querySelector('[data-wait="' + id + '"]')) return;
+          var typed = Array.from(document.querySelectorAll("textarea, input[type=email]")).some(function (t) {
+            return t.value !== t.defaultValue;
+          });
+          if (typed) {
+            el.textContent = "Done. Save what you typed, then reload this page.";
+            el.removeAttribute("data-wait");
+            if (!document.querySelector("[data-wait]")) clearInterval(timer);
+          } else {
+            clearInterval(timer);
+            history.replaceState(null, "", "/today#" + id);
+            location.reload();
+          }
+        });
+      }).catch(function () {});               // the app is restarting: try again in 4 seconds
+    }, 4000);
+  })();
+</script>
 {% endblock %}

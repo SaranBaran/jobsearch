@@ -430,7 +430,9 @@ class TodayJobs(WebBase):
     def test_making_row_says_reload(self):
         c = self.client_with(lambda item_id: self.started.append(item_id))      # never finishes
         c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
-        self.assertIn("Making CV + letter… (reload in a minute)", c.get("/today").text)
+        page = c.get("/today").text
+        self.assertIn("Making CV + letter… (about 30 seconds, this page updates by itself)", page)
+        self.assertIn("data-wait", page)                         # what the page's script watches
 
     def test_job_message_renders_inside_its_row(self):
         """Item 2: a message aimed at job-N shows inside that job's row, not at the top of the page."""
