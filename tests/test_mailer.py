@@ -120,6 +120,18 @@ class SendTests(MailerBase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM sends").fetchone()[0], 1)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM events WHERE type='sent'").fetchone()[0], 1)
 
+    def test_attachments_go_along_and_a_missing_one_stops_the_send(self):
+        cv = self.d / "cv.pdf"
+        cv.write_bytes(b"%PDF-1")
+        p = self.make_draft()
+        res, smtp = self.send(p, attachments=[cv, self.d / "gone.pdf"])
+        self.assert_refused(res, smtp, "attachment not found: gone.pdf")
+        res, smtp = self.send(p, attachments=[cv], signature_html="<b>Sam</b>")
+        self.assertTrue(res.sent, res.reason)
+        msg = smtp.sent[0]
+        self.assertEqual([(a.get_filename(), a.get_content_type(), a.get_content()) for a in msg.iter_attachments()], [("cv.pdf", "application/pdf", b"%PDF-1")])
+        self.assertIn("I read your paper.", msg.get_body(("plain",)).get_content())
+
     def test_edited_after_review_refuses(self):                          # Review Focus 2
         p = self.make_draft()
         p.write_text(p.read_text(encoding="utf-8") + "P.S. one more line\n", encoding="utf-8")

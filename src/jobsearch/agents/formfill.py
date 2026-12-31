@@ -134,12 +134,16 @@ def _question(label: str, answers: dict[str, str], qs: list[dict] | None = None)
             entry = q
     if not found and spare:
         found, entry = {answers.get(spare["id"])}, spare
+    if entry.get("all"):                       # when only one place can be chosen
+        entry = {**entry, "order": answers.get("location_order", ""), "job_location": answers.get("job_location", "")}
     return (found.pop(), entry) if len(found) == 1 else (None, {})
 
 
 def _label(f: dict) -> str:
     """A box called only "Phone" with "Yes - send me text messages" in it asks about messages."""
     label = str(f.get("label") or "")
+    if f.get("tel"):
+        return label if re.search(r"emergency|reference|extension|code|whatsapp|work|manager|parent", label, re.I) else "Phone"
     return f"{label} (sms)" if any(re.search(r"\b(sms|whatsapp|text messages)\b", str(o), re.I) for o in f.get("options") or []) else label
 
 
@@ -169,7 +173,7 @@ _SAME_COUNTRY = [{"united states", "united states of america", "usa", "us", "u.s
 
 def by_rule(q: dict) -> bool:
     """Is its option found by _matching, not only by the same words?"""
-    return q.get("id") == "availability" or any(q.get(k) for k in ("options", "number", "pick", "month", "country", "yesno", "levels", "decimal", "messages", "or_other", "months"))
+    return q.get("id") == "availability" or any(q.get(k) for k in ("options", "number", "pick", "month", "country", "yesno", "levels", "decimal", "messages", "or_other", "months", "all"))
 _DECLINE = ["i prefer not", "prefer not", "decline", "i decline", "i don't wish", "i do not wish", "i don't want", "i do not want"]
 
 
@@ -183,7 +187,8 @@ def _matching(q: dict, value: str, offered: list[str]) -> list[int]:
         return next(([i] for w in [_norm(value), *q["pick"]] for i in ok if _has(w, said[i])), ok[:1])
     if q.get("country"):
         names = next((c for c in _SAME_COUNTRY if _norm(value) in c), {_norm(value)})
-        return [i for i, o in enumerate(said) if o in names or names & {x.strip() for x in re.split(r"[()/]", o)}]
+        hits = [i for i, o in enumerate(said) if o in names or names & {x.strip() for x in re.split(r"[()/]", o)}]
+        return hits or [i for i, o in enumerate(said) if q.get("or_outside_eu") and re.match(r"(non-eu|outside (of )?(the )?eu)\b", o)]
     if q.get("month"):                         # "May 2030" is also "Spring 2030", or "2030" where only years are offered
         month, _, year = _norm(value).partition(" ")
         spring = month in ("march", "april", "may", "june")
@@ -216,7 +221,8 @@ def _in_range(n: int, option: str) -> bool:
 
 _WHY = re.compile(r"(your )?motivation( letter| statement)?|what motivates you to (apply|join|work)\b.*"
                   r"|why (do|would) you (want|like) to (work|join|apply|intern|be)\b.*|why are you (interested|applying)\b.*"
-                  r"|why (this|our) (role|job|position|internship|company|team)|why us")
+                  r"|why (this|our) (role|job|position|internship|company|team)|why us"
+                  r"|what interests you (about|in) (?!our work)[^?]*")
 _WHY_ORG = re.compile(r"^\s*Why [A-Z]\w*(?: [A-Z]\w*){0,2}\s*\?")          # "Why Org A?"
 _MORE = re.compile(r"\b(and|also) (what|how|which|describe|tell|share|give|explain|list)\b|\?.*\w|\. \w")
 
@@ -317,7 +323,7 @@ _SCAN = r"""() => {
     el.setAttribute("data-js-field", out.length); (box || el).setAttribute("data-js-box", out.length);
     const hint = box && box.querySelector(".ashby-application-form-question-description, [id$=-description]");
     const own = box && box.querySelector("label, legend");
-    out.push({n: out.length, label, kind, id: el.id || "", hint: text(hint),
+    out.push({n: out.length, label, kind, id: el.id || "", hint: text(hint), tel: el.type === "tel", number: el.type === "number",
       required: /[*✱]/.test(label) || /required/i.test((own && own.className) || "") || !!el.required || el.getAttribute("aria-required") === "true"
         || !!(box && box.querySelector("[required], [aria-required=true]")),
       options: box ? [...box.querySelectorAll("input[type=radio], input[type=checkbox]")].map(e => text(e.labels && e.labels[0])) : []});
@@ -331,7 +337,10 @@ _SCAN = r"""() => {
       const label = text(box.querySelector("label"));
       const yes = box.querySelector("button[data-option]");
       if (yes) { add(yes.parentElement, label, "yesno", box); continue; }
+      const tel = box.querySelector("input[type=tel]");           // may share its box with "Yes - send me text messages"
+      if (tel) add(tel, label, "text", tel);
       if (box.querySelector("input[type=radio], input[type=checkbox]")) { add(box, label, "choice", box); continue; }
+      if (tel) continue;
       const el = box.querySelector("input, textarea");
       if (el) add(el, label, box.querySelector(".react-datepicker-wrapper") ? "date" : kindOf(el), box);
     }
@@ -346,7 +355,11 @@ _SCAN = r"""() => {
     let label = text(el.labels && el.labels[0]);
     if (el.type === "file") label = {resume: "Resume", cover_letter: "Cover Letter"}[el.id]
       || text(box.querySelector("label:not(.visually-hidden), .label, legend"));
-    if (["radio", "checkbox"].includes(el.type)) { add(el, label, "choice", box); continue; }
+    if (["radio", "checkbox"].includes(el.type)) {            // the question is in the legend, each label is one answer
+      const group = el.closest("fieldset"), legend = group && text(group.querySelector("legend"));
+      if (legend) add(group, legend, "choice", box); else add(el, label, "choice", box);
+      continue;
+    }
     add(el, label, kindOf(el), box);
   }
   return out;
@@ -366,19 +379,19 @@ def _pick(page, el, answer: str) -> bool:
     """Choose the option that says the answer; close the list when there is none, or more than one."""
     el.click()
     el.fill(answer)
-    page.wait_for_timeout(700)
     for typed_city in (False, True):
         if typed_city:                         # some lists only know the city, typed key by key
             if "," not in answer:
                 break
             el.fill("")
             el.press_sequentially(answer.split(",")[0], delay=40)
-            page.wait_for_timeout(2500)
-        options = [(o, o.inner_text()) for o in page.locator("[role=option]:visible").all()]
-        hits = [o for o, t in options if _norm(t) == _norm(answer)] or [o for o, t in options if same_place(answer, t)]
-        if len(hits) == 1:
-            hits[0].click()
-            return True
+        for _ in range(3 if "," in answer and not typed_city else 10):     # long lists are searched on the site's server
+            page.wait_for_timeout(500)
+            options = [(o, o.inner_text()) for o in page.locator("[role=option]:visible").all()]
+            hits = [o for o, t in options if _norm(t) == _norm(answer)] or [o for o, t in options if same_place(answer, t)]
+            if len(hits) == 1:
+                hits[0].click()
+                return True
     el.fill("")
     page.keyboard.press("Escape")
     return False
@@ -404,9 +417,10 @@ def _choose_known(el, q: dict, answer: str) -> bool:
         picks = _matching(q, answer, names)
         picks = picks[:1] if boxes[0].get_attribute("type") == "radio" else picks
     elif q.get("all"):
-        if answer.lower() != "yes" or any(b.get_attribute("type") != "checkbox" for b in boxes):
+        if answer.lower() != "yes":
             return False
-        picks = [i for i, n in enumerate(names) if n and not re.match(r"(other|none|not)\b", _norm(n))]
+        one = any(b.get_attribute("type") != "checkbox" for b in boxes)
+        picks = _matching(q, answer, names) if one else [i for i, n in enumerate(names) if n and not re.match(r"(other|none|not)\b", _norm(n))]
     elif by_rule(q):
         hits = [_matching(q, v, names) for v in answer.split("; ")]
         picks = sorted({h[0] for h in hits}) if all(len(h) == 1 for h in hits) else []
@@ -437,6 +451,10 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
         return False
     if f["kind"] in ("text", "long") and answer and not says_enough(f["label"], answer):
         answer = None
+    if f.get("number"):
+        answer = formrules.as_number(f["label"], q, answer, answers)
+    elif f["kind"] == "text":
+        answer = formrules.in_words(q, answer, answers)
     if f["kind"] == "choice" and answer:
         return _choose_known(el, q, answer)
     if f["kind"] == "choice":

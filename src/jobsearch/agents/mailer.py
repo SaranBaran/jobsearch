@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import json
+import mimetypes
 import re
 import smtplib
 import sqlite3
@@ -86,7 +87,8 @@ def _html_body(body: str, signature_html: str) -> str:
 
 
 def build_message(draft_path: Path, sender: str, signature: str, *, signature_html: str = "",
-                  reply_to: list[str] | tuple = (), bcc: str = "", text: str | None = None) -> EmailMessage:
+                  reply_to: list[str] | tuple = (), bcc: str = "", text: str | None = None,
+                  attachments: list[Path] | tuple = ()) -> EmailMessage:
     """The email for a draft: To/Subject from its header, body = text below the rule, your signature at the end.
     signature_html: adds an HTML alternative (escaped body + this signature); the plain part is unchanged.
     reply_to / bcc: Reply-To and Bcc headers when given (smtplib sends to Bcc and drops that header).
@@ -107,6 +109,9 @@ def build_message(draft_path: Path, sender: str, signature: str, *, signature_ht
     msg.set_content(_with_signature(body, signature))
     if (signature_html or "").strip():
         msg.add_alternative(_html_body(body, signature_html), subtype="html")
+    for p in attachments:
+        kind, _, sub = (mimetypes.guess_type(p.name)[0] or "application/octet-stream").partition("/")
+        msg.add_attachment(p.read_bytes(), maintype=kind, subtype=sub, filename=p.name)
     return msg
 
 
@@ -147,12 +152,14 @@ def _mark_pick_sent(conn, draft: Path) -> None:
 def approve_and_send(conn, draft_path: Path, *, today: date, smtp_factory=None, password_fn=None,
                      sender: str | None = None, signature: str | None = None,
                      signature_html: str | None = None, reply_to: list[str] | None = None,
-                     bcc: str | None = None, expected_hash: str | None = None) -> SendResult:
+                     bcc: str | None = None, expected_hash: str | None = None,
+                     attachments: list[Path] | tuple = ()) -> SendResult:
     """Send ONE approved draft, after the owner's click. Any failed check: nothing is sent and the reason is returned.
     sender/signature default to gmail_address (data/scout.yaml) and email_signature (data/outreach.yaml);
     signature_html / reply_to / bcc default to data/outreach.yaml (email_signature_html file, reply_to, bcc).
     An invalid configured address or a missing signature file: nothing is sent.
     expected_hash: hash of the text the page showed her; if the file differs now, nothing is sent.
+    attachments: files that go along; when one is missing, nothing is sent.
     The file is read ONCE: the review check, the To: check and the message all use those same bytes."""
     import hashlib
     draft = Path(draft_path).resolve()
@@ -218,8 +225,11 @@ def approve_and_send(conn, draft_path: Path, *, today: date, smtp_factory=None, 
             except (OSError, UnicodeDecodeError):
                 return SendResult(False, "email_signature_html in data/outreach.yaml: file not readable, "
                                          "nothing sent")
+    attachments = [Path(p) for p in attachments]
+    if gone := [p.name for p in attachments if not p.is_file()]:
+        return SendResult(False, f"attachment not found: {', '.join(gone)}")
     msg = build_message(draft, sender, signature, signature_html=signature_html, reply_to=reply_to, bcc=bcc,
-                        text=text)
+                        text=text, attachments=attachments)
 
     # Claim this text first: the unique hash means a second, simultaneous click cannot send it again.
     try:

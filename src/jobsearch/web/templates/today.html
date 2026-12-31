@@ -89,7 +89,10 @@
 <section id="step-2" class="step">
 {{ note('step-2') }}<h2>2. New connections ({{ s2.rows|length }})</h2>
 {% for n in s2.notes %}<p class="warn">{{ n }}</p>{% endfor %}
-{% if not s2.rows and not s2.notes %}<p class="empty">No new connections ✓</p>{% endif %}
+{% if not s2.rows and not s2.notes and not s2.waiting %}<p class="empty">No new connections ✓</p>{% endif %}
+{% if s2.waiting %}<p class="muted">The app only knows from LinkedIn's emails, and those don't always come. Did one of these accept?</p>{% endif %}
+{% for p in s2.waiting %}<div>{{ p.name }} · request sent {{ p.li_request_at }}
+  <form class="inline" method="post" action="/people/{{ p.id }}/accepted"><button>They accepted</button></form></div>{% endfor %}
 {% for r in s2.rows %}
 <div class="pick" id="conn-{{ r.p.id }}"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
   {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>

@@ -74,6 +74,32 @@ class Cover(unittest.TestCase):
     def auto_why(self, reply, job=CV_JOB, **kw):
         return coverletter.auto_why(job, reply, facts_path=self.facts, base_path=self.base, **kw)
 
+    def test_how_long_a_title_was_held_stays_out_of_the_letter(self):
+        text = {"r": "Example Center, Lead (4 mnt) Coordinator (6 mnt) | Town | 2026", "b": "Built a site"}
+        self.assertEqual(coverletter.paragraph(coverletter.Block("r", ["b"], 1.0, []), 1, text), "As a Lead and Coordinator at Example Center, I built a site.")
+        text["r"] = "Example TV, Manager (1 yr 5 mnt) | Town | 2026"
+        self.assertTrue(coverletter.paragraph(coverletter.Block("r", ["b"], 1.0, []), 1, text).startswith("As a Manager at Example TV, "))
+
+    def test_letters_name_laidlaw_and_reach_out_messages_do_not(self):
+        """Owner decision 2026-12-31."""
+        from jobsearch.agents import outreach
+        role = "Example Archive, Laidlaw Scholar & Research Fellow (4 mnt) | Town | 2026"
+        self.assertEqual(coverletter.paragraph(coverletter.Block("x-role", ["b"], 1.0, []), 1, {"x-role": role, "b": "Built a site"}),
+                         "As a Laidlaw Scholar & Research Fellow at Example Archive, I built a site.")
+        self.assertEqual(outreach.frame("x-1", "Built a site", {"x-role": role}), "As a Research Fellow at Example Archive, I built a site.")
+        self.assertTrue(coverletter.usable_bullet("Wrote a technical report on the system as part of the Laidlaw program"))
+
+    def test_a_whole_letter_and_its_review_accept_the_shortened_title(self):
+        from jobsearch.agents import reviewer
+        self.facts.write_text(FACTS.replace("Example Vision Lab, Research Assistant |", "Example Vision Lab, Laidlaw Scholar & Research Assistant (4 mnt) |"), encoding="utf-8")
+        self.make(why="I like meshes.")
+        letter = " ".join(p.text for p in docx.Document(str(self.out)).paragraphs)
+        self.assertIn("As a Laidlaw Scholar & Research Assistant at Example Vision Lab, ", letter)
+        fact = "Example Vision Lab, Laidlaw Scholar & Research Assistant (4 mnt) | Exampletown, EX | 2026"
+        self.assertTrue(reviewer._fact_present("lab-role", fact, letter, "cover"))
+        self.assertFalse(reviewer._fact_present("lab-role", fact, letter, "cv"))                     # a CV shows the title as it is
+        self.assertFalse(reviewer._fact_present("lab-role", fact.replace("Research Assistant", "Lab Director"), letter, "cover"))
+
     def use_topics(self, topics):
         base = json.loads(json.dumps(BASE))
         base["sections"][1]["entries"][2]["topics"] = topics        # shop-role: the weakest word match

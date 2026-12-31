@@ -156,6 +156,12 @@ class Answers(unittest.TestCase):
                    "Why are you interested in this role? What is your biggest achievement?", "Why is the sky blue?", ""):
             self.assertFalse(ff.asks_why(no), no)
 
+    def test_interest_in_the_company_is_a_why_question(self):
+        for q in ("What interests you about Org A?", "What interests you about this internship, and why Org A?"):
+            self.assertTrue(ff.asks_why(q), q)
+        for q in ("What interests you about our work, and which paper would you improve?", "What interests you about this role? Give an example of a project."):
+            self.assertFalse(ff.asks_why(q), q)
+
     def test_save_and_load(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "answers.yaml"
@@ -412,6 +418,44 @@ class Fill(unittest.TestCase):
         form = "<form>" + ENTRY.format(label="Resume", control="""<input type="file" onchange="this.insertAdjacentHTML('afterend',
             '<p>' + this.files[0].name + '</p>'); this.value = ''">""") + "</form>"
         self.assertEqual(self.run_on(form, files={"cv": pdf, "letter": pdf})["filled"], ["Resume"])
+
+    def test_greenhouse_tick_boxes_are_read_under_their_question(self):
+        """The question is in the legend; each label is only one answer."""
+        group = lambda id, legend, names: f'<div class="field-wrapper"><fieldset class="checkbox" aria-required="true"><legend>{legend}<span>*</span></legend>' + "".join(
+            f'<div><input type="checkbox" required id="{id}_{i}" name="{id}[]"><label for="{id}_{i}">{n}</label></div>' for i, n in enumerate(names)) + "</fieldset></div>"
+        html = GREENHOUSE.replace('<button type="submit">', group("ai", "Do you consent to the use of an AI interview assistant to help with note-taking during your conversation?", ["Yes, I consent.", "No, I've updated my preference in the link below."])
+                                  + group("true", "By submitting this application, I affirm that all statements are accurate and truthful.", ["I agree"])
+                                  + group("odd", "Which of these do you like?", ["Tea", "Coffee"]) + '<button type="submit">')
+        with mock.patch.dict(ANSWERS, ai_notes="Yes", consent="Yes"):
+            r = self.run_on(html)
+        self.assertEqual(self.js("[ai_0, ai_1, true_0, odd_0, odd_1].map(e => e.checked)"), [True, False, True, False, False])
+        self.assertEqual([x for x in r["left"] if "like" in x], ["Which of these do you like?*"])
+
+    def test_phone_number_next_to_the_text_message_choices(self):
+        radio = lambda g, i, n: f'<label for="{g}{i}">{n}</label><input type="radio" name="{g}" id="{g}{i}">'
+        form = "<form>" + ENTRY.format(label="Phone", control='<input id="tel" type="tel" required>' + radio("sms", 1, "Yes - I consent to receiving SMS text messages") + radio("sms", 2, "No - I do not consent to receiving SMS text messages")) \
+            + ENTRY.format(label="Number", control='<input id="tel2" type="tel">') + ENTRY.format(label="Resume", control='<input type="file">') + "</form>"
+        with mock.patch.dict(ANSWERS, sms="Yes"):
+            r = self.run_on(form)
+        self.assertEqual(self.js("[tel.value, tel2.value, sms1.checked]"), ["+1 555 0100", "+1 555 0100", True])
+        self.assertEqual(r["left"], [])
+
+    def test_salary_box_that_only_takes_a_number(self):
+        form = "<form>" + ENTRY.format(label="What is your target annual salary (*gross*)?", control='<input id="pay" type="number">') \
+            + ENTRY.format(label="What are your salary expectations?", control='<input id="words">') + ENTRY.format(label="Resume", control='<input type="file">') + "</form>"
+        with mock.patch.dict(ANSWERS, salary="Open", salary_us="90000", salary_other="40000", job_country="other"):
+            self.run_on(form)
+        self.assertEqual(self.js("[pay.value, words.value]"), ["40000", "Open"])
+
+    def test_school_list_that_answers_slowly(self):
+        """The real list is searched on the site's server: the options can take a few seconds."""
+        slow = """<div class="field-wrapper"><label for="school--0">School*</label><input id="school--0" role="combobox" oninput="clearTimeout(window.t); if (this.value) window.t = setTimeout(() => {
+          sl.innerHTML = ''; for (const n of ['Example University', 'New Example University']) { const o = document.createElement('div'); o.setAttribute('role', 'option'); o.innerText = n;
+            o.onclick = () => { document.getElementById('school--0').dataset.chosen = n; sl.innerHTML = ''; }; sl.append(o); } }, 2200)"><div id="sl"></div></div>"""
+        with mock.patch.dict(ANSWERS, school="Example University"):
+            r = self.run_on(GREENHOUSE.replace('<button type="submit">', slow + '<button type="submit">'))
+        self.assertEqual(self.js("document.getElementById('school--0').dataset.chosen"), "Example University")
+        self.assertIn("School*", r["filled"])
 
     def test_a_page_that_wipes_its_fields_while_loading_is_filled_again(self):
         """The real Greenhouse page does this: its scripts reset the boxes shortly after they appear."""

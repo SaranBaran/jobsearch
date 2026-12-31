@@ -185,6 +185,67 @@ class Rules(unittest.TestCase):
         self.assertEqual(say("What is your GPA?", required=True), "3.92")
         self.assertIsNone(say("What was your high school GPA?", required=True))
 
+    def test_study_and_place_questions_from_new_forms(self):
+        more = {"start_date": "05/15/2030", "school_start_year": "2026", "school_start_month": "September", "graduation": "May 2030", "final_year": "Yes", "grad_student": "No", "python": "Yes",
+                "still_enrolled": "Yes", "school_country": "United States", "had_internship": "Yes", "in_person": "Yes", "all_locations": "Yes", "sponsorship": "Yes"}
+        now = "require immigration sponsorship by our company to maintain your employment eligibility (e.g., H-1B or any immigration work authorization)?"
+        self.check([("Start date year*", None, "2026"), ("Start date month", ["August", "September"], "September"), ("When is your earliest possible starting date?", None, "05/15/2030"),
+                    ("I'm a current student aiming to complete my degree in either Fall 2029 or Spring 2030.", YN, "Yes"), ("I'm a current student aiming to complete my degree in either Fall 2028 or Spring 2029.", YN, None),
+                    ("Are you currently enrolled in a graduate program (e.g., Master’s, PhD) or entering your final year of an undergraduate program?", YN, "Yes"),
+                    ("Are you proficient with Python coding?", YN, "Yes"), ("Will you remain enrolled as a student throughout the whole internship period?", YN, "Yes"),
+                    ("Where is your university based?", ["Austria", "United States"], "United States"),
+                    ("Where is your university based?", ["Austria", "Germany", "Non-EU/EFTA"], "Non-EU/EFTA"), ("Where is your university based?", ["Austria", "Germany"], None),
+                    ("Have you previously completed at least 1 internship or have relevant full-time experience?", YN, "Yes"),
+                    ("This role is in person SF, is that do-able?", YN, "Yes"), (f"Will you in the future {now}", YN, "Yes"),
+                    (f"Will you now {now}", YN, "No"), ("Will you now or in the future require sponsorship?", YN, "Yes"),
+                    ("What type of internship are you planning to do?", ["Mandatory", "Voluntary"], "Voluntary")],
+                   **more, sponsorship_now="No", internship_type="Voluntary")
+        self.assertIsNone(say(f"Will you now {now}", YN, **more))
+        self.assertEqual(say("Select all locations you would be open to being placed for an in-person internship", ["Town A", "Town B"], "choice", multi=True, **more), ["Town A", "Town B"])
+
+    def test_one_place_is_chosen_in_the_owners_order(self):
+        order = {"all_locations": "Yes", "location_order": "Boston; New York; West Coast; closest to Philadelphia"}
+        self.check([("Please indicate your preferred office location", ["Chicago", "New York", "Boston", "San Francisco"], "Boston"),
+                    ("What is your preferred work location?", ["Chicago", "NYC", "London"], "NYC"),
+                    ("Please select your top preferred location *", ["Austin, TX", "Chicago, IL", "Seattle, WA"], "Seattle, WA"),
+                    ("First Preferred Location", ["Paris", "London", "Zurich"], "London"),
+                    ("Which office is your preference?", ["Austin", "Washington, DC", "Chicago"], "Washington, DC"),
+                    ("Preferred location", ["Cambridge, UK", "New York"], "New York"),
+                    ("Preferred location", ["Remote", "Toronto", "Denver"], "Toronto"),
+                    ("Preferred location", ["Example Town", "Chicago"], None),                 # how far is that? the owner's
+                    ("Preferred location", ["Example Town", "Boston"], "Boston"),
+                    ("Second Preferred Location", ["Paris", "Boston"], None),
+                    ("Which office are you currently based in?", ["Boston", "Paris"], None)], **order)
+        self.assertEqual(say("Which office are you applying to?", ["London", "New York", "Either"], job_location="London, UK", **order), "London")   # the posting decides
+        self.assertEqual(say("Location preference", ["Chicago", "Boston"], "choice", multi=True, **order), ["Chicago", "Boston"])                    # tick all: every place
+        self.assertIsNone(say("Preferred location", ["Boston", "Chicago"], all_locations="Yes"))
+        self.assertIsNone(say("Preferred location", all_locations="Yes", location_order=order["location_order"]))                                   # a text box
+
+    def test_short_experience_questions(self):
+        mine = {"coding_agents": "Yes. I made a tool.", "ml_training": "Yes, a small model.", "python": "Yes"}
+        self.check([("Are you proficient with using coding agents for development (tool a, tool b, etc.)? Briefly describe your experience.", None, "Yes. I made a tool."),
+                    ("Have you trained ML models in PyTorch, Tensorflow, JAX, or similar? Briefly describe your experience.", None, "Yes, a small model."),
+                    ("Are you proficient with Python coding?", YN, "Yes"), ("Have you trained a team before?", None, None)], **mine)
+
+    def test_gpa_in_words_outside_the_us(self):
+        """3.92 is a bad mark on scales where 1 is best."""
+        g = "What is your current grade average (e.g. GPA or Notendurchschnitt)?"
+        self.assertEqual(say(g, required=True, job_country="other"), "3.92 out of 4.0 (US GPA)")
+        self.assertEqual(say(g, required=True, job_country="us"), "3.92")
+
+    def test_salary_as_a_number(self):
+        pay = {"salary": "Open", "salary_us": "90000", "salary_other": "40000"}
+        f = {"label": "What is your target annual salary?", "kind": "text", "number": True}
+        tell = lambda f, **more: ext.reply(f, {**A, **pay, **more}, learned={}, why="", project="", org="")
+        self.assertEqual(tell(f, job_country="us"), {"text": "90000"})
+        self.assertEqual(tell(f, job_country="other"), {"text": "40000"})
+        self.assertIsNone(tell(f, job_country=""))                                     # which country? then it is the owner's
+        self.assertEqual(tell({**f, "number": False}, job_country="us"), {"text": "Open"})
+        self.assertIsNone(tell({**f, "label": "What is your expected salary per hour?"}, job_country="us"))
+        self.assertEqual(tell({"label": "How many months can you work as an intern?", "kind": "text", "number": True}, months="3.5 months"), {"text": "3.5"})
+        self.assertEqual(tell({"label": "Number", "kind": "text", "tel": True}, phone="+1 555 0100"), {"text": "+1 555 0100"})
+        self.assertIsNone(tell({"label": "Emergency contact number", "kind": "text", "tel": True}, phone="+1 555 0100"))
+
     def test_where_the_transcript_is_kept(self):
         self.assertEqual(ff.transcript_path().name, "transcript.pdf")
 
@@ -209,7 +270,7 @@ class AboutTheJob(unittest.TestCase):
         return formrules.about_job(self.c, self.opp)
 
     def test_nobody_and_nothing(self):
-        self.assertEqual(self.facts(), {"job_country": "other", "applied_before": "No", "knows_someone": "No"})
+        self.assertEqual(self.facts(), {"job_country": "other", "job_location": "Berlin", "applied_before": "No", "knows_someone": "No"})
         self.person("Cold Message", relationship="LinkedIn")                 # wrote once, no answer: not someone she knows
         self.person("Org A", relationship="Other", status="replied")         # the place itself
         self.assertEqual(self.facts()["knows_someone"], "No")

@@ -140,6 +140,15 @@ class LinkedInRoutes(C2Base):
         self.assertEqual(self.conn.execute("SELECT li_accepted_at FROM people WHERE id=?", (self.ids["Rob"],)).fetchone()[0],
                          DAY1.isoformat())
 
+    def test_today_lists_who_has_not_accepted_yet(self):
+        """LinkedIn does not always email an acceptance, so the button is where new connections are."""
+        c = self.made()
+        linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1)
+        page = c.get("/today").text
+        step = page[page.index('id="step-2"'):page.index('id="step-3"')]
+        self.assertIn(f"/people/{self.ids['Rob']}/accepted", step)
+        self.assertNotIn("No new connections", step)
+
     def test_no_answer_after_21_days(self):
         c = self.made()
         linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1 - timedelta(days=30))

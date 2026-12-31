@@ -105,6 +105,7 @@ def paragraph(block: Block, n: int, text: dict[str, str], relate: str | None = N
         s = _clause(text[b], also=i > 0)
         if i == 0 and block.role:
             r = tailor.parse_role(text[block.role])
+            r["title"] = tailor.prose_title(r["title"])
             lead = f"As {_article(r['title'])} {r['title']} at {r['org']}, " if r["title"] else f"At {r['org']}, "
             s = lead + s
         sentences.append(s)
@@ -415,7 +416,7 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
     for blk in blocks:
         if blk.role:
             r = tailor.parse_role(text[blk.role])
-            if r["org"] not in full or r["title"] not in full:
+            if r["org"] not in full or tailor.prose_title(r["title"]) not in full:
                 raise CoverError(f"internal check failed: {blk.role} not verbatim in letter")
 
     # Checks (same lists as outreach).

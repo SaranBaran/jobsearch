@@ -19,8 +19,12 @@
 - {id: github, ask: GitHub link, match: [github]}
 - {id: website, ask: Website link, match: [home page, homepage, personal website, other website, other websites, portfolio], exact: [website, websites, website url, url, other link, other links, other url]}
 - {id: linkedin, ask: LinkedIn link, match: [linkedin], not: [hear, find]}
-- {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date, starting date], not: [end date, accept an offer]}
+- {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date, starting date], not: [end date, accept an offer, start date year, start date month]}
+- {id: school_start_year, ask: "Year you started at your university", exact: [start date year]}
+- {id: school_start_month, ask: "Month you started at your university", exact: [start date month]}
 - {id: availability, ask: "Availability to start, in words (May 15, 2027)", match: [notice period, availability to start, when can you start, when could you start, accept an offer + start]}
+- {id: coding_agents, long: true, ask: "Your experience with coding agents (AI tools that write code), in 3 to 5 sentences", match: [coding agents, coding agent, ai coding tools, ai coding assistants], not: [years, how many, rate, scale]}
+- {id: ml_training, long: true, ask: "ML models you trained, and with which framework, in 3 to 5 sentences", match: [trained + ml models, trained + machine learning models, trained + pytorch, experience + pytorch, experience + training + models], not: [years, how many, rate, scale]}
 - {id: project, long: true, ask: "Your biggest technical achievement, in your words (empty: the app uses one of your approved stories)"}
 - {id: heard, ask: "How did you hear about this job? (e.g. Company website)", match: [how did you hear, how did you first hear, where did you hear, how did you find out about, how did you find us, how did you learn about, how did you first learn about],
    pick: [alumni, networking, company website, career site, careers, career, website, job board, internet, online, linkedin, other],
@@ -30,7 +34,7 @@
 - {id: school, or_other: true, ask: University, match: [university are you currently, school are you currently, which college did you attend, current school name], exact: [school, university, current university, school or university, college or university, college/university, university name, school name]}
 - {id: graduation, month: true, ask: "Graduation, month and year (May 2030)", match: [graduation date, expected graduation, when + graduate, when + graduating], exact: [graduation, to (actual or expected)], not: [year, month, high school]}
 - {id: graduation_month, ask: Graduation month, exact: [graduation month, expected graduation month, end date month]}
-- {id: graduation_year, ask: Graduation year, match: [graduation year, year of graduation, year + graduate], exact: [end date year], not: [high school]}
+- {id: graduation_year, ask: Graduation year, match: [graduation year, year of graduation, year + graduate], exact: [end date year], not: [high school, final year]}
 - {id: citizenship, country: true, ask: Country of citizenship, match: [country of citizenship, countries of citizenship, citizenship country, nationality], exact: [citizenship, citizenships, country/region of citizenship], not: [status, second, dual, other, north korea]}
 - {id: company, ask: "Current company, for any job the next two don't fit", exact: [current company, current company name, current employer, current organization, current company/organization, current or most recent employer, current or most recent company, current/most recent employer, most recent employer]}
 - {id: company_rights, ask: "Current company, for human rights and investigation jobs"}
@@ -49,13 +53,22 @@
 - {id: full_time_years, decimal: true, ask: "Years of full-time work, without internships (0)", match: [full-time + experience + excluding internships, years + full-time + experience]}
 - {id: other_citizenship, yesno: true, ask: "Do you have, or did you have, another citizenship? (Yes / No)", match: [other + nationality, dual + nationality, dual + citizenship, other + citizenship, other + citizenships], not: [describe, ethnicity]}
 - {id: sanctioned_country, yesno: true, ask: "Are you a citizen or resident of Cuba, Iran, North Korea or Syria? (Yes / No)", match: [north korea + cuba]}
-- {id: grad_student, yesno: true, ask: "Are you in a master's or PhD program now? (Yes / No)", match: [enrolled + phd, currently on a phd, enrolled + graduate program], not: [when, status, or bachelor's]}
+- {id: grad_student, yesno: true, ask: "Are you in a master's or PhD program now? (Yes / No)", match: [enrolled + phd, currently on a phd, enrolled + graduate program], not: [when, status, or bachelor's, final year]}
+- {id: final_year, yesno: true, ask: "Entering or in the final year of your degree? (Yes / No)", match: [entering your final year]}
+- {id: still_enrolled, yesno: true, ask: "Still a student during the whole internship? (Yes / No)", match: [remain enrolled]}
+- {id: school_country, country: true, or_outside_eu: true, ask: Country of your university, match: [university based, university located]}
+- {id: had_internship, yesno: true, ask: "Done an internship before? (Yes / No)", match: [completed at least 1 internship, completed at least one internship]}
+- {id: python, yesno: true, ask: "Proficient in Python? (Yes / No)", match: [proficient + python, proficient in python]}
 - {id: cs_degree, yesno: true, ask: "Is your degree in computer science? (Yes / No)", match: [degree + computer science, pursuing + computer science], not: [phd program, phd programme, enrolled]}
 - {id: in_us, yesno: true, ask: "Are you living in the United States now? (Yes / No)", match: [currently located in the united states, currently based in the united states, currently reside + united states], not: [authorized, authorised, if you]}
 - {id: completed_level, ask: "Highest school finished", match: [highest completed + education, highest level of education completed], options: {High school: [high school]}}
 - {id: salary, ask: "Expected salary, in words", match: [salary expectation, salary expectations, compensation expectations, desired salary, expected salary, desired compensation, target + salary, annual gross salary], not: [align, current, previous]}
+- {id: salary_us, ask: "Expected yearly salary in the US, for boxes that only take a number (90000)"}
+- {id: salary_other, ask: "Expected yearly salary elsewhere, for boxes that only take a number (40000)"}
 - {id: salary_ok, yesno: true, ask: "Is the salary a posting names fine? (Yes / No)", match: [align + compensation, align + salary]}
 - {id: sponsorship, fallback: true, yesno: true, ask: "Do you need visa sponsorship, in any country? (Yes / No)", match: [sponsorship, sponsor, require a visa, need a visa], not: [authorized, authorised, authorization, right to work, eligible to work, permitted to work, without]}
+- {id: sponsorship_now, ask: "Do you need visa sponsorship right now? (Yes / No)"}
+- {id: internship_type, ask: "Mandatory or voluntary internship? (Mandatory / Voluntary)", match: [what type of internship, type of internship are you]}
 - {id: us_unrestricted, ask: "May you work in the United States without sponsorship or limits? (Yes / No)"}
 - {id: other_authorized, ask: "Are you already allowed to work in other countries? (Yes / No)"}
 - {id: consent, yesno: true, agree: true, required: true, ask: "Tick required boxes about privacy and true answers? (Yes / No)",
@@ -75,9 +88,10 @@
 - {id: uk_sponsorship, ask: "Would you need visa sponsorship in the United Kingdom? (Yes / No)", match: [require + sponsorship + united kingdom, require + sponsorship + uk], not: [without, not require, united states, u.s., usa, canada, europe, eu]}
 - {id: permit_details, long: true, ask: "Details about your US work permit, in a sentence", match: [work authorization + additional details, work authorization + provide details], not: [united kingdom, uk, canada, germany, europe, eu]}
 - {id: in_person, yesno: true, ask: "Willing to work in person and to relocate, anywhere? (Yes / No)",
-   match: [work in person, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating, open to relocation, willing to commute, able to relocate, hybrid, days per week + office, days a week + onsite, on-site, onsite, on site],
+   match: [work in person, in person + do-able, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating, open to relocation, willing to commute, able to relocate, hybrid, days per week + office, days a week + onsite, on-site, onsite, on site],
    not: [assistance, support, currently live, timeline, which office, which location, which of, authorized, authorised, legally, right to work, september, october, november, december, march, 6-month, 12-month]}
-- {id: all_locations, all: true, ask: "Tick every location a form offers? (Yes / No)", match: [which location, which locations, which location(s), which office, which offices, preferred locations], not: [currently, based, live]}
+- {id: all_locations, all: true, ask: "Tick every location a form offers? (Yes / No)", match: [which location, which locations, which location(s), which office, which offices, preferred location, preferred locations, preferred office, preferred work location, preferred office location, location preference, office preference, select all locations], not: [currently, based, live, second, third, previously, applying from]}
+- {id: location_order, ask: "When a form lets you pick only one place, your order (London; Paris; West Coast; closest to Chicago)"}
 # pick / avoid (heard): in a menu, the first of these words that is offered, else any option without an avoided word.
 # Personal questions: only ever the owner's own choice, from a menu. options: the menu, each with the ways forms spell it.
 # Every menu also has "Prefer not to answer". multi: more than one may be chosen. otherwise: used, in this order, when a form lacks the choice.

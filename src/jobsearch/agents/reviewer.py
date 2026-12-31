@@ -306,6 +306,8 @@ def _fact_present(fid: str, ftext: str, text: str, kind: str = "cv") -> bool:
     if fid.endswith("-role") or "|" in ftext:
         parts = tailor.parse_role(ftext)
         keys = ("org", "title") if kind == "cover" else ("org", "title", "loc", "dates", "sub")
+        if kind == "cover":
+            parts["title"] = tailor.prose_title(parts["title"])
         need = [parts[k] for k in keys if parts.get(k)]
     elif fid.startswith("edu-"):
         parts = tailor.parse_edu(ftext)

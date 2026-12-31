@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime
+from math import asin, cos, radians, sin, sqrt
 
 from ..config import settings
 
@@ -41,6 +42,21 @@ def _permit(label: str, answers: dict) -> str | None:
     return {"uk": "uk_authorized", "other": "other_authorized"}.get(place, "")
 
 
+def as_number(label: str, q: dict, answer: str | None, answers: dict) -> str | None:
+    """The answer for a box that only takes a number: the yearly salary for the job's country, or the number an answer starts with."""
+    if q.get("id") == "salary":
+        if re.search(r"\b(hour|hourly|day|daily|week|weekly|month|monthly)\b", label, re.I):
+            return None
+        return answers.get({"us": "salary_us", "other": "salary_other"}.get(answers.get("job_country", ""), ""))
+    m = re.match(r"\d+(\.\d+)?(?![\d/.-])", answer or "")
+    return m[0] if m else None
+
+
+def in_words(q: dict, answer: str | None, answers: dict) -> str | None:
+    """A US GPA names its scale abroad: in Germany 1 is the best grade."""
+    return f"{answer} out of 4.0 (US GPA)" if answer and q.get("id") == "gpa" and answers.get("job_country") == "other" else answer
+
+
 def job_country(location: str | None) -> str:
     """"us", "other", or "" when the job is in several countries or the place is not known."""
     from . import scout
@@ -55,6 +71,62 @@ def job_country(location: str | None) -> str:
         else:
             found.add("")
     return found.pop() if len(found) == 1 else ""
+
+
+# ---------------------------------------------------------------- which one place ("London; Paris; West Coast; closest to Chicago")
+
+_CITIES = {  # name in a form (a pattern): latitude, longitude
+    r"boston|cambridge, (ma|mass\w*)": (42.4, -71.1), r"providence": (41.8, -71.4), r"new york|nyc|manhattan|brooklyn": (40.7, -74.0),
+    r"new haven": (41.3, -72.9), r"jersey city|newark": (40.7, -74.1), r"princeton": (40.4, -74.7), r"philadelphia": (40.0, -75.2),
+    r"baltimore": (39.3, -76.6), r"washington,? d\.?c\b|arlington": (38.9, -77.0), r"pittsburgh": (40.4, -80.0), r"raleigh|durham": (35.8, -78.6),
+    r"atlanta": (33.7, -84.4), r"miami": (25.8, -80.2), r"detroit|ann arbor": (42.3, -83.4), r"chicago": (41.9, -87.6), r"nashville": (36.2, -86.8),
+    r"minneapolis": (45.0, -93.3), r"houston": (29.8, -95.4), r"dallas": (32.8, -96.8), r"austin": (30.3, -97.7), r"denver|boulder": (39.7, -105.0),
+    r"salt lake city": (40.8, -111.9), r"phoenix": (33.4, -112.1), r"montreal|montréal": (45.5, -73.6), r"toronto": (43.7, -79.4), r"vancouver": (49.3, -123.1),
+    r"dublin": (53.3, -6.3), r"edinburgh": (55.9, -3.2), r"bristol": (51.5, -2.6), r"london": (51.5, -0.1), r"cambridge, (uk|united kingdom|england)": (52.2, 0.1),
+    r"paris": (48.9, 2.4), r"brussels": (50.8, 4.4), r"amsterdam": (52.4, 4.9), r"geneva": (46.2, 6.1), r"lausanne": (46.5, 6.6), r"zurich|zürich": (47.4, 8.5),
+    r"zug": (47.2, 8.5), r"munich|münchen": (48.1, 11.6), r"berlin": (52.5, 13.4), r"copenhagen": (55.7, 12.6), r"stockholm": (59.3, 18.1), r"aarhus": (56.2, 10.2), r"wroclaw|wrocław": (51.1, 17.0), r"vienna": (48.2, 16.4),
+    r"madrid": (40.4, -3.7), r"barcelona": (41.4, 2.2), r"lisbon": (38.7, -9.1), r"rome": (41.9, 12.5), r"milan": (45.5, 9.2), r"budapest": (47.5, 19.0),
+    r"warsaw": (52.2, 21.0), r"tel aviv": (32.1, 34.8), r"dubai": (25.2, 55.3), r"bangalore|bengaluru": (13.0, 77.6), r"mumbai": (19.1, 72.9), r"singapore": (1.4, 103.8),
+    r"hong kong": (22.3, 114.2), r"seoul": (37.6, 127.0), r"tokyo": (35.7, 139.7), r"sydney": (-33.9, 151.2)}
+_WEST = {
+    r"san francisco|sf|bay area": (37.8, -122.4), r"oakland|berkeley": (37.8, -122.3), r"palo alto|menlo park|stanford": (37.4, -122.2), r"san mateo|redwood city|foster city": (37.5, -122.3),
+    r"mountain view|sunnyvale|cupertino|santa clara|san jose": (37.4, -122.0), r"los angeles|santa monica|el segundo|culver city": (34.0, -118.4), r"irvine": (33.7, -117.8),
+    r"san diego": (32.7, -117.2), r"portland(?!, (me|maine))": (45.5, -122.7), r"seattle|bellevue|redmond|kirkland": (47.6, -122.3)}
+
+
+def _place(option: str) -> tuple[tuple[float, float], bool] | None:
+    """(where it is, is it on the US West Coast) for the city an option names."""
+    for places in (_CITIES, _WEST):
+        for name, at in places.items():
+            if re.search(rf"\b({name})\b", option):
+                return at, places is _WEST
+    return None
+
+
+def _km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    (la, lo), (lb, lp) = ([radians(x) for x in p] for p in (a, b))
+    return 12742 * asin(sqrt(sin((lb - la) / 2) ** 2 + cos(la) * cos(lb) * sin((lp - lo) / 2) ** 2))
+
+
+def first_place(said: list[str], order: str, job_location: str = "") -> list[int]:
+    """The one option that comes first in the owner's order; of several equal ones, the closest. [] when that is not certain.
+    When the posting's own location names some of the options, only those count: the job is there."""
+    steps = [s.strip().lower() for s in (order or "").split(";") if s.strip()]
+    if not steps:
+        return []
+    known = {i: p for i, o in enumerate(said) if (p := _place(o))}
+    parts = [p for x in re.split(r"[;|/]", (job_location or "").lower()) if (p := _place(x))]
+    known = {i: p for i, p in known.items() if p in parts} or known
+    unsure = any(i not in known and not _place(o) and not re.match(r"(remote|other|any|either|both|no preference|select)\b", o) for i, o in enumerate(said) if o)
+    home = next((p[0] for s in steps if s.startswith("closest to ") and (p := _place(s))), None)
+    near = lambda i: (_km(home, known[i][0]) if home else 0, i)
+    for s in steps:
+        if s.startswith("closest to "):
+            return [min(known, key=near)] if known and home and not unsure else []
+        hits = [i for i in known if (known[i][1] if s == "west coast" else known[i] == _place(s))]
+        if hits:
+            return [min(hits, key=near)]
+    return []
 
 
 # ---------------------------------------------------------------- languages ("English (C2), German (B1)")
@@ -81,8 +153,28 @@ def _language(label: str, answers: dict) -> tuple[str | None, dict] | None:
     return level, {"levels": _LEVELS.get(level, [level])}
 
 
+_TERM = re.compile(r"\b(spring|summer|fall|autumn|winter) (\d{4})", re.I)
+
+
+def _done_by(label: str, answers: dict) -> tuple[str | None, dict] | None:
+    """"I aim to complete my degree in Fall 2029 or Spring 2030": Yes when the graduation month is in a term it names."""
+    terms = {(t.lower(), y) for t, y in _TERM.findall(label)}
+    if not terms or not re.search(r"\b(complet|finish)\w* (my|your) (current )?degree\b", label, re.I):
+        return None
+    month, _, year = answers.get("graduation", "").partition(" ")
+    n = _MONTH.get(month[:3].lower(), 0)
+    mine = {"spring"} if 1 <= n <= 5 else {"summer"} if 6 <= n <= 8 else {"fall", "autumn"} if n else set()
+    return ("Yes" if terms & {(t, year) for t in mine} else None), YESNO
+
+
 def decide(label: str, answers: dict) -> tuple[str | None, dict] | None:
     """(answer or None, how to find it among options), or None when form_questions.yaml should decide."""
+    if (done := _done_by(label or "", answers)) is not None:
+        return done
+    if re.match(r"\W*will you in the future require (immigration|visa) sponsorship\b", label or "", re.I):
+        return answers.get("sponsorship"), YESNO
+    if re.match(r"\W*will you now require (immigration |visa )?sponsorship\b", label or "", re.I):
+        return answers.get("sponsorship_now"), YESNO     # its examples name permits, so the rules below would skip it
     which = _permit(label or "", answers)
     if which is not None:
         answer = answers.get(which) or None
@@ -101,6 +193,8 @@ _MONTH = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct no
 
 def match(q: dict, value: str, said: list[str]) -> list[int] | None:
     """The options that say this answer, or None when q has no rule of this kind."""
+    if q.get("all"):                           # only one can be chosen (extension and form filler tick every box themselves)
+        return first_place(said, q.get("order", ""), q.get("job_location", ""))
     if q.get("messages"):                      # one box for SMS, one for WhatsApp: every "yes"
         return [i for i, o in enumerate(said) if re.match(value.lower() + r"\b", o)]
     if q.get("agree"):
@@ -192,7 +286,7 @@ def about_job(conn, opportunity_id: int) -> dict[str, str]:
     counts when they answered a message, or are a Brown alum or earlier contact; one message without an answer doesn't."""
     r = conn.execute("SELECT o.org_id, o.location, g.name AS org FROM opportunities o LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?",
                      (opportunity_id,)).fetchone()
-    out = {"job_country": job_country(r["location"]), "applied_before": "No", "knows_someone": "No"}
+    out = {"job_country": job_country(r["location"]), "job_location": r["location"] or "", "applied_before": "No", "knows_someone": "No"}
     if conn.execute("SELECT 1 FROM opportunities WHERE org_id = ? AND id != ? AND status IN ('applied', 'interview', 'rejected', 'offer')",
                     (r["org_id"], opportunity_id)).fetchone():
         out["applied_before"] = "Yes"

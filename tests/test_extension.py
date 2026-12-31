@@ -345,7 +345,7 @@ class OnThePage(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("1.6", "66346e0d7581")
+    RELEASED = ("1.7", "72bd72d40bf1")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

@@ -662,6 +662,12 @@ def parse_role(text: str) -> dict:
     return {"org": org, "title": title, "loc": loc, "dates": dates, "sub": sub}
 
 
+def prose_title(title: str) -> str:
+    """A job title as a letter or message says it: without the lengths noted in "Lead (4 mnt) Coordinator (6 mnt)"."""
+    parts = re.split(r"\((?:\d+ (?:yrs?|mnts?|mos?|months?)\s*)+\)", title)
+    return " and ".join(p.strip(" ,") for p in parts if p.strip(" ,"))
+
+
 def parse_edu(text: str) -> dict:
     parts = [p.strip() for p in text.split("|")]
     school, degree = (parts[0].split(", ", 1) + [""])[:2] if ", " in parts[0] else (parts[0], "")

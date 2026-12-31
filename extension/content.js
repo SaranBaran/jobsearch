@@ -41,7 +41,7 @@
         groups.get(key).all.push(el);
         continue;
       }
-      const f = {el, box: box || el.parentElement, label: question(el, box, false), max: el.maxLength > 0 ? el.maxLength : 0};
+      const f = {el, box: box || el.parentElement, label: question(el, box, false), max: el.maxLength > 0 ? el.maxLength : 0, tel: type === "tel", number: type === "number"};
       f.kind = type === "file" ? "file" : el.tagName === "SELECT" || el.tagName === "BUTTON" ? "menu" : el.tagName === "TEXTAREA" ? "long"
         : /^dateSection/.test(el.dataset.automationId || "") ? "date" : el.matches(SEARCH) ? "search" : "text";
       if (el.tagName === "SELECT") f.options = [...el.options].map(text);
@@ -75,7 +75,7 @@
   const send = m => chrome.runtime.sendMessage(m);
   const ask = async fields => {
     const r = await send({type: "answers", text: (document.body.innerText || "").slice(0, 200000),
-      fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, required: required(f), searched: !!f.searched, options: f.options}))});
+      fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, required: required(f), tel: !!f.tel, number: !!f.number, searched: !!f.searched, options: f.options}))});
     if (!r || r.error) throw new Error((r && r.error) || "no answer");
     return r;
   };

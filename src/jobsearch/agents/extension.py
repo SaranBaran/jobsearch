@@ -43,8 +43,10 @@ def _choose(f: dict, q: dict, answer: str, options: list[str], country: str = ""
         picks = ff._matching(q, answer, options)
         return picks if multi else picks[:1]
     if q.get("all"):
-        if answer.lower() != "yes" or not multi:
+        if answer.lower() != "yes":
             return []
+        if not multi:
+            return ff._matching(q, answer, options)
         return [i for i, n in enumerate(options) if n and not re.match(r"(other|none|not)\b", ff._norm(n))]
     if q.get("id") == "location":
         hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(answer) or ff.same_place(answer, o)]
@@ -101,6 +103,10 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
         return {"pick": picks} if picks else None
     if answer and not ff.says_enough(label, answer):
         answer = None
+    if f.get("number"):
+        answer = formrules.as_number(label, q, answer, answers)
+    elif kind == "text":
+        answer = formrules.in_words(q, answer, answers)
     if kind == "long":
         hint = str(f.get("hint") or "")
         text = known or answer or ((answers.get("project") or project) if ff.asks_project(label, hint) else "")

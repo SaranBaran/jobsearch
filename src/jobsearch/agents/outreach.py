@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from .. import facts as factbank
 from .. import tracker
 from ..config import ROOT, settings
-from .tailor import parse_role, rarity_weights, score, _stems
+from .tailor import parse_role, prose_title, rarity_weights, score, _stems
 
 KINDS = ("inquiry", "informational", "applied-lead", "followup", "thank-you", "recruiter")
 # Why-them line built from evidence (a recipient's recent paper, title verbatim). Fixed glue text you approved.
@@ -294,6 +294,8 @@ def frame(fact_id: str, text: str, usable: dict[str, str]) -> str:
     body = _end(_lcfirst(text))
     if fam:
         r = parse_role(usable[fam + "-role"])
+        # Reach-out messages leave the Laidlaw title out (owner decision 2026-12-31); CVs and letters keep it.
+        r["title"] = " & ".join(p for p in prose_title(r["title"]).split(" & ") if "laidlaw" not in p.lower())
         if r["title"]:
             return f"As {_article(r['title'])} {r['title']} at {r['org']}, I {body}"
         return f"At {r['org']}, I {body}"

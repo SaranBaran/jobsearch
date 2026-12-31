@@ -1459,6 +1459,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             hits = [{"h": h, "gmail": _gmail_link(h["from_addr"])} for h in replies.open_hits(c)
                     if first_time(h["person_id"])]
             connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c) if first_time(p["id"])]
+            invited = linkedin_flow.pending(c, _day())
             def requested(r) -> bool:
                 """A LinkedIn pick whose connection request she sent (waiting to be accepted): done for Today."""
                 return bool(r["person_id"]) and bool(c.execute(
@@ -1514,7 +1515,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             1: {"rows": hits, "done": hits_done,
                 "notes": [f for f in reply_failures if f.startswith("Gmail check failed")], "mail": suggestions},
             2: {"rows": connected, "done": connected_done,
-                "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")]},
+                "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")],
+                "waiting": invited},
             3: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"],
                 "notes": job_fail},
             4: {"groups": [g for g in groups if g[1]], "count": sum(len(g[1]) for g in groups), "done": done5, "places": places,
