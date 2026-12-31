@@ -72,7 +72,7 @@ def _notify(text: str) -> None:
 
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
-               people_search=None, discover=None, packet_runner=None, rundown_pick=None,
+               people_search=None, people_lookup=None, discover=None, packet_runner=None, rundown_pick=None,
                reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None,
                labeler=None, board_check=None, postings_dir=None,
                morning_at=None, notify=None, to_pdf=None) -> FastAPI:
@@ -81,6 +81,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
     people_search: Tavily people search, called as people_search(org, title) -> list[Hit] (default:
     people_search.find_people with the Keychain key; only on the Search button, rule 2 exception).
+    people_lookup: the Look up page's people search, called as people_lookup(org) -> list[Hit] (default:
+    people_search.look_up; only on her click, same rule).
     discover: Dive Deeper's one-org discovery (default: people._default_discover; tests pass a no-op).
     accept_check: LinkedIn acceptance check run by "Start today" (default: linkedin_flow.check_acceptances,
     read-only IMAP), called as accept_check(conn, today). fetcher: page fetcher for "Look for email" (default: the
@@ -529,6 +531,85 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         ctx["links"] = [(people.search_label(u), u) for u in link if u.startswith("https://www.google.com/search?q=")]
         ctx["track"] = rundown.track_label(j["track"])
         return _page(request, "job.html", "jobs", msg, next, nextlabel, ctx)
+
+    @app.get("/lookup")
+    def lookup_page(request: Request, org: int = 0, msg: str = "", next: str = "", nextlabel: str = ""):
+        """One bar for a company or lab. Shows what is saved: only the button searches (rule 2)."""
+        from fastapi import HTTPException
+        from ..agents import eligible, people_search as ps
+        from ..agents.scout_profile import load_profile
+        from ..config import settings
+        c = conn()
+        try:
+            ctx = {"org": None, "recent": c.execute("SELECT l.org_id, g.name FROM lookups l JOIN organizations g ON g.id = l.org_id "
+                                                    "ORDER BY l.looked_at DESC, l.rowid DESC LIMIT 12").fetchall()}
+            if org:
+                ctx["org"] = c.execute("SELECT id, name FROM organizations WHERE id = ?", (org,)).fetchone()
+                if not ctx["org"]:
+                    raise HTTPException(404)
+                rows = c.execute("SELECT id, title, location, lists, posting_text AS text FROM opportunities WHERE org_id = ? "
+                                 "AND status IN ('new', 'drafted') AND dupe_of IS NULL AND coalesce(screen, '') != 'skip' "
+                                 "ORDER BY lists NOT LIKE '%summer%', coalesce(fit_score, rule_score, 0) DESC, id", (org,)).fetchall()
+                try:
+                    profile, cfg = load_profile(), settings.get("scout", {})
+                    cant = {r["id"]: eligible.warnings(dict(r), "summer" if "summer" in r["lists"] else "long", profile, cfg) for r in rows}
+                except Exception:                    # noqa: BLE001 - a broken profile must not take the page down
+                    cant = {r["id"]: [] for r in rows}
+                hits = ps.lookup_hits(c, org)
+                found = ps.worth_knowing(hits or [], ctx["org"]["name"], settings["people"].get("lookup_areas", []))
+                known = {(r["profile_url"] or "").lower(): r["id"] for r in c.execute("SELECT id, profile_url FROM people WHERE org_id = ?", (org,))}
+                for p in found:
+                    p["person_id"] = known.get(p["url"].lower())
+                ctx |= {"jobs": sorted(rows, key=lambda r: bool(cant[r["id"]]))[:10], "total": len(rows), "cant": cant,
+                        "people": found, "looked": hits is not None}
+        finally:
+            c.close()
+        return _page(request, "lookup.html", "lookup", msg, next, nextlabel, ctx)
+
+    @app.post("/lookup")
+    def lookup(place: str = Form("")):
+        """Find a place's jobs (flags it, like the bar on Jobs) and people there (rule 2 exception: her click)."""
+        from ..agents import boards, people_search as ps, scout_fetch
+        from ..config import ROOT, settings
+        cfg, areas = settings.get("scout", {}), settings["people"].get("lookup_areas", [])
+        c = conn()
+        try:
+            r = boards.flag(c, place, fetcher or scout_fetch.Fetcher(), cfg=cfg,
+                            postings_dir=Path(postings_dir or ROOT / cfg.get("postings_dir", "data/postings")))
+            try:
+                hits = (people_lookup or (lambda org: ps.look_up(org, areas)))(r.name)
+                ps.save_lookup(c, r.org_id, hits, _day().isoformat())
+                msg = ""
+            except (ps.NoKey, ps.SearchError) as e:
+                msg = f"People: {e}"
+        except ValueError as e:
+            return _go("/lookup", msg=str(e))
+        finally:
+            c.close()
+        return _go("/lookup", org=r.org_id, msg=msg)
+
+    @app.post("/lookup/{org_id}/use")
+    def lookup_use(org_id: int, url: str = Form("")):
+        """Add one of the people found there and draft a message to them. Nothing is sent."""
+        from fastapi import HTTPException
+        from ..agents import people, people_search as ps
+        c = conn()
+        try:
+            hit = next((h for h in ps.lookup_hits(c, org_id) or [] if h.url == url), None)
+            if hit is None:
+                raise HTTPException(404)
+            name = c.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()["name"]
+            pid = people.add_at_org(c, name, hit.name, hit.headline, hit.url, hit.snippet, _pcfg())
+            if ps.RECRUITER.search(hit.headline or ""):
+                c.execute("UPDATE people SET is_recruiter = 1 WHERE id = ?", (pid,))
+            c.execute("UPDATE people SET in_tracker = 1 WHERE id = ?", (pid,))
+            c.commit()
+            why_not = people.draft_for(c, pid, _pcfg(), _day(), draft_kw or {})
+        finally:
+            c.close()
+        if why_not:
+            return _go("/lookup", org=org_id, msg=f"Added {hit.name}. No message yet: {why_not}")
+        return _go("/lookup", org=org_id, msg=f"Added {hit.name}. Their message is on Today.", next_href="/today#step-4", next_label="Open Today")
 
     @app.get("/people")
     def people_page(request: Request, q: str = "", msg: str = "", next: str = "", nextlabel: str = ""):
@@ -1103,6 +1184,39 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         (notify or _notify)(f"{s(n, 'form')} filled in: check and press Submit. {s(wait, 'job')} on Today "
                             f"{'waits' if wait == 1 else 'wait'} for your Why.")
 
+    @app.get("/today/job/{item_id}/copy")
+    def job_copy(request: Request, item_id: int):
+        """Everything a form may ask, each with a Copy button: for sites the app does not fill in (Workday and others)."""
+        from fastapi import HTTPException
+        from ..agents import coverletter, formfill
+        c = conn()
+        try:
+            r = c.execute("SELECT i.packet_name, i.why, i.why_source, o.title, o.url, o.posting_text, g.name AS org "
+                          "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
+                          "LEFT JOIN organizations g ON g.id = o.org_id WHERE i.id = ?", (item_id,)).fetchone()
+        finally:
+            c.close()
+        if not r:
+            raise HTTPException(404)
+        answers = formfill.load_answers()
+        no_ai = formfill.forbids_ai(r["posting_text"])
+        why = "" if no_ai and r["why_source"] == "llm" else (r["why"] or "").strip()
+        project = answers.get("project", "")
+        if not project and not no_ai:
+            try:
+                project = coverletter.project_story(r["posting_text"] or "", why)
+            except Exception:                        # noqa: BLE001 - e.g. a broken fact bank: the rest still helps
+                pass
+        # The hints in brackets ("(Yes / No)") are for the Answers page.
+        rows = lambda personal: [(re.sub(r"\s*\([^()]*\)$", "", q["ask"]), answers[q["id"]]) for q in formfill.questions()
+                                 if q["id"] in answers and q["id"] != "project" and not q.get("all")
+                                 and bool(q.get("personal") or q.get("number")) == personal]
+        sections = [("Texts for this job", [x for x in (("Why this job", why), ("Project you are proudest of", project)) if x[1]]),
+                    ("Your answers", rows(False)), ("Remembered from other forms", list(formfill.load_learned().items())),
+                    ("Personal questions", rows(True))]
+        return _page(request, "copy.html", "today", "", "", "",
+                     {"job": r, "item_id": item_id, "no_ai": no_ai, "sections": sections})
+
     @app.get("/today/job/{item_id}/{kind}")
     def job_file(item_id: int, kind: str, pdf: str = ""):
         """Serve one packet file (CV or letter) and nothing else: the name comes from the row, and the resolved
@@ -1206,6 +1320,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
             groups, done5 = [], []
             for label, src in (("New people", rows), ("From Dive deeper", people.purpose_rows(c, day, "dive")),
+                               ("From Look up", people.purpose_rows(c, day, "lookup")),
                                ("Follow-ups due", people.purpose_rows(c, day, "chain")),
                                ("Still open from earlier", earlier_rows)):
                 open_rows = []
@@ -1225,6 +1340,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             connected_done = [r for r in _messaged_on(c, day) if first_time(r["id"])]
             jobs = rundown.items(c, day)
             from ..agents import packet, reviewer
+            places = [r["name"] for r in c.execute("""SELECT g.name FROM organizations g
+                      LEFT JOIN boards b ON b.org_id = g.id AND b.first = 1
+                      LEFT JOIN (SELECT o.org_id, max(i.decided_at) AS at FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id
+                                 WHERE i.status = 'applied' GROUP BY o.org_id) a ON a.org_id = g.id
+                      WHERE (b.id IS NOT NULL OR a.org_id IS NOT NULL) AND g.id NOT IN (SELECT org_id FROM lookups)
+                      ORDER BY b.id IS NULL, a.at DESC, g.name LIMIT 5""")]
             cant = _job_warnings(c, jobs)
             dive = _dive_reasons(c, jobs)
             org_asks = {it.id: reviewer.org_question(c, packet.out_dirs()[1] / f"{it.packet_name}.docx")
@@ -1246,7 +1367,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")]},
             3: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"],
                 "notes": job_fail},
-            4: {"groups": [g for g in groups if g[1]], "count": sum(len(g[1]) for g in groups), "done": done5,
+            4: {"groups": [g for g in groups if g[1]], "count": sum(len(g[1]) for g in groups), "done": done5, "places": places,
                 "notes": people_fail},
         }
         # Start today again after a failed job or people list (pick and make_today add only what is missing).

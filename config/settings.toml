@@ -400,3 +400,6 @@ role_default = 0.2
 not_now_days = 30      # "Not now": not picked again for this many days
 open_pick_days = 7     # an unsent pick holds its org this long, then expires
 people_per_day = 5
+paper_authors_per_day = 1   # at most this many of them known only from a research paper (mostly professors)
+# Look up page: whom to look for at a company or lab (the first five go into the search).
+lookup_areas = ["computer vision", "machine learning", "graphics", "robotics", "research", "3D", "perception", "OSINT", "investigat", "AI"]

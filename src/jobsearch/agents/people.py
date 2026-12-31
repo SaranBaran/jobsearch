@@ -605,8 +605,8 @@ def add_found_person(conn, opportunity_id: int, name: str, role: str, url: str, 
     """Someone you found yourself (e.g. from the search links) at this job's org. You typed the name and role;
     a linkedin.com/in link is stored as their profile and never fetched. Ready to be picked."""
     from .people_pages import LINKEDIN_IN
-    name, role, url = (name or "").strip(), (role or "").strip(), (url or "").strip()
-    if not name:
+    url = (url or "").strip()
+    if not (name or "").strip():
         raise ValueError("a name is needed")
     if url and not re.match(r"^https?://", url, re.IGNORECASE):
         raise ValueError("the link must start with https://")
@@ -614,18 +614,52 @@ def add_found_person(conn, opportunity_id: int, name: str, role: str, url: str, 
                           WHERE o.id = ?""", (opportunity_id,)).fetchone()
     if not opp:
         raise ValueError("this job has no organization")
-    profile = url if LINKEDIN_IN.match(url) else ""
     # A person picked from the people search: their stored search snippet becomes evidence (e.g. Brown).
     snip = conn.execute("SELECT snippet FROM search_hits WHERE opportunity_id = ? AND lower(url) = lower(?)",
                         (opportunity_id, url)).fetchone() if url else None
-    pid, _ = add_candidate(conn, Candidate(name=name, org=opp["name"], role=role, found_via="manual",
-                                           found_url=url, linkedin_url=profile,
-                                           bio=(snip["snippet"] if snip else "")), cfg)
+    return add_at_org(conn, opp["name"], name, role, url, snip["snippet"] if snip else "", cfg)
+
+
+def add_at_org(conn, org: str, name: str, role: str, url: str, bio: str, cfg: dict) -> int:
+    """Someone the owner chose at an organization; bio = what the search said about them."""
+    from .people_pages import LINKEDIN_IN
+    profile = url if LINKEDIN_IN.match(url) else ""
+    pid, _ = add_candidate(conn, Candidate(name=name.strip(), org=org, role=(role or "").strip(), found_via="manual",
+                                           found_url=url, linkedin_url=profile, bio=bio), cfg)
     if profile:
         conn.execute("UPDATE people SET profile_url = coalesce(nullif(profile_url, ''), ?) WHERE id = ?",
                      (profile, pid))
     conn.commit()
     return pid
+
+
+LOOKUP_SLOT_BASE = 300        # Look up picks use slots from here up
+
+
+def draft_for(conn, person_id: int, cfg: dict, today: date, draft_kw: dict) -> str:
+    """Put a person chosen on the Look up page on Today with a drafted message. "" when done, else why not yet."""
+    p = conn.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+    if conn.execute("SELECT 1 FROM daily_picks WHERE person_id = ? AND status = 'open'", (person_id,)).fetchone():
+        return ""
+    if _org_held(conn, p["org_id"], today):
+        return "another message to this place is still waiting"
+    check = tracker.can_contact(conn, p["org_id"], person_id, today)
+    if not check.ok:
+        return check.reasons[0]
+    slot = conn.execute("SELECT max(slot) FROM daily_picks WHERE date = ? AND slot >= ?",
+                        (today.isoformat(), LOOKUP_SLOT_BASE)).fetchone()[0]
+    pick = conn.execute("INSERT INTO daily_picks (date, slot, kind, person_id, org_id, reason, purpose) VALUES (?, ?, ?, ?, ?, ?, 'lookup')",
+                        (today.isoformat(), LOOKUP_SLOT_BASE if slot is None else slot + 1,
+                         "recruiter" if p["is_recruiter"] else "person", person_id, p["org_id"], "you chose them on Look up")).lastrowid
+    conn.commit()
+    ok = False
+    try:
+        ok = _draft_pick(conn, pick, p, cfg, draft_kw, today)
+    finally:
+        if not ok:                               # no half-made pick
+            conn.execute("DELETE FROM daily_picks WHERE id = ?", (pick,))
+            conn.commit()
+    return "" if ok else "the drafter could not write to them yet"
 
 
 # ---------------------------------------------------------------- daily list: 5 people + 1 recruiter
@@ -665,10 +699,14 @@ def _org_held(conn, org_id: int, today: date | None = None) -> bool:
 
 
 def open_earlier(conn, today: date) -> list:
-    """Unsent picks from earlier days that have not expired yet (still waiting for Sent / skip)."""
+    """Unsent picks from earlier days that have not expired yet (still waiting for Sent / skip). Not the people known
+    only from a research paper: those are for one day."""
     since = (today - timedelta(days=int(_cfg().get("open_pick_days", 7)))).isoformat()
     return conn.execute("""SELECT * FROM daily_picks WHERE status = 'open' AND kind IN ('person', 'recruiter')
-                           AND date < ? AND date > ? ORDER BY date, slot""", (today.isoformat(), since)).fetchall()
+                           AND date < ? AND date > ?
+                           AND NOT EXISTS (SELECT 1 FROM people p WHERE p.id = person_id AND p.found_via = 'openalex'
+                                           AND p.li_request_at IS NULL)
+                           ORDER BY date, slot""", (today.isoformat(), since)).fetchall()
 
 
 def _pool_rows(conn, today: date, recruiter: bool) -> list:
@@ -684,14 +722,25 @@ def _pool_rows(conn, today: date, recruiter: bool) -> list:
     return [p for p in rows if "excluded" not in json.loads(p["pick_parts"] or "{}")]   # outside locations / no work auth
 
 
+def _authors_full(conn, today: date) -> bool:
+    """Has today's list its share of people known only from a research paper (mostly professors)?"""
+    n = conn.execute("""SELECT count(*) FROM daily_picks d JOIN people p ON p.id = d.person_id WHERE d.date = ? AND d.slot > 0
+                        AND d.purpose = 'daily' AND d.status IN ('open', 'sent') AND p.found_via = 'openalex'""",
+                     (today.isoformat(),)).fetchone()[0]
+    return n >= int(_cfg().get("paper_authors_per_day", 1))
+
+
 def next_person(conn, cfg: dict, today: date, used_orgs: set, recruiter: bool = False):
     """Best eligible person, or None. Eligible: ready pool person or unmessaged contact, not dismissed, no open
     pick, not skipped/expired in the last not_now_days, org not used today and not holding an open pick,
     not an org you gave up on (follow-up chain), and tracker.can_contact() allows it (your 14-day org pacing)."""
     from . import chain
     given_up = chain.given_up_orgs(conn)
+    no_authors = _authors_full(conn, today)
     for p in _pool_rows(conn, today, recruiter):
         org = p["org_id"]
+        if no_authors and p["found_via"] == "openalex":
+            continue
         if org and org in given_up:
             continue
         if org and org in used_orgs:
@@ -714,6 +763,7 @@ def _best_org_for_recruiter(conn, today: date, used_orgs: set):
     rows = conn.execute("""SELECT org_id, max(coalesce(pick_score, 0)) AS s FROM people
                            WHERE (pool = 'ready' OR (pool IS NULL AND status IN ('new', 'drafted')))
                              AND org_id IS NOT NULL AND coalesce(pick_score, 0) > 0
+                             AND coalesce(found_via, '') != 'openalex'      -- a paper author's university
                              AND coalesce(pick_parts, '') NOT LIKE '%"excluded"%'
                            GROUP BY org_id ORDER BY s DESC""").fetchall()
     for r in rows:
@@ -852,7 +902,7 @@ def _fill_slot(conn, cfg: dict, day: date, slot: int, used_orgs: set, draft_kw: 
                       f"find a recruiter at {name}, then: people add-recruiter" if org
                       else "pool empty: run people discover",
                       dumps(recruiter_search_urls(name) if org else [])))
-    else:
+    elif not _authors_full(conn, day):               # full: a shorter list, Look up finds the others
         conn.execute("""INSERT INTO daily_picks (date, slot, kind, reason) VALUES (?, ?, 'empty',
                         'pool empty: run people discover')""", (day.isoformat(), slot))
     conn.commit()

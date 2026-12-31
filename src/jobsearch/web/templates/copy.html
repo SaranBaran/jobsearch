@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Copy: {{ job.org }}{% endblock %}
+{% block content %}
+<h1>{{ job.title }} · {{ job.org }}</h1>
+<p>Keep this next to the form. Copy an answer, paste it there, and press Submit yourself.</p>
+<p>{% if job.url %}<a href="{{ job.url }}" target="_blank" rel="noopener">Open posting</a> · {% endif %}
+  {% if job.packet_name %}<a href="/today/job/{{ item_id }}/cv?pdf=1">CV (PDF)</a> · <a href="/today/job/{{ item_id }}/letter?pdf=1">Letter (PDF)</a> · {% endif %}
+  <a href="/answers">Change answers</a> · <a href="/today#job-{{ item_id }}">Back to Today</a></p>
+{% if no_ai %}<p class="warn">This posting seems to ask applicants not to use AI, so the texts the app wrote are not shown.</p>{% endif %}
+{% for heading, rows in sections if rows %}{% set part = loop.index %}
+<h2>{{ heading }}</h2>
+<table>{% for label, value in rows %}{% set id = 'c%d-%d' % (part, loop.index) %}
+  <tr><td style="width: 18rem">{{ label }}</td><td id="{{ id }}" style="white-space: pre-wrap">{{ value }}</td>
+    <td style="width: 6rem"><button type="button" data-copy="{{ id }}">Copy</button></td></tr>
+{% endfor %}</table>
+{% endfor %}
+<script>
+  document.querySelectorAll("button[data-copy]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(function () {
+        b.textContent = "Copied ✓"; setTimeout(function () { b.textContent = "Copy"; }, 1500);
+      });
+    });
+  });
+</script>
+{% endblock %}

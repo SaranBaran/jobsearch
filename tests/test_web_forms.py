@@ -1,4 +1,5 @@
 """Stage 10 on the page: the Answers page and the "Fill in the form" button (the browser part is faked)."""
+import re
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -193,6 +194,43 @@ class Forms(WebBase):
         self.assertIn("Probably skip: Not summer: Start: January 2027", page)
         self.assertNotIn("Check first", page)
         self.assertLess(page.index("Probably skip"), page.index("Open posting"))
+
+    def test_copy_page_for_sites_the_app_cannot_fill(self):
+        from jobsearch.agents import coverletter
+        formfill.save_answers({"full_name": "Alex Example", "uk_authorized": "No", "gender": "Woman", "all_locations": "Yes"})
+        learned = self.answers.with_name("learned.yaml")
+        self.conn.execute("UPDATE rundown_items SET why = 'I like <meshes>.'")
+        self.conn.execute("UPDATE opportunities SET url = 'https://org.wd5.myworkdayjobs.com/x/1'")
+        self.conn.commit()
+        with mock.patch.object(formfill, "learned_path", lambda: learned), \
+                mock.patch.object(coverletter, "project_story", lambda text, why="": "I built a mesh tool."):
+            formfill.learn({"do you drive": "Yes"})
+            c = self.forms_client()
+            url = f"/today/job/{self.item}/copy"
+            self.assertIn(url, c.get("/today").text)
+            page = c.get(url).text
+            for x in ("Alex Example", "I like &lt;meshes&gt;.", "I built a mesh tool.", "do you drive", "Woman", "myworkdayjobs.com",
+                      f"/today/job/{self.item}/cv?pdf=1", "data-copy"):
+                self.assertIn(x, page)
+            ids = re.findall(r'<td id="([^"]+)"', page)
+            self.assertEqual(len(ids), len(set(ids)), ids)                 # each button copies its own text
+            self.assertNotIn("Tick every location", page)                  # an instruction to the app, not an answer
+            self.assertNotIn("(Yes / No)", page)
+            formfill.save_answers({"full_name": "Alex Example", "project": "My own words."})
+            page = c.get(url).text
+            self.assertIn("My own words.", page)
+            self.assertNotIn("I built a mesh tool.", page)
+            # A posting that forbids AI: her own data stays, the texts the app wrote do not.
+            self.conn.execute("UPDATE opportunities SET posting_text = 'Please do not use AI in your application.'")
+            self.conn.execute("UPDATE rundown_items SET why_source = 'llm'")
+            self.conn.commit()
+            formfill.save_answers({"full_name": "Alex Example"})
+            page = c.get(url).text
+            self.assertIn("Alex Example", page)
+            self.assertIn("not to use AI", page)
+            self.assertNotIn("meshes", page)
+            self.assertNotIn("I built a mesh tool.", page)
+            self.assertEqual(c.get("/today/job/9999/copy").status_code, 404)
 
     def test_problem_is_shown_in_the_row(self):
         formfill.save_answers({"full_name": "Alex Example"})

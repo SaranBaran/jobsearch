@@ -181,6 +181,7 @@
       <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
       <button>Remake</button></form>{% endif %}
   {% if it.status == 'ready' and it.why and it.why_source == 'llm' %}<details><summary>Why text the app wrote (also in the letter): read it before you submit</summary>{{ it.why }}</details>{% endif %}
+  <div><a href="/today/job/{{ it.id }}/copy">Answers to copy</a>{% if not can_fill(it.url) %} <span class="muted">the app can't fill in this site: keep them next to the form</span>{% endif %}</div>
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
     {% if form.busy %}<p class="muted" data-wait="job-{{ it.id }}">Filling in the form in a new Chrome window… (this page updates by itself)</p>
@@ -209,6 +210,8 @@
 {{ note('step-4') }}
 <h2>4. People ({{ s4.count }})</h2>
 {% for n in s4.notes %}<p class="warn">{{ n }}</p>{% endfor %}
+{% if s4.places %}<p>Who works at: {% for name in s4.places %}<form class="inline" method="post" action="/lookup"><input type="hidden" name="place" value="{{ name }}"><button>{{ name }}</button></form>{% endfor %}
+  <span class="muted">finds people in your areas there, Brown alumni and recruiters</span></p>{% endif %}
 {% if not s4.groups %}<p class="empty">No people for today ✓</p>{% endif %}
 {% for label, cards in s4.groups %}
 <h3>{{ label }} ({{ cards|length }})</h3>

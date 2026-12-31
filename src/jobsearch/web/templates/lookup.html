@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Look up{% endblock %}
+{% block content %}
+<h1>Look up a place</h1>
+<form method="post" action="/lookup" onsubmit="this.querySelector('button').textContent = 'Looking… (up to 30 seconds)'">
+  <input name="place" size="45" maxlength="200" required autofocus placeholder="Company, lab or organization, or its website">
+  <button>Look up</button> <span class="muted">its open jobs, and people worth knowing there</span></form>
+{% if recent %}<p class="muted">Looked up before: {% for r in recent %}<a href="/lookup?org={{ r.org_id }}">{{ r.name }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
+{% if org %}
+<h2>Jobs at {{ org.name }} ({{ total }})</h2>
+{% for j in jobs %}<div><a href="/jobs/{{ j.id }}">{{ j.title }}</a> <span class="muted">{{ j.location or '' }}{% if 'summer' in j.lists %} · summer{% endif %}</span>
+  {% for w in cant[j.id] %}<span class="check">{{ w }}</span>{% endfor %}</div>
+{% else %}<p class="empty">No fitting jobs saved. The app only finds jobs on job boards it can read, so check their website too.</p>{% endfor %}
+{% if total > jobs|length %}<p><a href="/jobs?q={{ org.name|urlencode }}">All {{ total }}</a></p>{% endif %}
+<h2>People at {{ org.name }} ({{ people|length }})</h2>
+{% if people %}<p class="muted">Best to write to first. Found by a web search, so open the profile and check they still work there.</p>{% endif %}
+{% for p in people %}
+<div class="pick"><b>{{ p.name }}</b>{% if p.headline %} · {{ p.headline }}{% endif %}
+  <div class="muted">{{ p.why }}</div>
+  <a href="{{ p.url }}" target="_blank" rel="noopener">Open profile</a>
+  {% if p.person_id %}<a href="/people/{{ p.person_id }}">Added ✓</a>
+  {% else %}<form class="inline" method="post" action="/lookup/{{ org.id }}/use"><input type="hidden" name="url" value="{{ p.url }}">
+    <button>Use this person</button> <span class="muted">adds them and drafts a message, sends nothing</span></form>{% endif %}
+</div>
+{% else %}<p class="empty">Nobody found{{ '' if looked else ' yet: press Look up' }}.</p>{% endfor %}
+{% endif %}
+{% endblock %}

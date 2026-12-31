@@ -1,6 +1,6 @@
 """People search through the Tavily web-search API (rule 2 exception, owner decision 2026-12-28).
 
-Runs only when you click "Search for people" on an applied job. Three searches (team lead, people on the team,
+Runs only when you click "Search for people" on an applied job, or "Look up" (look_up). Three searches (team lead, people on the team,
 Brown alumni), limited to linkedin.com results. The app reads Tavily's answer (title, link, snippet); it never
 opens LinkedIn pages, never logs in, and nobody is added until you click "Use this person".
 Free plan: 1,000 searches a month, so one click costs 2-3 of them. Key: macOS Keychain, service jobsearch-tavily.
@@ -10,7 +10,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from .people import team_words
 from .people_pages import LINKEDIN_IN
@@ -88,6 +88,11 @@ def find_people(org: str, title: str, *, key_fn=get_key, http=_post, max_results
     if team:
         queries.append(("team", f'"{org}" "{team}"'))
     queries.append(("alum", f'"{org}" "Brown University"'))
+    return _search(org, queries, key, http, max_results)
+
+
+def _search(org: str, queries: list[tuple[str, str]], key: str, http, max_results: int) -> list[Hit]:
+    """One Tavily search per (kind, query); hits that mention the org, no repeats."""
     out, seen = [], set()
     for kind, q in queries:
         body = json.dumps({"query": q, "search_depth": "basic", "max_results": max_results,
@@ -105,6 +110,15 @@ def find_people(org: str, title: str, *, key_fn=get_key, http=_post, max_results
             seen.add(h.url.lower())
             out.append(h)
     return out
+
+
+def look_up(org: str, areas: list[str], *, key_fn=get_key, http=_post, max_results: int = 10) -> list[Hit]:
+    """The Look up page's searches at one company or lab: people in the owner's areas, Brown alumni, recruiters."""
+    key = key_fn()
+    either = " OR ".join(f'"{a}"' for a in areas[:5])
+    return _search(org, [("area", f'"{org}" ({either}) engineer OR researcher OR scientist'), ("alum", f'"{org}" "Brown University"'),
+                         ("recruiter", f'"{org}" recruiter OR "talent acquisition" OR "university recruiting"')],
+                   key, http, max_results)
 
 
 def save_hits(conn, opportunity_id: int, hits: list[Hit], day: str) -> None:
@@ -199,3 +213,45 @@ def suggestions(rows, org: str, title: str, posting: str) -> list[dict]:
                                   posting)
         out.append((s["rank"], i, s))
     return [s for _, _, s in sorted(out, key=lambda t: (t[0], t[1]))]
+
+
+RECRUITER = re.compile(r"\b(recruit(er|ing|ment)|talent|sourcer)\b", re.IGNORECASE)
+_RUNS_IT = re.compile(rf"{_MANAGER.pattern}|\b(professor|principal investigator)\b", re.IGNORECASE)
+
+
+def worth_knowing(hits: list[Hit], org: str, areas: list[str]) -> list[dict]:
+    """People at a place, who to write to first: colleagues in the owner's areas and Brown alumni, then recruiters, then
+    managers and professors, executives last. The why uses only their own search title and snippet (rule 3)."""
+    out = []
+    for i, h in enumerate(hits):
+        head = h.headline or ""
+        area = next((a for a in areas if re.search(rf"\b{re.escape(a)}", head, re.IGNORECASE)), "")
+        brown = bool(re.search(r"\bBrown University\b", f"{head} {h.snippet}"))
+        if _EXEC.search(head):
+            rank, why_ = 6, "Very senior, so write only if nobody closer to the work answers"
+        elif RECRUITER.search(head):
+            rank, why_ = 3, f"Recruits for {org}: good for asking about openings"
+        elif _RUNS_IT.search(head):
+            rank, why_ = (4, f"Senior in {area}, so may decide who joins") if area else (5, "Senior there, area not clear")
+        elif area:
+            rank, why_ = (0 if brown else 1), f"Works in {area}, one of your areas"
+        else:
+            rank, why_ = (2, f"Works at {org}") if brown else (5, f"Works at {org}, area not clear")
+        if brown:
+            rank, why_ = min(rank, 4), why_ + ". Brown University is on their profile"
+        out.append((rank, i, {"name": h.name, "headline": head, "url": h.url, "why": why_ + ".",
+                              "recruiter": bool(RECRUITER.search(head))}))
+    return [p for _, _, p in sorted(out, key=lambda t: t[:2])]
+
+
+def save_lookup(conn, org_id: int, hits: list[Hit], day: str) -> None:
+    conn.execute("INSERT INTO lookups (org_id, people_json, looked_at) VALUES (?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET "
+                 "people_json = excluded.people_json, looked_at = excluded.looked_at",
+                 (org_id, json.dumps([asdict(h) for h in hits], ensure_ascii=False), day))
+    conn.commit()
+
+
+def lookup_hits(conn, org_id: int) -> list[Hit] | None:
+    """The people of an earlier look-up, or None when the place was never looked up."""
+    r = conn.execute("SELECT people_json FROM lookups WHERE org_id = ?", (org_id,)).fetchone()
+    return [Hit(**h) for h in json.loads(r["people_json"])] if r else None
