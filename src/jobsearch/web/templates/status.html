@@ -75,7 +75,7 @@
   <tr><th>Person</th><th>Org</th><th>Status</th><th>Last contact</th><th>Next follow-up</th><th></th></tr>
   {% for p in people.contacted %}
   <tr><td><a href="/people/{{ p.id }}">{{ p.name }}</a></td><td>{{ p.org or '-' }}</td>
-    <td><span class="status">{{ p.status }}</span></td><td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td>
+    <td><span class="status">{{ stage(p) }}</span></td><td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td>
     <td>{% if p.status == 'sent' %}<form class="inline" method="post" action="/people/{{ p.id }}/replied"><button>They replied</button></form>{% endif %}</td></tr>
   {% endfor %}
 </table>{% endif %}

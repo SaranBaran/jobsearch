@@ -8,7 +8,7 @@
   <tr><th>Person</th><th>Company</th><th>Status</th><th>Last contact</th><th>Next follow-up</th></tr>
   {% for p in rows %}
   <tr><td>{% if p.warm %}<span class="warm">★</span> {% endif %}<a href="/people/{{ p.id }}">{{ p.name }}</a> <span class="muted">{{ p.role or '' }}</span></td>
-    <td>{{ p.org or '-' }}</td><td><span class="status">{{ 'not messaged yet' if p.status in ('new', 'drafted') else p.status }}</span></td>
+    <td>{{ p.org or '-' }}</td><td><span class="status">{{ stage(p) }}</span></td>
     <td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td></tr>
   {% endfor %}
 </table>{% else %}<p class="empty">Nobody found</p>{% endif %}

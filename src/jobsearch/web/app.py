@@ -13,8 +13,10 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from .. import db, tracker
+from ..agents import status as _status
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+TEMPLATES.env.globals["stage"] = _status.stage
 
 
 _EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
@@ -187,6 +189,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     mail = {"at": None, "error": None, "lock": threading.Lock()}        # the suggestions scan
     label = {"at": None, "error": None, "lock": threading.Lock()}       # the "Network" label on sent mail
 
+    accepted = {"at": None, "error": None, "lock": threading.Lock()}    # LinkedIn's "accepted your invitation" emails
     board = {"at": None, "error": None, "lock": threading.Lock()}       # flagged companies' job boards
 
     def in_background(state: dict, job, force: bool):
@@ -217,6 +220,19 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def look_at_mail(force: bool = False):
         if mail_scan is not None:
             in_background(mail, lambda c: mail_scan(c, _day()), force)
+            in_background(accepted, look_for_accepted, force)
+
+    def look_for_accepted(c):
+        """New LinkedIn connections, from LinkedIn's emails: the tracker is updated and a notification says who."""
+        from ..agents import linkedin_flow
+        ids = (accept_check or linkedin_flow.check_acceptances)(c, _day())
+        ready = {p["id"] for p in linkedin_flow.connected_back(c)}
+        for pid in ids:
+            if pid in ready:
+                p = c.execute("SELECT p.name, g.name AS org FROM people p LEFT JOIN organizations g ON g.id = p.org_id WHERE p.id = ?", (pid,)).fetchone()
+                (notify or _notify)(f"{p['name']} ({p['org'] or 'no company'}) accepted your LinkedIn request. Your message for them is on Today.")
+        if others := len([p for p in ids if p not in ready]):
+            (notify or _notify)(f"{others} new LinkedIn connection{'s' if others > 1 else ''} added to People.")
 
     def look_at_boards():
         if board_check is not None:
@@ -652,12 +668,13 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def people_page(request: Request, q: str = "", msg: str = "", next: str = "", nextlabel: str = ""):
         """Everyone in the tracker, next follow-up first; people not messaged yet at the end."""
         from ..agents import status
+        look_at_mail()
         c = conn()
         try:
             got = status.people(c)
         finally:
             c.close()
-        rows = [p for p in got["contacted"] + got["rest"] if status.matches(q, p["name"], p["org"], p["role"])]
+        rows = [p for p in got["contacted"] + got["rest"] if status.matches(q, p["name"], p["org"], p["role"], status.stage(p))]
         return _page(request, "people.html", "people", msg, next, nextlabel, {"rows": rows, "q": q})
 
     @app.get("/people/{person_id}")
@@ -1854,6 +1871,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _every_morning():
         last = None
         while True:
+            look_at_mail()                          # also with no page open (at most every 15 minutes)
             if morning_due(datetime.now(), morning_at, last):
                 last = datetime.now().date()
                 try:

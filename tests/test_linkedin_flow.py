@@ -69,7 +69,9 @@ class Marks(Base):
 
 class Acceptances(Base):
     def run_check(self, headers):
-        return lf.check_acceptances(self.conn, TODAY, fetch_headers=lambda since: headers)
+        """headers: (From, Subject), or (name, headline, day) as read from an email."""
+        rows = [(h[2], h[0], h[1]) if len(h) == 3 else (TODAY.isoformat(), lf.parse_accept(*h), "") for h in headers]
+        return lf.check_acceptances(self.conn, TODAY, fetch=lambda conn, today: (rows, lambda: None))
 
     def test_exact_match(self):
         lf.mark_requested(self.conn, self.jane, TODAY - timedelta(days=2))
@@ -79,10 +81,12 @@ class Acceptances(Base):
         self.assertEqual(self.li(self.jane, "li_accepted_at"), TODAY.isoformat())
         self.assertIsNone(self.li(self.bob, "li_accepted_at"))
 
-    def test_no_match_skipped(self):
+    def test_no_match_is_someone_new(self):
         lf.mark_requested(self.conn, self.jane, TODAY - timedelta(days=2))
-        self.assertEqual(self.run_check([(FROM.format("Zed Nobody"), SUBJ.format("Zed"))]), [])
+        got = self.run_check([("Zed Nobody", "", "2027-01-18"), ("Org Page", "Security | Founder @ Org Page", "2027-01-18")])      # a company's page is no person
+        self.assertEqual(got, [self.person("Zed Nobody")["id"]])
         self.assertIsNone(self.li(self.jane, "li_accepted_at"))
+        self.assertIsNone(self.person("Org Page"))
 
     def test_ambiguous_accepts_neither(self):
         twin = tracker.upsert_person(self.conn, "Jane M. Doe", self.org, in_tracker=0)
@@ -92,10 +96,66 @@ class Acceptances(Base):
         self.assertIsNone(self.li(self.jane, "li_accepted_at"))
         self.assertIsNone(self.li(twin, "li_accepted_at"))
 
-    def test_nothing_pending_does_not_fetch(self):
-        def boom(since):
-            raise AssertionError("fetched")
-        self.assertEqual(lf.check_acceptances(self.conn, TODAY, fetch_headers=boom), [])
+    def test_a_late_answer_still_counts(self):
+        lf.mark_requested(self.conn, self.jane, TODAY - timedelta(days=30))
+        self.assertEqual(self.run_check([(FROM.format("Jane Doe"), SUBJ.format("Jane"))]), [self.jane])
+
+    def test_a_request_she_forgot_to_note(self):
+        """Invited on LinkedIn without "I sent the connection request": known when their drafted message waits for that."""
+        for pid in (self.jane, self.bob):
+            self.conn.execute("UPDATE people SET in_tracker = 1, status = 'drafted' WHERE id = ?", (pid,))
+        self.conn.execute("UPDATE people SET email = 'bob@example.org' WHERE id = ?", (self.bob,))       # an email pick
+        got = self.run_check([(FROM.format("Jane Doe"), SUBJ.format("Jane")), (FROM.format("Bob Roe"), SUBJ.format("Bob"))])
+        self.assertEqual(got, [self.jane, self.bob])
+        self.assertEqual([p["id"] for p in lf.connected_back(self.conn)], [self.jane])             # Bob's message is an email
+        self.assertEqual((self.li(self.jane, "li_request_at"), self.li(self.jane, "li_accepted_at")), (TODAY.isoformat(),) * 2)
+
+    def person(self, name):
+        return self.conn.execute("SELECT p.*, g.name AS org FROM people p LEFT JOIN organizations g ON g.id = p.org_id WHERE p.name = ?", (name,)).fetchone()
+
+    def test_a_new_connection_joins_the_tracker_with_the_company(self):
+        got = self.run_check([("Ana New", "Software Engineer at Org B | Speaker", "2027-01-18"), ("Cy Blank", "Open source investigator", "2027-01-19")])
+        ana, cy = self.person("Ana New"), self.person("Cy Blank")
+        self.assertEqual(got, [ana["id"], cy["id"]])
+        self.assertEqual((ana["org"], ana["role"], ana["li_accepted_at"], ana["in_tracker"], ana["status"]),
+                         ("Org B", "Software Engineer at Org B | Speaker", "2027-01-18", 1, "new"))
+        self.assertIsNone(cy["org"])                                             # no company in the headline: left blank
+        self.assertEqual(lf.connected_back(self.conn), [])                       # nobody wrote a message for them
+        self.assertFalse(people._org_held(self.conn, ana["org_id"], TODAY))
+        self.assertEqual(self.run_check([("Ana New", "Software Engineer at Org C", "2027-01-20")]), [])       # known already
+
+    def test_someone_already_messaged_is_only_marked(self):
+        self.conn.execute("UPDATE people SET in_tracker = 1, status = 'sent', name = 'Bob (Rob) Roe' WHERE id = ?", (self.bob,))
+        self.assertEqual(self.run_check([("Robert Roe", "Head of Org A", "2027-01-18")]), [self.bob])
+        self.assertEqual(self.li(self.bob, "li_accepted_at"), "2027-01-18")
+        self.assertEqual(lf.connected_back(self.conn), [])
+
+    def test_never_means_never(self):
+        self.conn.execute("UPDATE people SET pool = 'dismissed' WHERE id = ?", (self.jane,))
+        self.assertEqual(self.run_check([("Jane Doe", "Analyst at Org B", "2027-01-18")]), [])
+
+
+class Emails(unittest.TestCase):
+    def test_one_person(self):
+        html = ("<style>x</style><td>Al has accepted your invitation</td><a>Al Example, MBA</a><td>AI &amp; Law | Partner at Org B</td><a>Message</a>"
+                "<p>Suggestions from Al’s network</p><a>Not Me</a><td>Dev at Org C</td>")
+        self.assertEqual(lf.parse_people(FROM.format("Al Example, MBA"), SUBJ.format("Al"), html, ""), [("Al Example", "AI & Law | Partner at Org B")])
+
+    def test_several_people(self):
+        text = ("You have 2 new connections. Check out their profiles and start a conversation\n\nAl Example, PhD\nEditor at Org B\nView profile: https://x\n"
+                "Message: https://y\n\nBo Example\n--\nView profile: https://x\nMessage: https://y\n-------\nThis email was intended for Me (Dev at Org D)")
+        subject = "See Al’s and other people’s connections, experience, and more"
+        self.assertEqual(lf.parse_people("LinkedIn <invitations@linkedin.com>", subject, "", text), [("Al Example", "Editor at Org B"), ("Bo Example", "")])
+        self.assertEqual(lf.parse_people("LinkedIn <a@example.org>", subject, "", text), [])
+        self.assertEqual(lf.parse_people("Al Example <invitations@linkedin.com>", "I want to connect", "", text), [])
+
+    def test_company_in_a_headline(self):
+        for headline, want in (("Innovation Lead at Org B", "Org B"), ("Project Coordinator presso Org B", "Org B"), ("Director at Org B & Professor at Example University", "Org B"),
+                               ("Founder @ Org B | Speaker", "Org B"), ("Org K | ScM Security @ Brown", "Org K"), ("Math-CS @ Brown", "Brown University"),
+                               ("Software Engineer - Org B", "Org B"), ("Senior Researcher / Fellow / Org K, Other", "Org K"), ("Helping teams | President, Org B | Adjunct Prof", "Org B"),
+                               ("PhD Candidate, Example University", "Example University"), ("Analyst · Prev: Org K, Org B", None), ("Artist at heart", None),
+                               ("Investigator | Prev at Org B", None), ("Technical artist, engineer, director", None), ("", None)):
+            self.assertEqual(lf.company_of(headline, {"org k"}), want, headline)
 
 
 class FakeImap:
@@ -109,30 +169,39 @@ class FakeImap:
         self.calls.append(("select", mailbox, readonly))
         return "OK", [b"1"]
 
+    def status(self, box, what):
+        return "OK", [b'"INBOX" (UIDVALIDITY 7)']
+
     def uid(self, cmd, *args):
         self.calls.append(("uid", cmd, *args))
         if cmd == "SEARCH":
             return "OK", [b"5"]
-        hdr = (f"From: {FROM.format('Jane Doe')}\r\nSubject: {SUBJ.format('Jane')}\r\n\r\n").encode()
+        hdr = (f"Date: Mon, 04 Jan 2027 10:00:00 +0000\r\nFrom: {FROM.format('Jane Doe')}\r\nSubject: {SUBJ.format('Jane')}\r\n\r\n").encode()
         return "OK", [(b"5 (BODY[HEADER.FIELDS (FROM SUBJECT)]", hdr), b")"]
 
     def logout(self):
         self.calls.append(("logout",))
 
 
-class DefaultFetcher(unittest.TestCase):
-    def test_readonly_peek_only(self):
+class DefaultFetcher(Base):
+    def fetch(self, imap):
+        return lf.fetch_people(self.conn, date(2027, 1, 5), imap_factory=lambda: imap, password_fn=lambda a: "x", account="me@gmail.com")
+
+    def test_readonly_and_only_new_mail_next_time(self):
         imap = FakeImap()
-        out = lf.default_fetch_headers(date(2027, 1, 5), imap_factory=lambda: imap,
-                                       password_fn=lambda a: "x", account="me@gmail.com")
-        self.assertEqual([lf.parse_accept(f, s) for f, s in out], ["Jane Doe"])
+        rows, done = self.fetch(imap)
+        self.assertEqual(rows, [("2027-01-04", "Jane Doe", "")])
         self.assertIn(("select", "INBOX", True), imap.calls)
         search = next(c for c in imap.calls if c[:2] == ("uid", "SEARCH"))
         self.assertIn('"invitations@linkedin.com"', search)
-        self.assertIn("05-Jan-2027", search)
-        fetch = next(c for c in imap.calls if c[:2] == ("uid", "FETCH"))
-        self.assertIn("BODY.PEEK", fetch[3])
+        self.assertIn("06-Nov-2026", search)
+        self.assertIn("BODY.PEEK", next(c for c in imap.calls if c[:2] == ("uid", "FETCH"))[3])
         self.assertEqual({c[1] for c in imap.calls if c[0] == "uid"}, {"SEARCH", "FETCH"})
+        self.assertEqual(len(self.fetch(FakeImap())[0]), 1)              # not stored yet: read again
+        done()
+        imap = FakeImap()
+        self.assertEqual(self.fetch(imap)[0], [])
+        self.assertIn("6:*", next(c for c in imap.calls if c[:2] == ("uid", "SEARCH")))
 
 
 class ChainAndHold(Base):

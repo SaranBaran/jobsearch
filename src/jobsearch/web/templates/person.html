@@ -6,7 +6,7 @@
 <p>{{ p.role or '' }}{% if p.role and p.org %} · {% endif %}{{ p.org or '' }}
   · {% if li.url or p.profile_url %}<a href="{{ li.url or p.profile_url }}" target="_blank" rel="noopener noreferrer">Open profile</a>{% else %}<a href="{{ li.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
   {% if p.email and '@' in p.email %}· {{ p.email }}{% endif %}</p>
-<p><span class="status">{{ 'not messaged yet' if p.status in ('new', 'drafted') else p.status }}</span>
+<p><span class="status">{{ stage(p) }}</span>
   Last contact: {{ p.last_contacted or '-' }} · Next follow-up: {{ p.follow_up or '-' }}</p>
 <form class="inline" method="post" action="{{ here }}/replied"><input type="hidden" name="back" value="{{ here }}"><button>They replied</button></form>
 <form class="inline" method="post" action="{{ here }}/event"><input type="hidden" name="back" value="{{ here }}">

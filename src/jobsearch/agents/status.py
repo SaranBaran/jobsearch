@@ -63,13 +63,21 @@ def applications(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
+def stage(p) -> str:
+    """A person's status in words, with where their LinkedIn request is."""
+    if p["status"] in _MESSAGED:
+        return "sent · connected" if p["status"] == "sent" and p["li_accepted_at"] else p["status"]
+    return "connected" if p["li_accepted_at"] else "LinkedIn request sent" if p["li_request_at"] else "not messaged yet"
+
+
 def people(conn: sqlite3.Connection) -> dict[str, list]:
     """Tracker people: 'contacted' (next follow-up first, then latest contact) and 'rest' (not messaged yet)."""
     rows = tracker.list_people(conn)
     done = [p for p in rows if p["status"] in _MESSAGED]
     done.sort(key=lambda p: p["last_contacted"] or "", reverse=True)
     done.sort(key=lambda p: (p["follow_up"] is None, p["follow_up"] or ""))
-    return {"contacted": done, "rest": [p for p in rows if p["status"] not in _MESSAGED]}
+    rest = [p for p in rows if p["status"] not in _MESSAGED]
+    return {"contacted": done, "rest": sorted(rest, key=lambda p: (not p["li_accepted_at"], not p["li_request_at"]))}
 
 
 def job(conn: sqlite3.Connection, opp_id: int) -> dict | None:

@@ -149,6 +149,40 @@ class LinkedInRoutes(C2Base):
         self.assertIn(f"/people/{self.ids['Rob']}/accepted", step)
         self.assertNotIn("No new connections", step)
 
+    def test_the_tracker_says_requested_then_connected(self):
+        c, rob = self.made(), self.ids["Rob"]
+        self.conn.execute("UPDATE people SET in_tracker = 1 WHERE id = ?", (rob,))
+        self.conn.commit()
+        row = lambda: next(x for x in c.get("/people").text.split("<tr>") if f'href="/people/{rob}"' in x)
+        self.assertIn("not messaged yet", row())
+        linkedin_flow.mark_requested(self.conn, rob, DAY1)
+        self.assertIn("LinkedIn request sent", row())
+        self.assertIn("LinkedIn request sent", c.get("/people?q=request sent").text)
+        c.post(f"/people/{rob}/accepted")
+        self.assertIn('<span class="status">connected</span>', row())
+        self.assertIn('<span class="status">connected</span>', c.get(f"/people/{rob}").text)
+        c.post(f"/people/{rob}/messaged")
+        self.assertIn('<span class="status">sent · connected</span>', row())
+
+    def test_acceptances_are_looked_for_without_a_click(self):
+        from fastapi.testclient import TestClient
+        from jobsearch.web.app import create_app
+        told, rob = [], self.ids["Rob"]
+        linkedin_flow.mark_requested(self.conn, rob, DAY1)
+
+        def accept(conn, today):
+            linkedin_flow.mark_accepted(conn, rob, today)
+            return [rob]
+        app = create_app(self.db_path, today=lambda: DAY1, allowed_hosts=("testserver",), accept_check=accept,
+                         mail_scan=lambda conn, day: None, notify=told.append)
+        c = TestClient(app, follow_redirects=False)
+        c.get("/people")
+        for t in app.state.packet_threads:
+            t.join(5)
+        self.assertEqual(len(linkedin_flow.connected_back(self.conn)), 1)
+        self.assertIn("accepted your LinkedIn request", told[0])
+        self.assertIn("Rob", told[0])
+
     def test_no_answer_after_21_days(self):
         c = self.made()
         linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1 - timedelta(days=30))
