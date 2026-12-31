@@ -112,12 +112,12 @@ def _search(org: str, queries: list[tuple[str, str]], key: str, http, max_result
     return out
 
 
-def look_up(org: str, areas: list[str], *, key_fn=get_key, http=_post, max_results: int = 10) -> list[Hit]:
+def look_up(org: str, areas: list[str], *, key_fn=get_key, http=_post, max_results: int = 20) -> list[Hit]:
     """The Look up page's searches at one company or lab: people in the owner's areas, Brown alumni, recruiters."""
     key = key_fn()
     either = " OR ".join(f'"{a}"' for a in areas[:5])
     return _search(org, [("area", f'"{org}" ({either}) engineer OR researcher OR scientist'), ("alum", f'"{org}" "Brown University"'),
-                         ("recruiter", f'"{org}" recruiter OR "talent acquisition" OR "university recruiting"')],
+                         ("alum", f'Brown University alumni who work at "{org}"'), ("recruiter", f'"{org}" recruiter OR "talent acquisition" OR "university recruiting"')],
                    key, http, max_results)
 
 
@@ -230,13 +230,13 @@ def worth_knowing(hits: list[Hit], org: str, areas: list[str]) -> list[dict]:
         if _EXEC.search(head):
             rank, why_ = 6, "Very senior, so write only if nobody closer to the work answers"
         elif RECRUITER.search(head):
-            rank, why_ = 3, f"Recruits for {org}: good for asking about openings"
+            rank, why_ = 3, f"Recruiter with {org} on their profile: good for asking about openings if they still work there"
         elif _RUNS_IT.search(head):
             rank, why_ = (4, f"Senior in {area}, so may decide who joins") if area else (5, "Senior there, area not clear")
         elif area:
             rank, why_ = (0 if brown else 1), f"Works in {area}, one of your areas"
         else:
-            rank, why_ = (2, f"Works at {org}") if brown else (5, f"Works at {org}, area not clear")
+            rank, why_ = (2, f"{org} is on their profile") if brown else (5, f"{org} is on their profile, area not clear")
         if brown:
             rank, why_ = min(rank, 4), why_ + ". Brown University is on their profile"
         out.append((rank, i, {"name": h.name, "headline": head, "url": h.url, "why": why_ + ".",

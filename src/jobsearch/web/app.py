@@ -560,8 +560,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 known = {(r["profile_url"] or "").lower(): r["id"] for r in c.execute("SELECT id, profile_url FROM people WHERE org_id = ?", (org,))}
                 for p in found:
                     p["person_id"] = known.get(p["url"].lower())
+                mine = c.execute("SELECT id, name, role, relationship, status FROM people WHERE org_id = ? AND in_tracker = 1 "
+                                 "ORDER BY last_contacted IS NULL, last_contacted DESC, id", (org,)).fetchall()
+                found = [p for p in found if p["person_id"] not in {m["id"] for m in mine}]
                 ctx |= {"jobs": sorted(rows, key=lambda r: bool(cant[r["id"]]))[:10], "total": len(rows), "cant": cant,
-                        "people": found, "looked": hits is not None}
+                        "people": found, "mine": mine, "looked": hits is not None}
         finally:
             c.close()
         return _page(request, "lookup.html", "lookup", msg, next, nextlabel, ctx)
@@ -592,24 +595,48 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def lookup_use(org_id: int, url: str = Form("")):
         """Add one of the people found there and draft a message to them. Nothing is sent."""
         from fastapi import HTTPException
-        from ..agents import people, people_search as ps
+        from ..agents import people_search as ps
         c = conn()
         try:
             hit = next((h for h in ps.lookup_hits(c, org_id) or [] if h.url == url), None)
             if hit is None:
                 raise HTTPException(404)
-            name = c.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()["name"]
-            pid = people.add_at_org(c, name, hit.name, hit.headline, hit.url, hit.snippet, _pcfg())
-            if ps.RECRUITER.search(hit.headline or ""):
-                c.execute("UPDATE people SET is_recruiter = 1 WHERE id = ?", (pid,))
-            c.execute("UPDATE people SET in_tracker = 1 WHERE id = ?", (pid,))
-            c.commit()
-            why_not = people.draft_for(c, pid, _pcfg(), _day(), draft_kw or {})
+            return _chosen(c, org_id, hit.name, hit.headline, hit.url, hit.snippet)
         finally:
             c.close()
+
+    @app.post("/lookup/{org_id}/add")
+    def lookup_add(org_id: int, name: str = Form(""), role: str = Form(""), url: str = Form(""), brown: str = Form("")):
+        """Someone she found herself (LinkedIn's alumni list, BrownConnect): typed in by her, never fetched."""
+        from ..agents.people_pages import LINKEDIN_IN
+        url = url.strip()
+        url = url if "://" in url else f"https://{url}"
+        if not name.strip() or not LINKEDIN_IN.match(url):
+            return _go("/lookup", org=org_id, msg="Type their name and the link of their LinkedIn profile (linkedin.com/in/...)")
+        c = conn()
+        try:
+            return _chosen(c, org_id, name.strip(), role, url, "", brown=bool(brown))
+        finally:
+            c.close()
+
+    def _chosen(c, org_id: int, name: str, role: str, url: str, bio: str, brown: bool = False):
+        """Add a person she chose at a place and draft a message to them (sends nothing)."""
+        from fastapi import HTTPException
+        from ..agents import people, people_search as ps
+        org = c.execute("SELECT name FROM organizations WHERE id = ?", (org_id,)).fetchone()
+        if not org:
+            raise HTTPException(404)
+        pid = people.add_at_org(c, org["name"], name, role, url, bio, _pcfg())
+        if ps.RECRUITER.search(role or ""):
+            c.execute("UPDATE people SET is_recruiter = 1 WHERE id = ?", (pid,))
+        c.execute("UPDATE people SET in_tracker = 1 WHERE id = ?", (pid,))
+        c.commit()
+        if brown:
+            people.tag(c, pid, "brown", "Brown alum", _pcfg())
+        why_not = people.draft_for(c, pid, _pcfg(), _day(), draft_kw or {})
         if why_not:
-            return _go("/lookup", org=org_id, msg=f"Added {hit.name}. No message yet: {why_not}")
-        return _go("/lookup", org=org_id, msg=f"Added {hit.name}. Their message is on Today.", next_href="/today#step-4", next_label="Open Today")
+            return _go("/lookup", org=org_id, msg=f"Added {name}. No message yet: {why_not}")
+        return _go("/lookup", org=org_id, msg=f"Added {name}. Their message is on Today.", next_href="/today#step-4", next_label="Open Today")
 
     @app.get("/people")
     def people_page(request: Request, q: str = "", msg: str = "", next: str = "", nextlabel: str = ""):

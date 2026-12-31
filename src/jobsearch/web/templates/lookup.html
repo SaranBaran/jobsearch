@@ -12,7 +12,16 @@
   {% for w in cant[j.id] %}<span class="check">{{ w }}</span>{% endfor %}</div>
 {% else %}<p class="empty">No fitting jobs saved. The app only finds jobs on job boards it can read, so check their website too.</p>{% endfor %}
 {% if total > jobs|length %}<p><a href="/jobs?q={{ org.name|urlencode }}">All {{ total }}</a></p>{% endif %}
-<h2>People at {{ org.name }} ({{ people|length }})</h2>
+{% if mine %}<h2>You already know ({{ mine|length }})</h2>
+{% for m in mine %}<div class="pick"><b><a href="/people/{{ m.id }}">{{ m.name }}</a></b>{% if m.role %} · {{ m.role }}{% endif %}
+  <div class="muted">{{ [m.relationship, m.status]|select|join(' · ') }}</div></div>{% endfor %}{% endif %}
+<h2>Brown alumni</h2>
+<p><a href="https://www.linkedin.com/school/brown-university/people/?keywords={{ org.name|urlencode }}" target="_blank" rel="noopener">Brown alumni at {{ org.name }} on LinkedIn</a>
+  <span class="muted">the fullest list: opens in your browser, the app never reads it</span></p>
+<form method="post" action="/lookup/{{ org.id }}/add"><input name="name" required placeholder="Name"> <input name="role" placeholder="Their job">
+  <input name="url" size="34" required placeholder="linkedin.com/in/... link"> <label><input type="checkbox" name="brown" value="1" checked> Brown alum</label>
+  <button>Add and draft</button></form>
+<h2>Found at {{ org.name }} ({{ people|length }})</h2>
 {% if people %}<p class="muted">Best to write to first. Found by a web search, so open the profile and check they still work there.</p>{% endif %}
 {% for p in people %}
 <div class="pick"><b>{{ p.name }}</b>{% if p.headline %} · {{ p.headline }}{% endif %}

@@ -32,6 +32,8 @@
   <a href="/lookup" class="{{ 'on' if nav == 'lookup' }}">Look up</a>
   <a href="/people" class="{{ 'on' if nav == 'people' }}">People</a>
   <a href="/answers" class="{{ 'on' if nav == 'answers' }}">Answers</a>
+  {% if nav != 'lookup' %}<form class="inline" method="post" action="/lookup" onsubmit="this.querySelector('button').textContent = 'Looking… (up to 30 seconds)'">
+    <input name="place" size="34" maxlength="200" required placeholder="Look up a company or lab: jobs + people"><button>Look up</button></form>{% endif %}
 </nav>
 {# A message aimed at a Today section (at=...) shows there instead (today.html). #}
 {% if msg and not at %}<p class="note">{{ msg }}{% if next %} <a href="{{ next }}">{{ nextlabel or 'Open' }}</a>{% endif %}</p>{% endif %}

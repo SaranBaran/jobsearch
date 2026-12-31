@@ -10,6 +10,7 @@ from tests.test_people_today import DAY1, TodayBase
 from tests.test_web_c import WebBase
 
 IN = "https://www.linkedin.com/in/"
+WITH_BROWN = {**CFG, "warm": {**CFG["warm"], "brown": {"weight": 0.6, "keywords": ["Brown University"]}}}
 AREAS = ["computer vision", "graphics", "robotics"]
 
 
@@ -19,9 +20,11 @@ class Search(unittest.TestCase):
                           hit("Al Other - Engineer - Acme | LinkedIn", IN + "al")],
                          [hit("Bo Example - Designer - Tiny Robots | LinkedIn", IN + "bo", "Brown University"),
                           hit("Vi Example - Computer Vision Engineer - Tiny Robots | LinkedIn", IN + "vi")],
+                         [hit("Cy Example - Data Lead - Tiny Robots | LinkedIn", IN + "cy", "Brown University")],
                          [hit("Re Example - Technical Recruiter - Tiny Robots | LinkedIn", IN + "re")]])
         hits = ps.look_up("Tiny Robots", AREAS, key_fn=lambda: KEY, http=http)
-        self.assertEqual([(h.kind, h.name) for h in hits], [("area", "Vi Example"), ("alum", "Bo Example"), ("recruiter", "Re Example")])
+        self.assertEqual([(h.kind, h.name) for h in hits], [("area", "Vi Example"), ("alum", "Bo Example"), ("alum", "Cy Example"), ("recruiter", "Re Example")])
+        self.assertEqual({c["body"]["max_results"] for c in http.calls}, {20})
         queries = [c["body"]["query"] for c in http.calls]
         self.assertIn('"computer vision" OR "graphics"', queries[0])
         self.assertTrue(all('"Tiny Robots"' in q for q in queries))
@@ -35,6 +38,8 @@ class Search(unittest.TestCase):
         self.assertEqual([p["name"] for p in got], ["alum", "vis", "rec", "prof", "sales", "chief"])
         self.assertIn("Brown University is on their profile", got[0]["why"])
         self.assertIn("computer vision", got[1]["why"])
+        self.assertNotIn("Recruits for", got[2]["why"])
+        self.assertNotIn("Works at", " ".join(p["why"] for p in got))      # a profile may name a past job
 
 
 class Daily(TodayBase):
@@ -67,7 +72,7 @@ class Page(WebBase):
     def lookup_client(self, search):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
-        return TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY1, fetcher=NoSite(),
+        return TestClient(create_app(self.db_path, draft_kw=self.kw, people_cfg=WITH_BROWN, today=lambda: DAY1, fetcher=NoSite(),
                                      allowed_hosts=("testserver",), rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set(),
                                      people_lookup=search, postings_dir=self.tmp.name), follow_redirects=False)
 
@@ -89,6 +94,11 @@ class Page(WebBase):
         self.assertEqual(self.asked, ["Org A"])                            # kept: looking again costs nothing
         self.assertIn("Org A", c.get("/lookup").text)
         self.assertIsNone(self.conn.execute("SELECT 1 FROM people WHERE name = 'Vi Example'").fetchone())
+
+    def test_the_bar_is_on_every_page_once(self):
+        c = self.lookup_client(None)
+        for page in ("/today", "/status", "/jobs", "/people", "/answers", "/lookup"):
+            self.assertEqual(c.get(page).text.count('name="place"'), 1, page)
 
     def test_use_this_person_adds_them_with_a_draft(self):
         self.asked = []
@@ -119,6 +129,33 @@ class Page(WebBase):
         page = self.lookup_client(None).get("/today").text
         self.assertIn("Cy B1", page)
         self.assertNotIn("Ada A1", page)
+
+    def test_people_she_already_knows_there_come_first(self):
+        self.asked = []
+        c = self.lookup_client(self.found)
+        self.conn.execute("INSERT INTO people (name, org_id, role, relationship, status, in_tracker) "
+                          "VALUES ('Kim Known', ?, 'Product Manager', 'Alumni network', 'replied', 1)", (self.org_a,))
+        self.conn.commit()
+        page = c.get(c.post("/lookup", data={"place": "Org A"}).headers["location"]).text
+        self.assertIn("Alumni network", page)
+        self.assertIn("replied", page)
+        self.assertLess(page.index("Kim Known"), page.index("Vi Example"))
+
+    def test_an_alum_she_found_herself(self):
+        """LinkedIn's own alumni list opens in her browser; whoever she picks there is added with the Brown link."""
+        self.asked = []
+        c = self.lookup_client(self.found)
+        self.conn.execute("DELETE FROM people WHERE org_id = ?", (self.org_a,))
+        self.conn.commit()
+        page = c.get(c.post("/lookup", data={"place": "Org A"}).headers["location"]).text
+        self.assertIn("https://www.linkedin.com/school/brown-university/people/?keywords=Org%20A", page)
+        bad = c.post(f"/lookup/{self.org_a}/add", data={"name": "Al Umna", "role": "Engineer", "url": "https://example.org/x"})
+        self.assertIn("LinkedIn+profile", bad.headers["location"])
+        c.post(f"/lookup/{self.org_a}/add", data={"name": "Al Umna", "role": "Engineer", "url": "linkedin.com/in/al", "brown": "1"})
+        p = self.conn.execute("SELECT * FROM people WHERE name = 'Al Umna'").fetchone()
+        self.assertEqual((p["profile_url"], p["org_id"]), ("https://linkedin.com/in/al", self.org_a))
+        self.assertIn("brown", [e["signal"] for e in json.loads(p["evidence_json"])])
+        self.assertTrue(self.conn.execute("SELECT 1 FROM daily_picks WHERE person_id = ? AND purpose = 'lookup'", (p["id"],)).fetchone())
 
     def test_a_failed_people_search_still_shows_the_jobs(self):
         def broken(org):
