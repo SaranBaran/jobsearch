@@ -141,6 +141,63 @@ class Auto(WebBase):
         self.assertNotIn(f'data-why="job-{item}"', page)
         self.assertIn("I like meshes.</textarea>", page)
 
+    def test_a_ban_on_ai_read_only_now_leaves_the_box_empty(self):
+        item, oid = self.job()
+        self.conn.execute("UPDATE opportunities SET posting_text = NULL WHERE id = ?", (oid,))
+        self.conn.commit()
+        with mock.patch.object(packet, "_fetch_text", lambda *a: "Please do not use AI to write your application."):
+            c = self.make_client()
+            self.finish_threads()
+            c.post(f"/today/job/{item}/autofill")
+        self.assertIsNone(self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (item,)).fetchone()[0])
+        self.assertEqual(self.started, [])
+        self.assertIn("asks applicants not to use AI", c.get("/today").text)
+
+    def test_only_one_background_run_at_a_time(self):
+        import threading
+        first, _ = self.job()
+        go, together, most = threading.Event(), [], []
+
+        def slow(m):
+            together.append(1)
+            most.append(len(together))
+            go.wait(5)
+            together.pop()
+            return "{}"
+        c = self.make_client(slow)                       # one run is on
+        second, _ = self.job(title="Vision Intern 2")
+        c.post("/today/start")                           # new jobs came while it was busy
+        self.assertEqual(len(self.app.state.packet_threads), 1)
+        self.assertIn(f'data-why="job-{second}"', c.get("/today").text)
+        go.set()
+        self.finish_threads()
+        self.assertEqual((self.started, max(most)), ([first, second], 1))
+
+    def test_changing_the_why_closes_the_book_on_a_form_already_filled_in(self):
+        item, _ = self.job(status="ready")
+        for d in self.dirs:
+            (d / "p.docx").write_bytes(b"docx")
+        c = self.make_client()
+        self.hold = 0.5
+        c.post("/today/fill-all")
+        time.sleep(0.2)
+        self.assertIn("Filled in 1 answers", c.get("/today").text)
+        c.post(f"/today/job/{item}/approve", data={"why": "My text."})
+        page = c.get("/today").text
+        self.assertNotIn("Filled in 1 answers", page)
+        self.assertIn("has the old letter", page)
+        self.finish_threads()
+        self.assertIn("has the old letter", c.get("/today").text)
+
+    def test_her_text_sent_while_the_letter_is_being_made_is_used(self):
+        c = self.make_client()
+        item, _ = self.job(status="making")
+        n = len(self.started)
+        r = c.post(f"/today/job/{item}/approve", data={"why": "My text."})
+        self.assertIn("goes+into+the+letter", r.headers["location"])
+        self.assertEqual(len(self.started), n)
+        self.assertEqual(self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (item,)).fetchone()[0], "My text.")
+
     def test_a_box_that_cannot_be_written_says_why(self):
         item, oid = self.job(org="Lumen Optics")
         self.conn.execute("UPDATE opportunities SET posting_text = NULL, url = NULL WHERE id = ?", (oid,))

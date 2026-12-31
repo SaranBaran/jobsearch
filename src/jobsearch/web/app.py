@@ -166,15 +166,18 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         def run():
             c = db.connect(db_path)
             try:
-                try:
-                    r = c.execute("SELECT opportunity_id, why, why_source FROM rundown_items WHERE id = ?",
+                while True:                 # again when she changed the Why while it was being made
+                    r = c.execute("SELECT opportunity_id, why, why_source, packet_name FROM rundown_items WHERE id = ?",
                                   (item_id,)).fetchone()
-                    with packet_lock:
-                        res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"])
-                except Exception as e:      # never leave the row 'making'
-                    res = packet.Result("", None, None, "failed",
-                                        [f"Something went wrong ({type(e).__name__}); try again."])
-                rundown.finish(c, item_id, res)
+                    try:
+                        with packet_lock:
+                            res = packet.make(c, r["opportunity_id"], why=r["why"], why_source=r["why_source"],
+                                              keep_cv=bool(r["packet_name"]))
+                    except Exception as e:      # never leave the row 'making'
+                        res = packet.Result("", None, None, "failed",
+                                            [f"Something went wrong ({type(e).__name__}); try again."])
+                    if rundown.finish(c, item_id, res, why=r["why"]):
+                        break
             finally:
                 c.close()
         t = threading.Thread(target=run, daemon=True)
@@ -569,7 +572,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                                  "ORDER BY last_contacted IS NULL, last_contacted DESC, id", (org,)).fetchall()
                 found = [p for p in found if p["person_id"] not in {m["id"] for m in mine}]
                 ctx |= {"jobs": sorted(rows, key=lambda r: bool(cant[r["id"]]))[:10], "total": len(rows), "cant": cant,
-                        "people": found, "mine": mine, "looked": hits is not None}
+                        "people": found, "mine": mine,
+                        "counts": [(k, label, n) for k, label in (("summer", "summer"), ("long", "long-term"))
+                                   if (n := sum(k in r["lists"].split(",") for r in rows))], "looked": hits is not None}
         finally:
             c.close()
         return _page(request, "lookup.html", "lookup", msg, next, nextlabel, ctx)
@@ -818,9 +823,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _jobs_back(msg: str = "", next_href: str = "", next_label: str = ""):
         return _go("/today", "step-3", msg, next_href, next_label)
 
-    def _start(c, item_id: int, why: str, why_source: str | None):
+    def _start(c, item_id: int, why: str, why_source: str | None, only_new: bool = False):
         """approve() is the only gate: the runner starts only when it moved the row to 'making'."""
-        if rundown.approve(c, item_id, why, why_source, datetime.now()):
+        if rundown.approve(c, item_id, why, why_source, datetime.now(), only_new=only_new):
+            if form_state.get(item_id, {}).get("busy") or form_state.get(item_id, {}).get("open"):
+                outdated.add(item_id)
+                form_state[item_id] = {"error": OLD_LETTER}
             start_packet(item_id)
 
     @app.post("/today/job/{item_id}/approve")
@@ -835,10 +843,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             # The form's why_source field is ignored.
             r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (item_id,)).fetchone()
             same = bool(r and why and r["why_source"] == "llm" and r["why"] == why)
+            making = c.execute("SELECT 1 FROM rundown_items WHERE id = ? AND status = 'making'", (item_id,)).fetchone()
             _start(c, item_id, why, "llm" if same else ("typed" if why else None))
         finally:
             c.close()
-        return _jobs_back()
+        return _jobs_back("Saved: your Why goes into the letter being made now." if making and not same else "")
 
     model_lock = threading.Lock()       # one posting at a time: the local model is slow enough already
 
@@ -873,6 +882,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 text = packet._fetch_text(c, r, fetcher).strip()
             except (scout_fetch.FetchError, OSError):
                 text = ""
+            from ..agents import formfill
+            if formfill.forbids_ai(text):
+                return NO_AI, "", ""
             if not text:        # nothing to ground it in: the model would invent
                 return ("Couldn't get the posting text; type it instead.",
                         f"/today/job/{item_id}/posting" if r["url"] else "", "Open posting")
@@ -901,7 +913,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         c.commit()
         return None
 
-    writing = {"n": 0, "after": 0.0}    # _write_ahead runs going on now; when opening Today may start one again
+    writing = {"n": 0, "again": False, "after": 0.0, "lock": threading.Lock()}   # is a _write_ahead run on; run once more after it; when opening Today may start one
     waiting: set = set()        # rows whose empty Why box is being written now
     unwritten: dict = {}        # row -> why its box could not be written ahead (e.g. the posting can't be read)
     preparing: set = set()      # rows the app is about to make ready by itself (shown on Today as such)
@@ -922,6 +934,38 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _write_ahead():
         """Write the empty Why boxes one by one and go straight on to CV + letter, so she only checks, changes and
         submits. A posting that asks for no AI is left to her."""
+        with writing["lock"]:
+            ids = _boxes()
+            if writing["n"]:                    # one run at a time: the one that is on takes the new rows too
+                writing["again"] = True
+                return
+            writing["n"] = 1
+
+        def run():
+            from ..agents import formfill
+            c = db.connect(db_path)
+            todo = ids
+            try:
+                while True:
+                    _write_boxes(c, todo, formfill.forbids_ai)
+                    with writing["lock"]:
+                        if not writing["again"]:
+                            writing["n"] = 0
+                            return
+                        writing["again"] = False
+                        todo = _boxes()
+            finally:
+                with writing["lock"]:
+                    preparing.clear()
+                    waiting.clear()
+                    writing.update(n=0, again=False, after=time.monotonic() + 120)
+                c.close()
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
+
+    def _boxes() -> list[int]:
+        """The undecided rows to write or make now; their empty boxes are marked as waiting, the no-AI ones as hers."""
         from ..agents import formfill
         c = conn()
         try:
@@ -929,47 +973,37 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                              "WHERE i.status = 'shown' AND (COALESCE(i.why, '') = '' OR i.why_source = 'llm') ORDER BY i.id").fetchall()
         finally:
             c.close()
-        unwritten.clear()
-        unwritten.update({r["id"]: NO_AI for r in rows if formfill.forbids_ai(r["posting_text"])})
-        ids = [r["id"] for r in rows if r["id"] not in unwritten]
-        waiting.update(r["id"] for r in rows if r["id"] in ids and not r["why"])
-        writing["n"] += 1
+        for r in rows:
+            unwritten.pop(r["id"], None)
+            if formfill.forbids_ai(r["posting_text"]):
+                unwritten[r["id"]] = NO_AI
+            elif not r["why"]:
+                waiting.add(r["id"])
+        return [r["id"] for r in rows if r["id"] not in unwritten]
 
-        def run():
-            c = db.connect(db_path)
-            down = 0                            # times in a row the model did not answer
-            try:
-                auto = {i for i in ids if _by_itself(c, i)}
-                preparing.update(auto)
-                for i in sorted(ids, key=lambda i: (i not in auto, i)):
-                    with model_lock:
-                        problem = _write_why(c, i, ahead=True)
-                    no_model = bool(problem) and "(Ollama)" in problem[0]
-                    if problem and not no_model:
-                        unwritten[i] = problem[0]
-                    if i in auto:
-                        r = c.execute("SELECT i.why, i.why_source, o.posting_text FROM rundown_items i JOIN opportunities o "
-                                      "ON o.id = i.opportunity_id WHERE i.id = ?", (i,)).fetchone()
-                        if formfill.forbids_ai(r["posting_text"]):      # read only now
-                            unwritten[i] = NO_AI
-                        elif r["why"] and not problem:
-                            _start(c, i, r["why"], r["why_source"])
-                        preparing.discard(i)
-                    waiting.discard(i)
-                    # One slow answer (the laptop just woke up) must not leave the other boxes empty; two = no model.
-                    down = down + 1 if no_model else 0
-                    if down == 2:
-                        break
-                    time.sleep(0.2)             # let a waiting Auto-fill click go first
-            finally:
-                preparing.clear()
-                waiting.clear()
-                writing["after"] = time.monotonic() + 120
-                writing["n"] -= 1
-                c.close()
-        t = threading.Thread(target=run, daemon=True)
-        threads.append(t)
-        t.start()
+    def _write_boxes(c, ids: list[int], forbids_ai):
+        down = 0                                # times in a row the model did not answer
+        auto = {i for i in ids if _by_itself(c, i)}
+        preparing.update(auto)
+        for i in sorted(ids, key=lambda i: (i not in auto, i)):
+            with model_lock:
+                problem = _write_why(c, i, ahead=True)
+            no_model = bool(problem) and "(Ollama)" in problem[0]
+            if problem and not no_model:
+                unwritten[i] = problem[0]
+            if i in auto:
+                r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (i,)).fetchone()
+                if r["why"] and not problem:
+                    _start(c, i, r["why"], r["why_source"], only_new=True)
+                preparing.discard(i)
+            waiting.discard(i)
+            # One slow answer (the laptop just woke up) must not leave the other boxes empty; two = no model.
+            down = down + 1 if no_model else 0
+            if down == 2:
+                break
+            time.sleep(0.2)                     # let a waiting Auto-fill click go first
+        preparing.difference_update(ids)
+        waiting.difference_update(ids)
 
     @app.post("/today/job/{item_id}/autofill")
     def job_autofill(item_id: int, again: str = Form("")):
@@ -1068,6 +1102,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return RedirectResponse(url, status_code=303)
 
     FORMS_AT_ONCE = 5
+    outdated: set = set()       # rows whose open form holds the letter from before her last change
+    OLD_LETTER = "You changed the Why: the form open in Chrome has the old letter. Close that tab, then fill in the form again."
     form_state: dict = {}       # rundown item -> what happened to its form: {'busy'} | {'filled', 'left', 'open'} | {'error'}
 
     @app.get("/answers")
@@ -1171,13 +1207,14 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             res = form_state.get(item_id, {})
             form_state[item_id] = {**res, "open": False}
         else:
-            form_state[item_id] = {**res, "open": "error" not in res}
+            form_state[item_id] = {"error": OLD_LETTER} if item_id in outdated else {**res, "open": "error" not in res}
 
     def _open_forms(jobs: dict, answers: dict, more=None):
         """Fill in these rows' forms ({row id: job}) in one Chrome window, in the background (rule 1): she checks each
         and presses Submit herself."""
         from ..agents import formfill
         for i in jobs:
+            outdated.discard(i)
             form_state[i] = {"busy": True}
 
         def with_pdf(j: dict) -> dict:
@@ -1253,6 +1290,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         def more() -> dict | None:
             for i, j in ready().items():
                 if isinstance(j, dict) and i not in batch:
+                    outdated.discard(i)
                     batch[i] = j                    # _open_forms tidies up every row in batch when the window closes
                     form_state[i] = {"busy": True}
                     return j

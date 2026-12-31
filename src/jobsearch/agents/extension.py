@@ -53,6 +53,8 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
     """What to do with one question {label, kind, hint, max, multi, options}: {"text"}, {"pick": [option numbers]},
     {"file": "cv" | "letter"}, {"open": True} (open the menu and send its options), or None: it is the owner's."""
     label, kind = str(f.get("label") or ""), f.get("kind")
+    if kind not in ("text", "long", "date", "menu", "choice", "file"):
+        return None                                       # e.g. "search": typed text there chooses nothing
     if kind == "file":
         lab = ff._norm(label)
         which = "cv" if re.match(r"(resume|cv)\b", lab) else "letter" if lab.startswith("cover letter") else None

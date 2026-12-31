@@ -206,6 +206,13 @@ class Cover(unittest.TestCase):
         self.assertNotIn("web store", tell("Office manager, some robotics."))       # one word is not a topic
         self.assertNotIn("web store", self.auto_why(self.REPLY, "Robotics and rendering", org="Org A", stories_path=stories.with_name("none")))
 
+    def test_a_broken_why_stories_file_is_named(self):
+        stories = Path(self.tmp.name) / "why.yaml"
+        for bad in ("graphics: [", "graphics:\n  - {lead: x}", "graphics:\n  - lab-story", "- a"):
+            stories.write_text(bad)
+            with self.assertRaisesRegex(coverletter.CoverError, "why.yaml", msg=bad):
+                self.auto_why(self.REPLY, "Robotics and rendering in C++", org="Org A", stories_path=stories)
+
     def test_auto_why_never_tells_a_story_she_has_not_approved(self):
         self.assertNotIn("find the parts", self.story("pending"))
 

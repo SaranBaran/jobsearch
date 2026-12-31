@@ -202,13 +202,17 @@ def _topic_story(job_text: str, text: dict[str, str], path: Path | None = None) 
     the lab and two courses. The owner's list is data/why_stories.yaml: {topic: [{fact, lead}]}, best first. A fact with
     a lead follows it ("In my graphics course, I" + fact); without one its first sentence is told. [] without a list."""
     p = Path(path or ROOT / _cfg().get("why_stories", "data/why_stories.yaml"))
-    stories = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+    try:
+        stories = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+        stories = {k: [(s["fact"], s.get("lead")) for s in v or []] for k, v in stories.items()}
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as e:
+        raise CoverError(f"{p.name} has a mistake in it ({type(e).__name__}): each line needs a fact, like - {{fact: some-id}}") from e
     hits = {k: tailor.keyword_count(job_text, words) for k, words in _PROJECT_KINDS.items()}
     kind = max(hits, key=hits.get)
     if hits[kind] < 2:
         return []
-    return [f"{s['lead']} {_end(_lcfirst(_short(text[s['fact']])))}" if s.get("lead") else re.split(r"(?<=[.!?])\s", text[s["fact"]])[0]
-            for s in stories.get(kind, []) if s["fact"] in text]
+    return [f"{lead} {_end(_lcfirst(_short(text[fact])))}" if lead else re.split(r"(?<=[.!?])\s", text[fact])[0]
+            for fact, lead in stories.get(kind, []) if fact in text]
 
 
 def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = None, base_path: Path | None = None,

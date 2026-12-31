@@ -11,7 +11,7 @@
 {% for j in jobs %}<div><a href="/jobs/{{ j.id }}">{{ j.title }}</a> <span class="muted">{{ j.location or '' }}{% if 'summer' in j.lists %} · summer{% endif %}</span>
   {% for w in cant[j.id] %}<span class="check">{{ w }}</span>{% endfor %}</div>
 {% else %}<p class="empty">No fitting jobs saved. The app only finds jobs on job boards it can read, so check their website too.</p>{% endfor %}
-{% if total > jobs|length %}<p><a href="/jobs?q={{ org.name|urlencode }}">All {{ total }}</a></p>{% endif %}
+{% if total > jobs|length %}<p>{% for k, label, n in counts %}<a href="/jobs?q={{ org.name|urlencode }}&amp;list={{ k }}">All {{ n }} {{ label }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
 {% if mine %}<h2>You already know ({{ mine|length }})</h2>
 {% for m in mine %}<div class="pick"><b><a href="/people/{{ m.id }}">{{ m.name }}</a></b>{% if m.role %} · {{ m.role }}{% endif %}
   <div class="muted">{{ [m.relationship, m.status]|select|join(' · ') }}</div></div>{% endfor %}{% endif %}

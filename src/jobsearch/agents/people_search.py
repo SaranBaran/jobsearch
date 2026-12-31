@@ -115,7 +115,7 @@ def _search(org: str, queries: list[tuple[str, str]], key: str, http, max_result
 def look_up(org: str, areas: list[str], *, key_fn=get_key, http=_post, max_results: int = 20) -> list[Hit]:
     """The Look up page's searches at one company or lab: people in the owner's areas, Brown alumni, recruiters."""
     key = key_fn()
-    either = " OR ".join(f'"{a}"' for a in areas[:5])
+    either = " OR ".join(f'"{a.rstrip("*")}"' for a in areas[:5])
     return _search(org, [("area", f'"{org}" ({either}) engineer OR researcher OR scientist'), ("alum", f'"{org}" "Brown University"'),
                          ("alum", f'Brown University alumni who work at "{org}"'), ("recruiter", f'"{org}" recruiter OR "talent acquisition" OR "university recruiting"')],
                    key, http, max_results)
@@ -225,7 +225,8 @@ def worth_knowing(hits: list[Hit], org: str, areas: list[str]) -> list[dict]:
     out = []
     for i, h in enumerate(hits):
         head = h.headline or ""
-        area = next((a for a in areas if re.search(rf"\b{re.escape(a)}", head, re.IGNORECASE)), "")
+        area = next((m.group(0).strip() for a in areas if (m := re.search(     # "research*" also finds "researcher"
+            rf"\b{re.escape(a.rstrip('*'))}" + (r"\w*" if a.endswith("*") else r"\b"), head, re.IGNORECASE))), "")
         brown = bool(re.search(r"\bBrown University\b", f"{head} {h.snippet}"))
         if _EXEC.search(head):
             rank, why_ = 6, "Very senior, so write only if nobody closer to the work answers"
@@ -234,7 +235,7 @@ def worth_knowing(hits: list[Hit], org: str, areas: list[str]) -> list[dict]:
         elif _RUNS_IT.search(head):
             rank, why_ = (4, f"Senior in {area}, so may decide who joins") if area else (5, "Senior there, area not clear")
         elif area:
-            rank, why_ = (0 if brown else 1), f"Works in {area}, one of your areas"
+            rank, why_ = (0 if brown else 1), f"Their headline says {area}, one of your areas"
         else:
             rank, why_ = (2, f"{org} is on their profile") if brown else (5, f"{org} is on their profile, area not clear")
         if brown:

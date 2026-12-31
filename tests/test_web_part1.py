@@ -458,6 +458,25 @@ class TodayJobs(WebBase):
         self.assertEqual(m.call_args.kwargs["why"], "w")
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")
 
+    def test_default_runner_makes_it_again_when_she_changed_the_why_meanwhile(self):
+        app, c = self._default_runner_client()
+        used = []
+
+        def make(conn, opp_id, *, why, why_source, keep_cv=False):
+            used.append((why, keep_cv))
+            if len(used) == 1:
+                c.post(f"/today/job/{self.item}/approve", data={"why": "her text"})
+            return packet.Result("Org-A", None, None, "pass", [])
+        with mock.patch.object(packet, "make", side_effect=make):
+            c.post(f"/today/job/{self.item}/approve", data={"why": "w"})
+            for t in app.state.packet_threads:
+                t.join(5)
+            c.post(f"/today/job/{self.item}/approve", data={"why": "later"})       # a ready job: its CV stays
+            for t in app.state.packet_threads:
+                t.join(5)
+        self.assertEqual(used, [("w", False), ("her text", False), ("later", True)])
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")
+
     def test_default_runner_makes_one_packet_at_a_time(self):
         app, c = self._default_runner_client()
         other = tracker.add_opportunity(self.conn, None, "Second job", posting_text="Text")

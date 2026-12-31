@@ -50,15 +50,16 @@ _NOT_A_BAN = re.compile(r"\bwe (do not|don[’']t) (treat|see|view)\b"
 
 def forbids_ai(text: str | None) -> bool:
     """Does the posting ask applicants not to use AI? Errs towards yes (rule 1). A sentence only about using it during
-    interviews says nothing about the application."""
+    interviews says nothing about the application; one that names any part of applying does."""
     text = text or ""
     for m in _NO_AI.finditer(text):
         start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
         sentence = re.split(r"[.!?\n]", text[start:], maxsplit=1)[0]
-        harmless = re.search(r"\binterviews?\b", sentence, re.I) or (
+        harmless = re.search(r"\b(during|in) ((the|an|any|our|your|live|video|phone|technical) )*interviews?\b", sentence, re.I) or (
             _NOT_A_BAN.search(sentence) and len(re.findall(_NO, sentence)) == 1)
         if not harmless or re.search(
-                r"\b(appl(y|ying|ications?)|cover letters?|letters?|resumes?|cvs?|essays?|answers?|written|writing)\b", sentence, re.I):
+                r"\b(appl(y|ying|ications?)|cover letters?|letters?|resumes?|cvs?|essays?|answers?|responses?|written|writing|process|stages?"
+                r"|submissions?|submit\w*|assignments?|assessments?|take[- ]?home|statements?|motivation|materials|tests?|exercises?|challenges?)\b", sentence, re.I):
             return True
     return False
 

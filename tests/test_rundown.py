@@ -433,7 +433,7 @@ class ActionsTest(unittest.TestCase):
     def test_approve_twice_is_noop(self):
         it = self.one()
         self.assertTrue(rundown.approve(self.conn, it.id, "because", "typed", self.NOW))
-        self.assertFalse(rundown.approve(self.conn, it.id, "other", "typed", self.NOW))
+        self.assertFalse(rundown.approve(self.conn, it.id, "because", "typed", self.NOW))
         row = self.status(it.id)
         self.assertEqual((row["status"], row["why"], row["why_source"]), ("making", "because", "typed"))
         self.assertIsNotNone(row["started_at"])
@@ -445,6 +445,30 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(self.status(it.id)["error"], "no text.")
         self.assertTrue(rundown.approve(self.conn, it.id, "w", None, self.NOW))
         self.assertIsNone(self.status(it.id)["error"])
+
+    def test_a_why_typed_while_the_letter_is_being_made_is_kept(self):
+        it = self.one()
+        rundown.approve(self.conn, it.id, "app text", "llm", self.NOW)
+        self.assertFalse(rundown.approve(self.conn, it.id, "her text", "typed", self.NOW))     # already being made
+        self.assertFalse(rundown.approve(self.conn, it.id, "app text 2", "llm", self.NOW, only_new=True))
+        row = self.status(it.id)
+        self.assertEqual((row["status"], row["why"]), ("making", "her text"))
+        done = packet.Result("pk", None, None, "pass", [])
+        self.assertFalse(rundown.finish(self.conn, it.id, done, why="app text"))               # made with the old text
+        self.assertEqual(self.status(it.id)["status"], "making")
+        self.assertTrue(rundown.finish(self.conn, it.id, done, why="her text"))
+        self.assertEqual(self.status(it.id)["status"], "ready")
+
+    def test_a_failed_change_leaves_the_job_ready_with_its_old_files(self):
+        it = self.one()
+        rundown.approve(self.conn, it.id, "w", "typed", self.NOW)
+        rundown.finish(self.conn, it.id, packet.Result("pk", None, None, "pass", []))
+        rundown.approve(self.conn, it.id, "new", "typed", self.NOW)
+        rundown.finish(self.conn, it.id, packet.Result("pk", None, None, "failed", ["A fact is gone."]))
+        row = self.status(it.id)
+        self.assertEqual((row["status"], row["packet_name"]), ("ready", "pk"))
+        self.assertIn("A fact is gone.", row["error"])
+        self.assertTrue(rundown.approve(self.conn, it.id, "new", "typed", self.NOW))           # the same text can be tried again
 
     def test_approve_needs_you_remakes(self):
         it = self.one()

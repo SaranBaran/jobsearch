@@ -176,6 +176,8 @@ class Answers(unittest.TestCase):
     def test_forbids_ai(self):
         for bad in ("Please do not use AI to write your application.", "Applications written with ChatGPT will not be considered.",
                     "Do not use AI in your application or during interviews.", "AI is not permitted in cover letters or interviews.",
+                    "Please do not use AI tools at any stage of the hiring or interview process.",
+                    "We do not view AI-generated submissions favorably.", "Do not use ChatGPT for your motivation statement or interviews.",
                     "We don't treat AI kindly, so do not use it or any LLM.", "We do not expect AI in your application, but experience.",
                     "We ask that you complete this without generative AI."):
             self.assertTrue(ff.forbids_ai(bad), bad)

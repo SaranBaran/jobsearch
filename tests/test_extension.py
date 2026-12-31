@@ -198,6 +198,15 @@ class OnThePage(unittest.TestCase):
             page.wait_for_timeout(2500)
             self.assertEqual((page.input_value("#a"), self.asked), ("", []))
 
+    def test_a_type_to_search_box_is_left_to_her(self):
+        """Typed text there chooses nothing, so it must not count as filled in."""
+        page = self.open("""<div data-automation-id="formField-h"><label for="h">Github</label><div data-automation-id="multiSelectContainer">
+          <input id="h" data-automation-id="searchBox"></div></div><div data-automation-id="formField-c"><label for="c">First name</label>
+          <input id="c" role="combobox"></div>""")
+        self.done(page)
+        self.assertEqual((page.input_value("#h"), page.input_value("#c")), ("", ""))
+        self.assertEqual(page.locator("[style*=orange]").count(), 2)
+
     def test_what_she_changes_is_left_alone(self):
         page = self.open(WORKDAY)
         self.done(page)

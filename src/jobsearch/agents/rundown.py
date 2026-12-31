@@ -367,26 +367,43 @@ def add(conn: sqlite3.Connection, opp_id: int, day: date) -> int:
     return conn.execute("SELECT id FROM rundown_items WHERE opportunity_id = ?", (opp_id,)).fetchone()["id"]
 
 
-def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime) -> bool:
-    """shown/failed/needs_you -> making (needs_you = "Remake" with a new why), and ready when the why changed. Else False, so a
-    double click or a reload re-post does nothing (the caller starts the background packet only when this returns
-    True). One UPDATE, so it is atomic."""
-    cur = conn.execute("UPDATE rundown_items SET status = 'making', why = ?, why_source = ?, started_at = ?, "
-                       "error = NULL, packet_name = NULL WHERE id = ? AND (status IN ('shown', 'failed', 'needs_you') "
-                       "OR (status = 'ready' AND COALESCE(why, '') != ?))",
-                       (why, why_source, now.isoformat(timespec="seconds"), item_id, why))
+def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime,
+            only_new: bool = False) -> bool:
+    """shown/failed/needs_you -> making (needs_you = "Remake" with a new why), and ready when the why changed or the last
+    change failed. Else False, so a double click or a reload re-post does nothing (the caller starts the background
+    packet only when this returns True). One UPDATE, so it is atomic. only_new: the app's own start, for a 'shown' row only.
+    A ready row keeps its packet_name while 'making': only its letter is made again, and it can go back (finish).
+    A why typed while the row is 'making' is stored; finish() then says the packet was made with an old one."""
+    allowed = "status = 'shown'" if only_new else ("(status IN ('shown', 'failed', 'needs_you') OR (status = 'ready' AND "
+                                                   "(COALESCE(why, '') != :why OR error IS NOT NULL)))")
+    cur = conn.execute("UPDATE rundown_items SET packet_name = CASE status WHEN 'ready' THEN packet_name END, status = 'making', "
+                       f"why = :why, why_source = :src, started_at = :now, error = NULL WHERE id = :id AND {allowed}",
+                       {"why": why, "src": why_source, "now": now.isoformat(timespec="seconds"), "id": item_id})
+    if not cur.rowcount and not only_new:
+        conn.execute("UPDATE rundown_items SET why = ?, why_source = ? WHERE id = ? AND status = 'making' AND COALESCE(why, '') != ?",
+                     (why, why_source, item_id, why))
     conn.commit()
     return cur.rowcount == 1
 
 
-def finish(conn: sqlite3.Connection, item_id: int, res: "packet.Result") -> None:
-    """Store a packet result: pass -> ready, needs_you -> needs_you, anything else -> failed.
-    Only a row still 'making' changes (one skipped or applied meanwhile is not revived)."""
+def finish(conn: sqlite3.Connection, item_id: int, res: "packet.Result", **made_with) -> bool:
+    """Store a packet result: pass -> ready, needs_you -> needs_you, anything else -> failed, or back to ready with its
+    old letter if it was ready before. Only a row still 'making' changes (one skipped or applied meanwhile is not revived).
+    made_with: why=the text the packet was made with; False when the owner changed it since, so it must be made again."""
     status = res.verdict if res.verdict in ("pass", "needs_you") else "failed"
-    conn.execute("UPDATE rundown_items SET status = ?, packet_name = ?, error = ? WHERE id = ? AND status = 'making'",
-                 ("ready" if status == "pass" else status, res.name or None,
-                  " ".join(res.problems) or None, item_id))
+    problems = " ".join(res.problems) or None
+    same = " AND why IS :why" if "why" in made_with else ""
+    cur = conn.execute("UPDATE rundown_items SET "
+                       "error = CASE WHEN :st = 'failed' AND packet_name IS NOT NULL THEN 'Your change is not in the letter yet: ' || "
+                       "COALESCE(:err, 'it did not work.') || ' The CV and letter here are the ones from before.' ELSE :err END, "
+                       "status = CASE WHEN :st = 'pass' OR (:st = 'failed' AND packet_name IS NOT NULL) THEN 'ready' ELSE :st END, "
+                       "packet_name = CASE WHEN :st = 'failed' AND packet_name IS NOT NULL THEN packet_name ELSE :name END "
+                       f"WHERE id = :id AND status = 'making'{same}",
+                       {"st": status, "err": problems, "name": res.name or None, "id": item_id, "why": made_with.get("why")})
+    changed = "why" in made_with and not cur.rowcount and conn.execute(
+        "SELECT 1 FROM rundown_items WHERE id = ? AND status = 'making'", (item_id,)).fetchone()
     conn.commit()
+    return not changed
 
 
 def skip(conn: sqlite3.Connection, item_id: int, day: date) -> None:

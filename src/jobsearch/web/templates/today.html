@@ -175,7 +175,7 @@
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
   <a href="/today/job/{{ it.id }}/cv">CV</a> (<a href="/today/job/{{ it.id }}/cv?pdf=1">PDF</a>) <a href="/today/job/{{ it.id }}/letter">Letter</a> (<a href="/today/job/{{ it.id }}/letter?pdf=1">PDF</a>)
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
-  {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% else %}<div class="warn">Needs you: {{ it.error }}</div>
+  {% if it.status == 'ready' %}<div class="ok">Reviewer: passed</div>{% if it.error %}<div class="warn">{{ it.error }}</div>{% endif %}{% else %}<div class="warn">Needs you: {{ it.error }}</div>
     {% if org_asks.get(it.id) %}<form method="post" action="/today/job/{{ it.id }}/right-company">
       <button>Yes, {{ org_asks[it.id] }} is the right company</button>
       <span class="muted">clears only this warning</span></form>{% endif %}

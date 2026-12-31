@@ -641,6 +641,8 @@ def draft_for(conn, person_id: int, cfg: dict, today: date, draft_kw: dict) -> s
     p = conn.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
     if conn.execute("SELECT 1 FROM daily_picks WHERE person_id = ? AND status = 'open'", (person_id,)).fetchone():
         return ""
+    if p["pool"] == "dismissed":
+        return "you chose Never for them before"
     if _org_held(conn, p["org_id"], today):
         return "another message to this place is still waiting"
     check = tracker.can_contact(conn, p["org_id"], person_id, today)
@@ -679,6 +681,10 @@ def _today_rows(conn, day: str) -> list:
 def _expire(conn, today: date) -> None:
     cutoff = (today - timedelta(days=int(_cfg().get("open_pick_days", 7)))).isoformat()
     conn.execute("UPDATE daily_picks SET status = 'expired' WHERE status = 'open' AND date <= ?", (cutoff,))
+    # A daily pick known only from a research paper is for one day (unless its LinkedIn request is out).
+    conn.execute("""UPDATE daily_picks SET status = 'expired' WHERE status = 'open' AND purpose = 'daily' AND date < ?
+                    AND person_id IN (SELECT id FROM people WHERE found_via = 'openalex' AND li_request_at IS NULL)""",
+                 (today.isoformat(),))
     conn.commit()
 
 
@@ -699,13 +705,11 @@ def _org_held(conn, org_id: int, today: date | None = None) -> bool:
 
 
 def open_earlier(conn, today: date) -> list:
-    """Unsent picks from earlier days that have not expired yet (still waiting for Sent / skip). Not the people known
-    only from a research paper: those are for one day."""
+    """Unsent picks from earlier days that have not expired yet (still waiting for Sent / skip)."""
+    _expire(conn, today)
     since = (today - timedelta(days=int(_cfg().get("open_pick_days", 7)))).isoformat()
     return conn.execute("""SELECT * FROM daily_picks WHERE status = 'open' AND kind IN ('person', 'recruiter')
                            AND date < ? AND date > ?
-                           AND NOT EXISTS (SELECT 1 FROM people p WHERE p.id = person_id AND p.found_via = 'openalex'
-                                           AND p.li_request_at IS NULL)
                            ORDER BY date, slot""", (today.isoformat(), since)).fetchall()
 
 

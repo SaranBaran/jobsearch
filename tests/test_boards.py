@@ -57,6 +57,18 @@ class Boards(unittest.TestCase):
     def titles(self):
         return [r["title"] for r in self.conn.execute("SELECT title FROM opportunities ORDER BY id")]
 
+    def test_a_known_board_is_read_not_guessed_again(self):
+        """Looking up a followed company by name must not replace its board with another company's."""
+        org = self.flag("https://jobs.ashbyhq.com/tiny-robots", {ASHBY: ashby("Vision Intern")}).org_id
+        self.conn.execute("UPDATE organizations SET name = 'Robo' WHERE id = ?", (org,))
+        other = ASHBY.replace("tiny-robots", "robo")
+        r = self.flag("robo", {ASHBY: ashby("Vision Intern"), other: ashby("A", "B", "C")})
+        self.assertEqual((r.org_id, r.open), (org, 1))
+        before = tuple(self.conn.execute("SELECT site, slug, open_jobs, checked_at FROM boards").fetchone())
+        r = self.flag("Robo", {other: ashby("A", "B", "C")})               # its board doesn't answer today
+        self.assertEqual((r.org_id, r.open), (org, 1))
+        self.assertEqual(tuple(self.conn.execute("SELECT site, slug, open_jobs, checked_at FROM boards").fetchone()), before)
+
     def test_company_name(self):
         r = self.flag("Tiny Robots GmbH", {ASHBY: ashby("Robotics Intern", "Head of Sales", "Office Manager")})
         self.assertEqual((r.name, r.site, r.open, r.added), ("Tiny Robots GmbH", "ashby", 3, 1))

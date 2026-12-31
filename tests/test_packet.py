@@ -67,6 +67,24 @@ class PacketTest(unittest.TestCase):
         self.assertEqual((r.verdict, r.problems), ("pass", []))
         self.assertEqual((r.cv, r.cover), (Path("cv.docx"), Path("cover.docx")))
 
+    def test_a_changed_why_makes_only_the_letter_again_and_a_failure_puts_the_old_one_back(self):
+        dirs = [Path(self.tmp.name) / d for d in ("cvs", "covers")]
+        oid = self.opp()
+        name = packet.packet_name("Lab X / ETH", "Research Intern, Vision", oid)
+        for d in dirs:
+            d.mkdir()
+            (d / f"{name}.docx").write_text("old")
+        letter = dirs[1] / f"{name}.docx"
+
+        def broken(**kw):
+            letter.write_text("half new")
+            raise tailor.TailorError("A fact is gone.")
+        with mock.patch.object(packet, "out_dirs", lambda: tuple(dirs)):
+            r = self.run_make(oid, keep_cv=True)
+            self.assertEqual(([c[0] for c in self.calls], r.cv), (["cover"], dirs[0] / f"{name}.docx"))
+            r = self.run_make(oid, keep_cv=True, makers={**self.makers(), "cover": broken})
+        self.assertEqual((r.verdict, letter.read_text()), ("failed", "old"))
+
     def test_one_needs_you_is_needs_you(self):
         self.reports = [report("pass"), report("needs_you", "Unknown number 40%", "Name not in facts")]
         r = self.run_make(self.opp())

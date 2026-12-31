@@ -93,8 +93,24 @@ def _fetch_text(conn, opp, fetcher) -> str:
 
 
 def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=None,
-         makers: dict | None = None) -> Result:
-    """Build the CV and letter for one saved job and review them. `why_source` ('typed' | 'llm') goes to the letter."""
+         makers: dict | None = None, keep_cv: bool = False) -> Result:
+    """Build the CV and letter for one saved job and review them. `why_source` ('typed' | 'llm') goes to the letter.
+    keep_cv: the job was ready and only its Why changed: the CV (maybe edited by the owner) stays, and the old letter
+    comes back if the new one can't be made."""
+    old = {}
+    if keep_cv:
+        row = conn.execute("SELECT o.title, g.name FROM opportunities o LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?",
+                           (opp_id,)).fetchone()
+        name = packet_name(row["name"] or "", row["title"] or "", opp_id)
+        old = {p: p.read_bytes() for p in out_dirs()[1].glob(f"{name}.*")}
+    res = _make(conn, opp_id, why=why, why_source=why_source, fetcher=fetcher, makers=makers, keep_cv=keep_cv)
+    if res.verdict == "failed":
+        for p, data in old.items():
+            p.write_bytes(data)
+    return res
+
+
+def _make(conn, opp_id: int, *, why, why_source, fetcher, makers, keep_cv) -> Result:
     m = {"cv": _make_cv, "cover": _make_cover, "review": _review, **(makers or {})}
     opp = conn.execute("SELECT o.*, g.name AS org_name FROM opportunities o "
                        "LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?", (opp_id,)).fetchone()
@@ -113,8 +129,9 @@ def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=
         # Laidlaw counts only on a summer job (same rule as the CLI).
         laidlaw = bool(opp["laidlaw"]) and "summer" in (opp["lists"] or "").split(",")
         extra = []
+        kept = out_dirs()[0] / f"{name}.docx"
         try:
-            cv = m["cv"](job_text=text, name=name, kind=opp["kind"], track=opp["track"])
+            cv = kept if keep_cv and kept.exists() else m["cv"](job_text=text, name=name, kind=opp["kind"], track=opp["track"])
         except CVTooLong as e:             # keep the file; the letter and review still run
             cv = e.path
             extra = [f"CV is {e.pages} pages: edit the plan ({e.plan}) and remake."]

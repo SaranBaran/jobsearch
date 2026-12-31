@@ -176,6 +176,14 @@ def flag(conn: sqlite3.Connection, text: str, fetcher, *, cfg: dict, postings_di
                 found = (*hit, jobs_on(*hit, fetcher))
         except FetchError:
             pass                                     # try the name below; else the company is only flagged
+    if not is_link:                                  # a company whose board is known: read that one, never guess again
+        b = conn.execute("SELECT b.*, g.name FROM boards b JOIN organizations g ON g.id = b.org_id "
+                         "WHERE lower(g.name) = lower(?) AND b.site IS NOT NULL", (name,)).fetchone()
+        if b:
+            try:
+                found = (b["site"], b["slug"], jobs_on(b["site"], b["slug"], fetcher))
+            except FetchError:                       # not answering now: the daily check tries again
+                return Flagged(b["name"], b["site"], b["open_jobs"] or 0, 0, "", b["org_id"])
     found = found or _guess(name, fetcher)
     site, slug, jobs = found or (None, None, [])
     if is_link:                                      # a typed name stays as typed

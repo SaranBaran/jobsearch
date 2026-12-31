@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from jobsearch import tracker
 from jobsearch.agents import people, people_search as ps
 from jobsearch.agents.scout_fetch import FetchError
 from tests.test_people_score import CFG
@@ -37,7 +38,12 @@ class Search(unittest.TestCase):
                                 H("alum", "Robotics Engineer", "studied at Brown University")], "Tiny Robots", AREAS)
         self.assertEqual([p["name"] for p in got], ["alum", "vis", "rec", "prof", "sales", "chief"])
         self.assertIn("Brown University is on their profile", got[0]["why"])
-        self.assertIn("computer vision", got[1]["why"])
+        self.assertIn("Computer Vision", got[1]["why"])
+        near = lambda head: ps.worth_knowing([H("x", head)], "Tiny Robots", ["AI", "research*"])[0]["why"]
+        self.assertIn("one of your areas", near("AI Engineer"))
+        self.assertIn("one of your areas", near("Researcher"))
+        for head in ("Aircraft Technician", "Aide to the Director"):
+            self.assertNotIn("your areas", near(head))
         self.assertNotIn("Recruits for", got[2]["why"])
         self.assertNotIn("Works at", " ".join(p["why"] for p in got))      # a profile may name a past job
 
@@ -156,6 +162,37 @@ class Page(WebBase):
         self.assertEqual((p["profile_url"], p["org_id"]), ("https://linkedin.com/in/al", self.org_a))
         self.assertIn("brown", [e["signal"] for e in json.loads(p["evidence_json"])])
         self.assertTrue(self.conn.execute("SELECT 1 FROM daily_picks WHERE person_id = ? AND purpose = 'lookup'", (p["id"],)).fetchone())
+
+    def test_a_follow_up_to_a_paper_author_stays_and_an_old_daily_pick_frees_the_place(self):
+        from datetime import timedelta
+        self.conn.execute("UPDATE people SET found_via = 'openalex' WHERE name IN ('Ada A1', 'Cy B1')")
+        for name, purpose in (("Ada A1", "daily"), ("Cy B1", "chain")):
+            self.conn.execute("INSERT INTO daily_picks (date, slot, kind, person_id, org_id, purpose) SELECT ?, 1, 'person', id, org_id, ? "
+                              "FROM people WHERE name = ?", ((DAY1 - timedelta(days=1)).isoformat(), purpose, name))
+        self.conn.commit()
+        page = self.lookup_client(None).get("/today").text
+        self.assertIn("Cy B1", page)
+        self.assertNotIn("Ada A1", page)
+        self.assertFalse(people._org_held(self.conn, self.org_a, DAY1))
+
+    def test_no_draft_to_someone_she_said_never_to(self):
+        self.asked = []
+        c = self.lookup_client(self.found)
+        self.conn.execute("INSERT INTO people (name, org_id, profile_url, pool, in_tracker) VALUES ('Vi Example', ?, ?, 'dismissed', 0)",
+                          (self.org_a, IN + "vi"))
+        self.conn.commit()
+        c.post("/lookup", data={"place": "Org A"})
+        r = c.post(f"/lookup/{self.org_a}/use", data={"url": IN + "vi"})
+        self.assertIn("Never", r.headers["location"])
+        self.assertFalse(self.conn.execute("SELECT 1 FROM daily_picks WHERE purpose = 'lookup'").fetchone())
+
+    def test_links_to_all_jobs_open_the_list_they_are_in(self):
+        for n in range(12):
+            tracker.add_opportunity(self.conn, self.org_a, f"Engineer {n}", lists="long")
+        self.conn.commit()
+        page = self.lookup_client(None).get(f"/lookup?org={self.org_a}").text
+        self.assertIn('href="/jobs?q=Org%20A&amp;list=long">All 13 long-term', page)
+        self.assertIn('href="/jobs?q=Org%20A&amp;list=summer">All 1 summer', page)
 
     def test_a_failed_people_search_still_shows_the_jobs(self):
         def broken(org):

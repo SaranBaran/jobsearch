@@ -6,6 +6,8 @@
   const shown = e => e.getClientRects().length > 0;
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const BOX = "[data-automation-id^='formField-'], .application-question, fieldset, [role=group][aria-labelledby], .form-group, .field";
+  // Boxes where you type and then choose from a list: typed text alone counts for nothing there.
+  const SEARCH = "[role=combobox], [aria-autocomplete=list], [data-automation-id=searchBox], [data-automation-id=multiSelectContainer] input, #location-input";
   const NOT_CHOSEN = /^(select( one|\.\.\.| \.\.\.|…)?|choose.*|please select.*|--.*)?$/i;
   const seen = new WeakSet();                      // each question is tried once; after that it is hers
   let filled = 0, left = 0, working = false, paused = false;
@@ -38,7 +40,7 @@
       }
       const f = {el, box: box || el.parentElement, label: question(el, box, false), max: el.maxLength > 0 ? el.maxLength : 0};
       f.kind = type === "file" ? "file" : el.tagName === "SELECT" || el.tagName === "BUTTON" ? "menu" : el.tagName === "TEXTAREA" ? "long"
-        : /^dateSectionMonth/.test(el.dataset.automationId || "") ? "date" : "text";
+        : /^dateSectionMonth/.test(el.dataset.automationId || "") ? "date" : el.matches(SEARCH) ? "search" : "text";
       if (el.tagName === "SELECT") f.options = [...el.options].map(text);
       const hint = f.box && f.box.querySelector("[id$=-description], .description");
       f.hint = text(hint);
@@ -53,6 +55,7 @@
     if (f.kind === "file") return f.el.files.length > 0 || /\.(pdf|docx?)\b/i.test(text(f.box));
     if (f.kind === "choice") return f.all.some(e => e.checked);
     if (f.kind === "menu") return !NOT_CHOSEN.test(f.el.tagName === "SELECT" ? text(f.el.selectedOptions[0]) : text(f.el));
+    if (f.kind === "search") return !!f.el.value.trim() || !!f.box.querySelector("[data-automation-id=selectedItem]");
     if (f.kind === "date") return parts(f).every(e => !e || e.value.trim());
     return !!f.el.value.trim();
   }
