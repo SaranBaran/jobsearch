@@ -107,9 +107,25 @@ _DECLINE = ["i prefer not", "prefer not", "decline", "i decline", "i don't wish"
 
 def _matching(q: dict, value: str, offered: list[str]) -> list[int]:
     """Which offered options say this menu answer, in the form's own words ("Woman" -> "Female")."""
-    ways = _DECLINE if value == PREFER_NOT else q["options"].get(value, [value])
-    said = [_norm(o).replace("\u2019", "'") for o in offered]
-    return [i for i, o in enumerate(said) if any(re.match(re.escape(_norm(w)) + r"(?!\w)", o) for w in ways)]
+    said = [_norm(o).replace("\u2019", "'").replace("\u2013", "-") for o in offered]
+    if q.get("number") and value.isdigit():
+        return [i for i, o in enumerate(said) if _in_range(int(value), o)]
+    ways = _DECLINE if value == PREFER_NOT else q.get("options", {}).get(value, [value])
+    hits = [i for i, o in enumerate(said) if any(re.match(re.escape(_norm(w)) + r"(?!\w)", o) for w in ways)]
+    other = q.get("otherwise")
+    return hits if hits or not other or value in (other, PREFER_NOT) else _matching(q, other, offered)
+
+
+def _in_range(n: int, option: str) -> bool:
+    """Is 22 in "18-24", "under 30" or "22 or older"?"""
+    if m := re.fullmatch(r"(\d+)\s*(?:-|to)\s*(\d+)( years.*)?", option):
+        return int(m[1]) <= n <= int(m[2])
+    if m := re.match(r"(?:under|below|less than|younger than) (\d+)", option):
+        return n < int(m[1])
+    if m := re.match(r"(?:over|above|older than) (\d+)", option):
+        return n > int(m[1])
+    m = re.match(r"(\d+)\s*(\+|or older|or over|and over|and older|or above)", option)
+    return bool(m) and n >= int(m[1])
 
 
 _WHY = re.compile(r"(your )?motivation( letter| statement)?|what motivates you to (apply|join|work)\b.*"
@@ -298,9 +314,9 @@ def _choose_known(el, q: dict, answer: str) -> bool:
         if answer.lower() != "yes" or any(b.get_attribute("type") != "checkbox" for b in boxes):
             return False
         picks = [i for i, n in enumerate(names) if n and not re.match(r"(other|none|not)\b", _norm(n))]
-    elif q.get("options"):
+    elif q.get("options") or q.get("number"):
         hits = [_matching(q, v, names) for v in answer.split("; ")]
-        picks = [h[0] for h in hits] if all(len(h) == 1 for h in hits) else []
+        picks = sorted({h[0] for h in hits}) if all(len(h) == 1 for h in hits) else []
         if len(picks) > 1 and boxes[0].get_attribute("type") == "radio":
             return False
     else:
@@ -346,16 +362,20 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
             return False
         btn.click()
         return btn.get_attribute("aria-pressed") == "true"
-    if f["kind"] == "combo" and q.get("options"):
-        el.click()
-        page.wait_for_timeout(500)
-        offered = page.locator("[role=option]:visible").all()
-        hits = _matching(q, answer, [o.inner_text() for o in offered])       # several answers: no single option says it
-        if len(hits) == 1:
+    if f["kind"] == "combo" and (q.get("options") or q.get("number")):
+        values = answer.split("; ")
+        if len(values) > 1 and not el.evaluate("e => !!e.closest('[class*=is-multi]')"):
+            return False                       # only one can be chosen here: the owner decides which
+        for v in values:
+            el.click()
+            page.wait_for_timeout(500)
+            offered = page.locator("[role=option]:visible").all()
+            hits = _matching(q, v, [o.inner_text() for o in offered])
+            if len(hits) != 1:
+                page.keyboard.press("Escape")
+                return False
             offered[hits[0]].click()
-            return True
-        page.keyboard.press("Escape")
-        return False
+        return True
     if f["kind"] == "combo":
         return _pick(page, el, answer)
     el.fill(answer)

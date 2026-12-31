@@ -26,12 +26,12 @@
 - {id: in_person, ask: "Willing to work in person and to relocate, anywhere? (Yes / No)", match: [work in person, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating], not: [assistance, support, currently live]}
 - {id: all_locations, all: true, ask: "Tick every location a form offers? (Yes / No)", match: [which location, which locations, which location(s), which office, which offices, preferred locations], not: [currently, based, live]}
 # Personal questions: only ever the owner's own choice, from a menu. options: the menu, each with the ways forms spell it.
-# Every menu also has "Prefer not to answer". multi: more than one may be chosen.
-- {id: age, personal: true, ask: Age, match: [your age, current age, age group, age range], options: {Under 30: [under 30], 30-39: [30-39], 40-49: [40-49], 50-59: [50-59], 60 or older: [60 or older, 60+]}}
+# Every menu also has "Prefer not to answer". multi: more than one may be chosen. otherwise: used when a form lacks the choice.
+- {id: age, number: true, ask: "Your age, in years", match: [your age, current age, age group, age range]}
 - {id: gender, personal: true, ask: Gender, match: [gender], not: [sexual orientation, transgender], options: {Woman: [woman, female], Man: [man, male], Non-binary: [non-binary, nonbinary, non binary]}}
 - {id: transgender, personal: true, ask: "Do you identify as transgender?", match: [transgender], options: {"Yes": ["yes"], "No": ["no"]}}
 - {id: orientation, personal: true, multi: true, ask: Sexual orientation, match: [sexual orientation], options: {Asexual: [asexual], Bisexual: [bisexual], Gay: [gay, lesbian and/or gay, lesbian or gay], Heterosexual: [heterosexual, straight], Lesbian: [lesbian, gay or lesbian], Queer: [queer, "bisexual, pansexual, and/or queer"]}}
-- {id: ethnicity, personal: true, multi: true, ask: Ethnicity, match: [ethnicity, ethnicities, race], not: [hispanic, latino], options: {Asian: [asian], Black: [black], Hispanic or Latino: [hispanic, latin, latino, latina, latinx, latine], Indigenous: [indigenous, native american, american indian, alaskan native], Middle Eastern: [middle eastern], Pacific Islander: [pacific islander, native hawaiian], White: [white], Other: [other]}}
+- {id: ethnicity, personal: true, multi: true, otherwise: Other, ask: Ethnicity, match: [ethnicity, ethnicities, race], not: [hispanic, latino], options: {Asian: [asian], Black: [black], Hispanic or Latino: [hispanic, latin, latino, latina, latinx, latine], Indigenous: [indigenous, native american, american indian, alaskan native], Middle Eastern: [middle eastern], Pacific Islander: [pacific islander, native hawaiian], White: [white], Other: [other]}}
 - {id: hispanic, personal: true, ask: "Are you Hispanic or Latino?", match: [are you hispanic], options: {"Yes": ["yes"], "No": ["no"]}}
 - {id: veteran, personal: true, ask: Veteran status, match: [veteran], options: {Not a veteran: ["no", i am not], Veteran: ["yes", i identify as]}}
 - {id: disability, personal: true, ask: "Do you have a disability?", match: [disability], options: {"Yes": ["yes"], "No": ["no"]}}

@@ -272,9 +272,31 @@ class Fill(unittest.TestCase):
             r = self.run_on(form)
         self.assertEqual(self.js(on), ["Female", "I don\u2019t wish to answer", "Asian or Asian American", "White", "Springfield", "Shelbyville"])
         self.assertEqual(r["left"], ["Data Consent"])
-        with mock.patch.dict(ANSWERS, ethnicity="Asian; Middle Eastern"):      # one is not offered: hers to decide
+        with mock.patch.dict(ANSWERS, ethnicity="Middle Eastern"):              # not offered: "Other", as she asked
             self.run_on(form)
+        self.assertEqual(self.js(on), ["Other"])
+        with mock.patch.dict(ANSWERS, ethnicity="Middle Eastern"):              # no "Other" either: hers to decide
+            self.run_on(form.replace("Other", "Unknown"))
         self.assertEqual(self.js(on), [])
+
+    def test_age_finds_its_range(self):
+        q = next(q for q in ff.questions() if q["id"] == "age")
+        for offered, want in ((["Under 30", "30-39", "60 or older", "I prefer not to answer"], [0]), (["Under 18", "18 - 24", "25\u201334", "65+"], [1]),
+                              (["18-21", "22 or older"], [1]), (["30-39", "Over 40"], [])):
+            self.assertEqual(ff._matching(q, "22", offered), want, offered)
+
+    def test_two_answers_in_a_drop_down_that_allows_several(self):
+        extra = """<div class="select__container"><label for="so">I identify my sexual orientation as:</label>
+          <div class="select__value-container--is-multi"><span id="shown"></span><input id="so" role="combobox"></div><div id="menu"></div></div>
+          <script>so.onclick = () => { menu.innerHTML = ""; for (const t of ["Asexual", "Lesbian and/or gay", "Bisexual, pansexual, and/or queer"]) {
+            const o = document.createElement("div"); o.setAttribute("role", "option"); o.innerText = t;
+            o.onclick = () => { shown.innerHTML += "<b class=select__multi-value>" + t + "</b>"; menu.innerHTML = ""; }; menu.append(o); } }</script><button type="submit">"""
+        html = GREENHOUSE.replace('<button type="submit">', extra)
+        with mock.patch.dict(ANSWERS, orientation="Lesbian; Queer"):
+            self.run_on(html)
+            self.assertEqual(self.js("[...shown.children].map(e => e.innerText)"), ["Lesbian and/or gay", "Bisexual, pansexual, and/or queer"])
+            r = self.run_on(html.replace("--is-multi", ""))                 # only one allowed: hers to decide
+            self.assertIn("I identify my sexual orientation as:", r["left"])
 
     def test_personal_answer_in_a_drop_down(self):
         with mock.patch.dict(ANSWERS, disability="No"):

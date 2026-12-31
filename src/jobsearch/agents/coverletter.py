@@ -181,7 +181,9 @@ def project_story(job_text: str, why: str = "", *, facts_path: Path | None = Non
     hits = {k: tailor.keyword_count(job_text, words) for k, words in _PROJECT_KINDS.items() if f"project-story-{k}" in text}
     kind = max(hits, key=hits.get, default=None)
     if kind and (hits[kind] or kind == "learning"):          # a job that names none of them gets the deep learning one
-        return text[f"project-story-{kind}"]
+        # The lab sentence only where the job is about graphics, 3D, vision or robots.
+        lab = text.get("project-story-lab") if tailor.keyword_count(job_text, _PROJECT_KINDS["graphics"]) >= 2 and kind != "rights" else None
+        return " ".join(x for x in (text[f"project-story-{kind}"], lab) if x)
     told = [(text[_story_id(b.role)], b.score) for b in choose_blocks(job_text, facts_path, base_path)
             if b.role and _story_id(b.role) in text]
     told = [(t, n) for t, n in told if not re.search(r"\bplan(?:ning)?\b", t, re.I)]

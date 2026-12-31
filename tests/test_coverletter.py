@@ -183,6 +183,10 @@ class Cover(unittest.TestCase):
         for job, want in (("Rendering and 3D graphics intern", "graphics"), ("Research on language models", "learning"),
                           ("Human rights investigations", "rights"), ("Summer intern", "learning")):
             self.assertEqual(tell(job), f"I made {want}.", job)
+        self.facts.write_text(self.facts.read_text() + "  - {id: project-story-lab, text: 'I work in a lab.', source: s, allowed_uses: [cv], status: approved}\n")
+        self.assertEqual(tell("Rendering and 3D graphics intern"), "I made graphics. I work in a lab.")
+        self.assertEqual(tell("Research on language models"), "I made learning.")      # the lab only where it fits the job
+        self.assertEqual(tell("Security and machine learning, some C++"), "I made learning.")        # one word is not a fit
         self.facts.write_text(self.facts.read_text().replace("I made learning.', source: s, allowed_uses: [cv], status: approved",
                                                              "I made learning.', source: s, allowed_uses: [cv], status: pending"))
         self.assertIn("find the parts", tell("Summer intern"))             # no kind fits: not just any project
