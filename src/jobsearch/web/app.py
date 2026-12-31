@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
-from fastapi import FastAPI, Form, Query, Request
+from fastapi import Body, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -129,6 +129,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         came from; clients that say nothing (curl, tests) are allowed. Origin "null" never matches."""
         if not host_ok(request):
             return PlainTextResponse("unknown host refused", status_code=403)
+        if request.url.path.startswith("/ext/"):     # our own Chrome extension, by its fixed id, and nothing else
+            from ..agents.extension import ORIGIN
+            if request.headers.get("origin") != ORIGIN:
+                return PlainTextResponse("cross-site request refused", status_code=403)
+            return await call_next(request)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             site = request.headers.get("sec-fetch-site")
             origin = request.headers.get("origin") or request.headers.get("referer")
@@ -1082,8 +1087,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             formfill.learn(pairs, forget=True)
         return _go("/answers", msg="Saved.", next_href="/today#step-3", next_label="Back to the jobs")
 
-    def _form_job(c, item_id: int, answers: dict) -> dict | tuple:
-        """What open_and_fill needs for this row, or the message (as _go arguments) saying why its form stays shut."""
+    def _form_job(c, item_id: int, answers: dict, by_app: bool = True) -> dict | tuple:
+        """What open_and_fill needs for this row, or the message (as _go arguments) saying why its form stays shut.
+        by_app=False: for the Chrome extension, which works on other sites."""
         from ..agents import coverletter, formfill, packet, reviewer
         r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text, g.name AS org FROM rundown_items i "
                       "JOIN opportunities o ON o.id = i.opportunity_id LEFT JOIN organizations g ON g.id = o.org_id "
@@ -1093,7 +1099,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         files = {k: d / f"{r['packet_name']}.docx" for k, d in zip(("cv", "letter"), packet.out_dirs())}
         if any(reviewer.current_status(c, p) not in ("pass", "pass_with_ok") for p in files.values()):
             return ("The CV or letter changed since its review, so I didn't open the form.",)
-        if not formfill.site(r["url"]):
+        if by_app and not formfill.site(r["url"]):
             return ("I can only fill in Greenhouse and Ashby forms.",)
         if formfill.forbids_ai(r["posting_text"]):
             return ("This posting seems to ask applicants not to use AI, so fill it in yourself.",)
@@ -1106,6 +1112,50 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             project = ""
         return {"url": r["url"], "files": files, "why": why, "project": project, "org": r["org"] or "",
                 "report": lambda res: _form_result(item_id, res)}
+
+    def _ext_job(c, url: str):
+        """(row, _form_job result) of the ready job whose application is open in the owner's Chrome, or (None, None)."""
+        from ..agents import extension, formfill
+        rows = [r for r in c.execute("SELECT i.id, o.url, o.title, o.posting_text, g.name AS org FROM rundown_items i "
+                                     "JOIN opportunities o ON o.id = i.opportunity_id LEFT JOIN organizations g ON g.id = o.org_id "
+                                     "WHERE i.status = 'ready'") if extension.same_job(r["url"], url)]
+        return (rows[0], _form_job(c, rows[0]["id"], formfill.load_answers(), by_app=False)) if len(rows) == 1 else (None, None)
+
+    @app.post("/ext/answers")
+    def ext_answers(body: dict = Body(...)):
+        """The Chrome extension's questions -> an answer or null for each. She presses Next and Submit herself."""
+        from ..agents import extension, formfill
+        fields = [f for f in body.get("fields") or [] if isinstance(f, dict)][:300]
+        c = conn()
+        try:
+            row, job = _ext_job(c, str(body.get("url") or ""))
+        finally:
+            c.close()
+        name = f"{row['title']} · {row['org']}" if row else ""
+        if formfill.forbids_ai(str(body.get("text") or "")) or (row and formfill.forbids_ai(row["posting_text"])):
+            return {"job": name, "note": "This job seems to ask applicants not to use AI, so I left it to you.", "answers": [None] * len(fields)}
+        note = "" if isinstance(job, dict) else job[0] if job else \
+            "This job isn't ready on Today, so I only use your saved answers (no Why, CV or letter)."
+        job = job if isinstance(job, dict) else {}
+        answers, learned = formfill.load_answers(), formfill.load_learned()
+        out = [extension.reply(f, answers, learned=learned, why=job.get("why", ""), project=job.get("project", ""),
+                               org=job.get("org", "")) for f in fields]
+        return {"job": name, "note": note, "answers": [None if a and "file" in a and not job else a for a in out]}
+
+    @app.post("/ext/file")
+    def ext_file(body: dict = Body(...)):
+        """The reviewed CV or letter of the job on the open page."""
+        from fastapi import HTTPException
+        c = conn()
+        try:
+            _, job = _ext_job(c, str(body.get("url") or ""))
+        finally:
+            c.close()
+        path = job["files"].get(body.get("which")) if isinstance(job, dict) else None
+        if not path:
+            raise HTTPException(404)
+        path = (to_pdf and to_pdf(path)) or path
+        return FileResponse(path, filename=path.name)
 
     def _form_result(item_id: int, res: dict):
         """What the form window says about this row. Submitted (by her, confirmed by the site) = applied."""
@@ -1423,11 +1473,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         }
         # Start today again after a failed job or people list (pick and make_today add only what is missing).
         show_start = not made or bool(job_fail or people_fail)
-        from ..agents import formfill
+        from ..agents import extension, formfill
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
                       "dive": dive, "preparing": set(preparing), "waiting": set(waiting), "unwritten": dict(unwritten), "to_open": min(len(_forms_to_open(jobs, cant)), FORMS_AT_ONCE),
-                      "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks, "cant": cant,
+                      "forms": form_state, "can_fill": formfill.site, "can_extend": extension.works_on, "org_asks": org_asks, "cant": cant,
                       "day": day.isoformat()}, at)
 
     def _message_link(message_id: str) -> str:

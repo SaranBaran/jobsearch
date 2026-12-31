@@ -165,3 +165,9 @@ python -m jobsearch people add-recruiter "Name" --org "Org" --url <profile you f
 - Recruiters can't be found without LinkedIn, so the recruiter slot gives Google `site:linkedin.com/in`
   search links. You open them, pick someone, and add them with `add-recruiter`.
 - Never: sending, fetching LinkedIn, guessing emails. OpenAlex requests carry no email or personal data.
+
+## Chrome extension: fill in Workday, Amazon and Lever forms (`extension/`)
+For sites the app does not open itself. It runs in your own Chrome, asks the app on this computer (port 8001) for each
+answer, and types it in on every page. You sign in, press Next and press Submit. What it can't answer gets an orange outline.
+Install once: open `chrome://extensions`, turn on Developer mode, press "Load unpacked", choose the `extension` folder.
+After a change to that folder, press the reload arrow on its card.

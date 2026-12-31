@@ -1,0 +1,163 @@
+// Fills in the questions on this page of a job application. It never presses Next, Save or Submit, never signs in, and
+// never changes a box that already holds something. What it cannot answer gets an orange line.
+(() => {
+  const applying = () => /\/(apply|application)(\/|$)/i.test(location.pathname);
+  const text = e => (e ? e.innerText || e.textContent || "" : "").replace(/\s+/g, " ").trim();
+  const shown = e => e.getClientRects().length > 0;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const BOX = "[data-automation-id^='formField-'], .application-question, fieldset, [role=group][aria-labelledby], .form-group, .field";
+  const NOT_CHOSEN = /^(select( one|\.\.\.| \.\.\.|…)?|choose.*|please select.*|--.*)?$/i;
+  const seen = new WeakSet();                      // each question is tried once; after that it is hers
+  let filled = 0, left = 0, working = false, paused = false;
+
+  const byIds = ids => (ids || "").split(/\s+/).map(i => text(document.getElementById(i))).filter(Boolean).join(" ");
+  function question(el, box, group) {
+    const own = box && box.querySelector("legend, .application-label");
+    if (own && text(own)) return text(own);
+    if (box && box.matches("[aria-labelledby]")) return byIds(box.getAttribute("aria-labelledby"));
+    if (!group && el.labels && el.labels[0]) return text(el.labels[0]);
+    const inBox = box && box.querySelector("label");
+    return (inBox && !group && text(inBox)) || byIds(el.getAttribute("aria-labelledby")) || el.getAttribute("aria-label") || text(inBox);
+  }
+
+  // The questions on the page that were not tried yet: [{el, box, kind, label, ...}].
+  function scan() {
+    const out = [], groups = new Map();
+    for (const el of document.querySelectorAll("input, textarea, select, button[aria-haspopup=listbox]")) {
+      if (seen.has(el) || el.disabled || el.readOnly || el.closest("#jobsearch-panel")) continue;
+      const type = el.type, box = el.closest(BOX);
+      if (["hidden", "submit", "button", "password", "search", "reset", "image"].includes(type) && el.tagName !== "BUTTON") continue;
+      if (type === "file" ? !(box && shown(box)) : !shown(el) && !(["radio", "checkbox"].includes(type) && box && shown(box))) continue;
+      if (/^dateSection(Day|Year)/.test(el.dataset.automationId || "")) { seen.add(el); continue; }      // filled with the month
+      if (type === "radio" || type === "checkbox") {
+        const key = (type === "radio" && el.name) || box || el;
+        if (!groups.has(key)) { const g = {el, box: box || el.parentElement, kind: "choice", multi: type === "checkbox", all: [],
+                                           label: question(el, box, true)}; groups.set(key, g); out.push(g); }
+        groups.get(key).all.push(el);
+        continue;
+      }
+      const f = {el, box: box || el.parentElement, label: question(el, box, false), max: el.maxLength > 0 ? el.maxLength : 0};
+      f.kind = type === "file" ? "file" : el.tagName === "SELECT" || el.tagName === "BUTTON" ? "menu" : el.tagName === "TEXTAREA" ? "long"
+        : /^dateSectionMonth/.test(el.dataset.automationId || "") ? "date" : "text";
+      if (el.tagName === "SELECT") f.options = [...el.options].map(text);
+      const hint = f.box && f.box.querySelector("[id$=-description], .description");
+      f.hint = text(hint);
+      out.push(f);
+    }
+    for (const g of groups.values()) g.options = g.all.map(e => text(e.labels && e.labels[0]) || e.value);
+    return out;
+  }
+
+  const parts = f => ["Month", "Day", "Year"].map(p => f.box.querySelector(`[data-automation-id^="dateSection${p}"]`));
+  function holds(f) {
+    if (f.kind === "file") return f.el.files.length > 0 || /\.(pdf|docx?)\b/i.test(text(f.box));
+    if (f.kind === "choice") return f.all.some(e => e.checked);
+    if (f.kind === "menu") return !NOT_CHOSEN.test(f.el.tagName === "SELECT" ? text(f.el.selectedOptions[0]) : text(f.el));
+    if (f.kind === "date") return parts(f).every(e => !e || e.value.trim());
+    return !!f.el.value.trim();
+  }
+
+  // The site's own scripts only notice a value set the way a keyboard sets it.
+  function type(el, value) {
+    const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : el.tagName === "SELECT" ? HTMLSelectElement : HTMLInputElement;
+    el.focus();
+    Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(el, value);
+    for (const e of ["input", "change"]) el.dispatchEvent(new Event(e, {bubbles: true}));
+    el.blur();
+  }
+
+  const send = m => chrome.runtime.sendMessage(m);
+  const ask = async fields => {
+    const r = await send({type: "answers", text: (document.body.innerText || "").slice(0, 200000),
+      fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, options: f.options}))});
+    if (!r || r.error) throw new Error((r && r.error) || "no answer");
+    return r;
+  };
+
+  async function menu(f) {                         // a menu made of a button: its options exist only while it is open
+    f.el.click();
+    let offered = [];
+    for (let i = 0; i < 20 && !offered.length; i++) { await wait(100); offered = [...document.querySelectorAll("[role=option]")].filter(shown); }
+    f.options = offered.map(text);
+    const a = offered.length ? (await ask([f])).answers[0] : null;
+    if (a && a.pick) offered[a.pick[0]].click();
+    else { (document.activeElement || f.el).dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+           if (offered.some(o => o.isConnected && shown(o))) f.el.click(); }
+    await wait(200);
+  }
+
+  async function put(f, a) {
+    if (a.open) return menu(f);
+    if (a.file) {
+      const r = await send({type: "file", which: a.file});
+      if (!r || r.error) return;
+      const box = new DataTransfer();
+      box.items.add(new File([Uint8Array.from(atob(r.data), c => c.charCodeAt(0))], r.name, {type: r.mime}));
+      f.el.files = box.files;
+      for (const e of ["input", "change"]) f.el.dispatchEvent(new Event(e, {bubbles: true}));
+      f.sent = true;                               // the site may empty the box once it has taken the file
+      return;
+    }
+    if (a.pick && f.kind === "choice") { for (const i of a.pick) if (!f.all[i].checked) f.all[i].click(); return; }
+    if (a.pick) return type(f.el, f.el.options[a.pick[0]].value);
+    if (f.kind === "date") {
+      const [m, d, y] = a.text.split("/");
+      parts(f).forEach((e, i) => e && type(e, [m, d, y][i] || ""));
+      return;
+    }
+    type(f.el, a.text);
+  }
+
+  // ---- the small panel in the corner
+  let panel, line;
+  function say(state, message) {
+    if (!panel || !panel.isConnected) {
+      panel = document.createElement("div");
+      panel.id = "jobsearch-panel";
+      panel.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647";
+      const root = panel.attachShadow({mode: "closed"});
+      const card = document.createElement("div");
+      card.style.cssText = "font:14px/1.4 system-ui;background:#fff;color:#111;border:1px solid #888;border-radius:8px;padding:10px 12px;max-width:280px;box-shadow:0 2px 8px #0004";
+      line = document.createElement("div");
+      line.setAttribute("role", "status");
+      const stop = document.createElement("button");
+      stop.type = "button";
+      stop.textContent = "Pause";
+      stop.onclick = () => { paused = !paused; stop.textContent = paused ? "Go on" : "Pause"; };
+      card.append(line, stop);
+      root.append(card);
+      document.body.append(panel);
+    }
+    panel.dataset.state = state;
+    line.textContent = message;
+  }
+
+  async function look() {
+    if (working || paused || !applying()) return;
+    if ([...document.querySelectorAll("input[type=password]")].some(shown)) return;      // signing in is hers
+    const fields = scan();
+    if (!fields.length) return;
+    working = true;
+    try {
+      say("busy", "Filling in this page…");
+      const r = await ask(fields);
+      for (const f of fields) for (const e of f.all || [f.el]) seen.add(e);
+      const put_in = [];
+      for (const [i, f] of fields.entries()) {
+        if (holds(f) || f.el === document.activeElement) continue;                          // hers, or she is typing
+        if (r.answers[i]) { try { await put(f, r.answers[i]); } catch (e) { /* one odd field must not stop the others */ } }
+        put_in.push(f);
+      }
+      await wait(800);
+      for (const f of put_in) {
+        if (f.sent || holds(f)) filled++;
+        else if (f.box) { left++; f.box.style.outline = "3px solid orange"; }
+      }
+      say("done", (r.note ? r.note + " " : "") + (r.job ? r.job + ": " : "") + `${filled} filled in, ${left} left for you (orange). Check each page, then press Next yourself.`);
+    } catch (e) {
+      say("error", "Can't reach the job search app on this computer. Is it running?");
+      await wait(8000);
+    } finally { working = false; }
+  }
+  setInterval(look, 1000);
+})();

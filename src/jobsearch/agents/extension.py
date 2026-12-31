@@ -1,0 +1,81 @@
+"""The app's side of the Chrome extension (folder extension/): it fills in forms the app does not open itself (Workday,
+Lever, Amazon), in the owner's own Chrome, while the owner signs in, presses Next and Submit.
+
+The extension sends the questions it sees; every answer is decided here, with the same rules as formfill (rule 1: only
+approved answers, no guessing). The extension never gets the whole list of answers, only those a page asks for."""
+from __future__ import annotations
+
+import re
+from urllib.parse import unquote, urlparse
+
+from . import formfill as ff
+
+ORIGIN = "chrome-extension://aeceolgkmoighjmggbcmfgejlainnffa"      # set by "key" in extension/manifest.json
+SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co")
+
+
+def _site(url: str) -> str | None:
+    host = (urlparse(url or "").hostname or "").lower()
+    return next((s for s in SITES if host == s or host.endswith("." + s)), None)
+
+
+def works_on(url: str | None) -> bool:
+    return bool(_site(url or ""))
+
+
+def same_job(stored: str | None, page: str) -> bool:
+    """Is the open page this job's application? Same site, and the posting's own id is a part of the page's path."""
+    if not stored or _site(stored) is None or _site(stored) != _site(page):
+        return False
+    if "workday" in _site(stored) and urlparse(stored).hostname.lower() != (urlparse(page).hostname or "").lower():
+        return False                                     # two companies can use the same number
+    parts = lambda u: [unquote(p) for p in urlparse(u).path.split("/") if p]
+    ids = [p for p in parts(stored) if p not in ("apply", "application") and re.search(r"\d", p)]
+    return bool(ids) and ids[-1] in parts(page)
+
+
+def _choose(f: dict, q: dict, answer: str, options: list[str]) -> list[int]:
+    """Which options to choose; [] unless every answer has exactly one."""
+    multi = bool(f.get("multi"))
+    if q.get("all"):
+        if answer.lower() != "yes" or not multi:
+            return []
+        return [i for i, n in enumerate(options) if n and not re.match(r"(other|none|not)\b", ff._norm(n))]
+    if q.get("options") or q.get("number"):
+        hits = [ff._matching(q, v, options) for v in answer.split("; ")]
+    else:
+        hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(v)] for v in answer.split("; ")]
+    picks = sorted({h[0] for h in hits}) if all(len(h) == 1 for h in hits) else []
+    return picks if multi or len(picks) == 1 else []
+
+
+def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str, project: str, org: str) -> dict | None:
+    """What to do with one question {label, kind, hint, max, multi, options}: {"text"}, {"pick": [option numbers]},
+    {"file": "cv" | "letter"}, {"open": True} (open the menu and send its options), or None: it is the owner's."""
+    label, kind = str(f.get("label") or ""), f.get("kind")
+    if kind == "file":
+        lab = ff._norm(label)
+        which = "cv" if re.match(r"(resume|cv)\b", lab) else "letter" if lab.startswith("cover letter") else None
+        return {"file": which} if which else None
+    room = int(f.get("max") or 0)
+    fits = lambda text: not 0 < room < len(text)
+    if why and kind in ("long", "text") and ff.asks_why(label):
+        return {"text": why} if fits(why) else None
+    known = learned.get(ff._ask(label, org))
+    answer, q = ff._question(label, answers)
+    if kind in ("menu", "choice"):
+        answer = answer or known
+        if not answer:
+            return None
+        if f.get("options") is None:
+            return {"open": True}
+        picks = _choose(f, q, answer, [str(o) for o in f["options"]])
+        return {"pick": picks} if picks else None
+    if kind == "long":
+        hint = str(f.get("hint") or "")
+        text = known or answer or ((answers.get("project") or project) if ff.asks_project(label, hint) else "")
+        if len((text or "").split()) > (ff._word_limit(f"{label} {hint}") or 10_000):
+            return None
+    else:
+        text = answer or known
+    return {"text": text} if text and fits(text) else None

@@ -1,0 +1,24 @@
+// The only part that talks to the app, and only to the app on this computer. A web page cannot reach it: messages come
+// from content.js alone (no externally_connectable).
+const APP = "http://127.0.0.1:8001/ext/";
+
+async function ask(path, body) {
+  const r = await fetch(APP + path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r;
+}
+
+chrome.runtime.onMessage.addListener((m, sender, send) => {
+  (async () => {
+    // The page's address comes from Chrome, not from the message.
+    const url = sender.url;
+    if (m.type === "answers") return (await ask("answers", {url, text: m.text, fields: m.fields})).json();
+    const r = await ask("file", {url, which: m.which});
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    let raw = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) raw += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const name = /filename="([^"]+)"/.exec(r.headers.get("content-disposition") || "");
+    return {name: name ? name[1] : m.which + ".pdf", mime: r.headers.get("content-type"), data: btoa(raw)};
+  })().then(send, e => send({error: String(e.message || e)}));
+  return true;                                     // the answer comes later
+});
