@@ -54,7 +54,8 @@
   {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
 {% endmacro %}
-{% macro cannot(it) %}{% for w in cant.get(it.id, []) if not w.startswith('Not summer') %}<div class="check">Check first: {{ w }}</div>{% endfor %}{% endmacro %}
+{% macro cannot(it) %}{% for w in cant.get(it.id, []) if not w.startswith('Not summer') %}<div class="check">Check first: {{ w }}</div>{% endfor %}
+  {% if no_ai.get(it.id) or forms.get(it.id, {}).get('no_ai') %}<div class="warn">⚠ No-AI job: it asks applicants not to use AI (“{{ no_ai.get(it.id) or forms[it.id].no_ai }}”). The app wrote the Why, letter and longer answers, so check them and put them in your own words before you submit.</div>{% endif %}{% endmacro %}
 {% macro better_skip(it) %}{% for w in cant.get(it.id, []) if w.startswith('Not summer') %}<div class="warn">Probably skip: {{ w }}</div>{% endfor %}{% endmacro %}
 {% set lists = [('summer', 'Summer'), ('long', 'Long-term')] %}
 {% set s1, s2, s3, s4 = steps[1], steps[2], steps[3], steps[4] %}

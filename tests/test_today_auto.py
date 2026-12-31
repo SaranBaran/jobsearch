@@ -99,12 +99,13 @@ class Auto(WebBase):
         c = self.make_client()
         c.post("/today/start")
         self.finish_threads()
-        self.assertEqual(self.started, [easy, dive, cannot])
-        self.assertEqual([self.status(i) for i in (easy, dive, cannot, spring, no_ai)], ["ready"] * 3 + ["shown"] * 2)
+        self.assertEqual(self.started, [easy, dive, cannot, no_ai])
+        self.assertEqual([self.status(i) for i in (easy, dive, cannot, no_ai, spring)], ["ready"] * 4 + ["shown"])
         why = lambda i: self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (i,)).fetchone()[0]
-        self.assertEqual((why(spring), why(no_ai)), ("I like meshes.", None))
+        self.assertEqual((why(spring), why(no_ai)), ("I like meshes.",) * 2)
         page = c.get("/today").text
-        self.assertIn("asks applicants not to use AI", page)
+        self.assertEqual(page.count("asks applicants not to use AI"), 1)
+        self.assertIn("Please do not use AI to write your application", page)
         self.assertIn("Dive deeper:", page)
         self.assertIn("I like meshes.", page[page.index("3b "):])          # she can read what the app wrote
 
@@ -141,16 +142,19 @@ class Auto(WebBase):
         self.assertNotIn(f'data-why="job-{item}"', page)
         self.assertIn("I like meshes.</textarea>", page)
 
-    def test_a_ban_on_ai_read_only_now_leaves_the_box_empty(self):
+    def test_a_ban_on_ai_read_only_now_is_flagged(self):
         item, oid = self.job()
         self.conn.execute("UPDATE opportunities SET posting_text = NULL WHERE id = ?", (oid,))
         self.conn.commit()
-        with mock.patch.object(packet, "_fetch_text", lambda *a: "Please do not use AI to write your application."):
+        def read(conn, opp, fetcher):                 # like the real one: saved on the job
+            conn.execute("UPDATE opportunities SET posting_text = 'Please do not use AI to write your application.' WHERE id = ?", (opp["id"],))
+            conn.commit()
+            return "Please do not use AI to write your application."
+        with mock.patch.object(packet, "_fetch_text", read):
             c = self.make_client()
             self.finish_threads()
             c.post(f"/today/job/{item}/autofill")
-        self.assertIsNone(self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (item,)).fetchone()[0])
-        self.assertEqual(self.started, [])
+        self.assertTrue(self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (item,)).fetchone()[0])
         self.assertIn("asks applicants not to use AI", c.get("/today").text)
 
     def test_only_one_background_run_at_a_time(self):
@@ -234,7 +238,8 @@ class Auto(WebBase):
 
     def test_open_forms_together_five_at_a_time(self):
         ids = [self.job(title=f"Vision Intern {n}", status="ready")[0] for n in range(6)]
-        self.job(title="Not ready", text="Please do not use AI to write your application.")     # waits for her
+        _, oid = self.job(title="Not ready")
+        self.cant[oid] = ["Not summer: starts in March"]                                         # waits for her
         _, oid = self.job(title="Cannot apply", status="ready")
         self.cant[oid] = ["Needs a work permit"]          # its own button still works; the shared one skips it
         c = self.make_client()
@@ -267,7 +272,8 @@ class Auto(WebBase):
 
     def test_morning_run(self):
         easy, _ = self.job()
-        self.job(title="Vision Intern 2", text="Please do not use AI to write your application.")
+        _, spring = self.job(title="Vision Intern 2")
+        self.cant[spring] = ["Not summer: starts in March"]
         self.conn.execute("UPDATE rundown_items SET first_shown = '2027-01-03'")
         self.conn.commit()
         self.make_client()

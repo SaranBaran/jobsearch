@@ -899,9 +899,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 text = packet._fetch_text(c, r, fetcher).strip()
             except (scout_fetch.FetchError, OSError):
                 text = ""
-            from ..agents import formfill
-            if formfill.forbids_ai(text):
-                return NO_AI, "", ""
             if not text:        # nothing to ground it in: the model would invent
                 return ("Couldn't get the posting text; type it instead.",
                         f"/today/job/{item_id}/posting" if r["url"] else "", "Open posting")
@@ -934,7 +931,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     waiting: set = set()        # rows whose empty Why box is being written now
     unwritten: dict = {}        # row -> why its box could not be written ahead (e.g. the posting can't be read)
     preparing: set = set()      # rows the app is about to make ready by itself (shown on Today as such)
-    NO_AI = "This posting asks applicants not to use AI, so write this one yourself."
 
     def _by_itself(c, item_id: int) -> bool:
         """May this job be made ready without a click (owner decision 2026-12-31: every job, she edits after)?
@@ -950,7 +946,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     def _write_ahead():
         """Write the empty Why boxes one by one and go straight on to CV + letter, so she only checks, changes and
-        submits. A posting that asks for no AI is left to her."""
+        submits."""
         with writing["lock"]:
             ids = _boxes()
             if writing["n"]:                    # one run at a time: the one that is on takes the new rows too
@@ -959,12 +955,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             writing["n"] = 1
 
         def run():
-            from ..agents import formfill
             c = db.connect(db_path)
             todo = ids
             try:
                 while True:
-                    _write_boxes(c, todo, formfill.forbids_ai)
+                    _write_boxes(c, todo)
                     with writing["lock"]:
                         if not writing["again"]:
                             writing["n"] = 0
@@ -982,23 +977,20 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         t.start()
 
     def _boxes() -> list[int]:
-        """The undecided rows to write or make now; their empty boxes are marked as waiting, the no-AI ones as hers."""
-        from ..agents import formfill
+        """The undecided rows to write or make now; their empty boxes are marked as waiting."""
         c = conn()
         try:
-            rows = c.execute("SELECT i.id, i.why, o.posting_text FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
+            rows = c.execute("SELECT i.id, i.why FROM rundown_items i "
                              "WHERE i.status = 'shown' AND (COALESCE(i.why, '') = '' OR i.why_source = 'llm') ORDER BY i.id").fetchall()
         finally:
             c.close()
         for r in rows:
             unwritten.pop(r["id"], None)
-            if formfill.forbids_ai(r["posting_text"]):
-                unwritten[r["id"]] = NO_AI
-            elif not r["why"]:
+            if not r["why"]:
                 waiting.add(r["id"])
-        return [r["id"] for r in rows if r["id"] not in unwritten]
+        return [r["id"] for r in rows]
 
-    def _write_boxes(c, ids: list[int], forbids_ai):
+    def _write_boxes(c, ids: list[int]):
         down = 0                                # times in a row the model did not answer
         auto = {i for i in ids if _by_itself(c, i)}
         preparing.update(auto)
@@ -1156,8 +1148,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         files |= {"transcript": transcript} if transcript.exists() else {}
         if by_app and not formfill.site(r["url"]):
             return ("I can only fill in Greenhouse and Ashby forms.",)
-        if formfill.forbids_ai(r["posting_text"]):
-            return ("This posting seems to ask applicants not to use AI, so fill it in yourself.",)
         if not answers:
             return ("Type your answers first.", "/answers", "Open Answers")
         why = (r["why"] or "").strip()
@@ -1188,10 +1178,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         finally:
             c.close()
         name = f"{row['title']} · {row['org']}" if row else ""
-        if formfill.forbids_ai(str(body.get("text") or "")) or (row and formfill.forbids_ai(row["posting_text"])):
-            return {"job": name, "note": "This job seems to ask applicants not to use AI, so I left it to you.", "answers": [None] * len(fields)}
+        rule = formfill.ai_rule(row["posting_text"] if row else "") or formfill.ai_rule(str(body.get("text") or ""))
         note = "" if isinstance(job, dict) else job[0] if job else \
             "This job isn't ready on Today, so I only use your saved answers (no Why, CV or letter)."
+        if rule:
+            note = f"Check everything: this job asks applicants not to use AI (\u201c{rule}\u201d). {note}".strip()
         job = job if isinstance(job, dict) else {}
         answers, learned = formfill.for_job(formfill.load_answers(), row["posting_text"] if row else "", about), formfill.load_learned()
         out = [extension.reply(f, answers, learned=learned, why=job.get("why", ""), project=job.get("project", ""),
@@ -1362,10 +1353,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         if not r:
             raise HTTPException(404)
         answers = formfill.for_job(formfill.load_answers(), r["posting_text"])
-        no_ai = formfill.forbids_ai(r["posting_text"])
-        why = "" if no_ai and r["why_source"] == "llm" else (r["why"] or "").strip()
+        no_ai = formfill.ai_rule(r["posting_text"])
+        why = (r["why"] or "").strip()
         project = answers.get("project", "")
-        if not project and not no_ai:
+        if not project:
             try:
                 project = coverletter.project_story(r["posting_text"] or "", why)
             except Exception:                        # noqa: BLE001 - e.g. a broken fact bank: the rest still helps
@@ -1515,6 +1506,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                       WHERE (b.id IS NOT NULL OR a.org_id IS NOT NULL) AND g.id NOT IN (SELECT org_id FROM lookups)
                       ORDER BY b.id IS NULL, a.at DESC, g.name LIMIT 5""")]
             cant = _job_warnings(c, jobs)
+            from ..agents import formfill
+            no_ai = {it.id: rule for k in ("decide", "making", "submit") for it in jobs[k] if (rule := formfill.ai_rule(
+                c.execute("SELECT posting_text FROM opportunities WHERE id = ?", (it.opportunity_id,)).fetchone()[0]))}
             dive = _dive_reasons(c, jobs)
             org_asks = {it.id: reviewer.org_question(c, packet.out_dirs()[1] / f"{it.packet_name}.docx")
                         for it in jobs["submit"] if it.status == "needs_you" and it.packet_name}
@@ -1545,7 +1539,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
                       "dive": dive, "preparing": set(preparing), "waiting": set(waiting), "unwritten": dict(unwritten), "to_open": min(len(_forms_to_open(jobs, cant)), FORMS_AT_ONCE),
-                      "forms": form_state, "can_fill": formfill.site, "can_extend": extension.works_on, "org_asks": org_asks, "cant": cant,
+                      "forms": form_state, "can_fill": formfill.site, "can_extend": extension.works_on, "org_asks": org_asks, "cant": cant, "no_ai": no_ai,
                       "day": day.isoformat()}, at)
 
     def _message_link(message_id: str) -> str:

@@ -73,6 +73,8 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
     {"file": "cv" | "letter"}, {"search": what to type}, {"open": True} (open the menu and send its options), or None: it is the owner's.
     code_apart: the page has its own box for the phone's country code, so the number goes in without it."""
     label, kind = str(f.get("label") or ""), f.get("kind")
+    if ff.about_her_ai_use(label):
+        return None
     if kind == "search":                                  # type, then choose from the list: country, school, place, how they heard
         asked = ff._question(label, answers)[1].get("id")
         if asked == "heard" and answers.get("heard"):

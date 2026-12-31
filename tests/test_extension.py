@@ -130,13 +130,20 @@ class Api(_Forms):
         self.assertEqual((r["answers"], r["job"]), ([{"text": "Alex"}, None], ""))
         self.assertEqual(self.post("file", url=other, which="cv").status_code, 404)
 
-    def test_no_ai_means_nothing_is_filled_in(self):
+    def test_a_statement_about_ai_is_hers(self):
+        f = {"label": "I certify that I did not use AI in this application", "kind": "choice", "options": ["Yes"], "required": True}
+        self.assertIsNone(ext.reply(f, {"consent": "Yes"}, learned={formfill._ask(f["label"], ""): "Yes"}, why="", project="", org=""))
+
+    def test_no_ai_is_filled_in_and_flagged(self):
         rule = "Please do not use AI to write your application."
-        self.assertEqual(self.post(text=rule).json()["answers"], [None, None])
+        usual = self.post().json()["answers"]
+        r = self.post(text=rule).json()
+        self.assertEqual(r["answers"], usual)
+        self.assertIn(rule[:-1], r["note"])
         self.conn.execute("UPDATE opportunities SET posting_text = ? WHERE id = ?", (rule, self.opp))
         self.conn.commit()
         r = self.post().json()
-        self.assertEqual(r["answers"], [None, None])
+        self.assertEqual(r["answers"], usual)
         self.assertIn("not to use AI", r["note"])
 
     def test_a_changed_letter_is_not_uploaded(self):

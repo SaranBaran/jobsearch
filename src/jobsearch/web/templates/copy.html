@@ -6,7 +6,7 @@
 <p>{% if job.url %}<a href="{{ job.url }}" target="_blank" rel="noopener">Open posting</a> · {% endif %}
   {% if job.packet_name %}<a href="/today/job/{{ item_id }}/cv?pdf=1">CV (PDF)</a> · <a href="/today/job/{{ item_id }}/letter?pdf=1">Letter (PDF)</a> · {% endif %}
   <a href="/answers">Change answers</a> · <a href="/today#job-{{ item_id }}">Back to Today</a></p>
-{% if no_ai %}<p class="warn">This posting seems to ask applicants not to use AI, so the texts the app wrote are not shown.</p>{% endif %}
+{% if no_ai %}<p class="warn">Check everything: this posting asks applicants not to use AI (“{{ no_ai }}”).</p>{% endif %}
 {% for heading, rows in sections if rows %}{% set part = loop.index %}
 <h2>{{ heading }}</h2>
 <table>{% for label, value in rows %}{% set id = 'c%d-%d' % (part, loop.index) %}

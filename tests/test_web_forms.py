@@ -124,8 +124,7 @@ class Forms(WebBase):
         self.verdict = None                                                    # edited since the review
         self.assertIn("msg=", self.click(c))
         self.verdict = "pass"
-        for sql in ("UPDATE opportunities SET posting_text = 'Please do not use AI to apply.'",
-                    "UPDATE opportunities SET posting_text = 'x', url = 'https://example.org/1'",
+        for sql in ("UPDATE opportunities SET posting_text = 'x', url = 'https://example.org/1'",
                     f"UPDATE opportunities SET url = '{URL}'"):
             self.conn.execute(sql)
             if sql.endswith(f"'{URL}'"):
@@ -133,6 +132,15 @@ class Forms(WebBase):
             self.conn.commit()
             self.assertIn("msg=", self.click(c), sql)
         self.assertEqual(self.opened, [])
+
+    def test_a_posting_against_ai_is_filled_in_and_flagged(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        self.conn.execute("UPDATE opportunities SET posting_text = 'Please do not use AI to apply.'")
+        self.conn.commit()
+        c = self.forms_client()
+        self.click(c)
+        self.assertEqual(len(self.opened), 1)
+        self.assertIn("No-AI job", c.get("/today").text)
 
     def test_no_button_for_other_sites(self):
         self.conn.execute("UPDATE opportunities SET url = 'https://example.org/1'")
@@ -221,7 +229,7 @@ class Forms(WebBase):
             page = c.get(url).text
             self.assertIn("My own words.", page)
             self.assertNotIn("I built a mesh tool.", page)
-            # A posting that forbids AI: her own data stays, the texts the app wrote do not.
+            # A posting that forbids AI: everything is there, with a warning.
             self.conn.execute("UPDATE opportunities SET posting_text = 'Please do not use AI in your application.'")
             self.conn.execute("UPDATE rundown_items SET why_source = 'llm'")
             self.conn.commit()
@@ -229,8 +237,8 @@ class Forms(WebBase):
             page = c.get(url).text
             self.assertIn("Alex Example", page)
             self.assertIn("not to use AI", page)
-            self.assertNotIn("meshes", page)
-            self.assertNotIn("I built a mesh tool.", page)
+            self.assertIn("meshes", page)
+            self.assertIn("I built a mesh tool.", page)
             self.assertEqual(c.get("/today/job/9999/copy").status_code, 404)
 
     def test_problem_is_shown_in_the_row(self):

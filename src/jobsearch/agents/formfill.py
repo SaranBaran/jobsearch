@@ -50,7 +50,20 @@ _NOT_A_BAN = re.compile(r"\bwe (do not|don[’']t) (treat|see|view)\b"
 
 
 def forbids_ai(text: str | None) -> bool:
-    """Does the posting ask applicants not to use AI? Errs towards yes (rule 1). A sentence only about using it during
+    return bool(ai_rule(text))
+
+
+def about_her_ai_use(label: str | None) -> bool:
+    """A box where the owner states whether she used AI, or that the work is her own: only she can say that."""
+    label = label or ""
+    return forbids_ai(label) or bool(re.search(rf"\b(not|never|without|no|(did|have|has|was|were|do|does)n[’']t)\b(?! (need|have) to\b).{{0,60}}{_AI}", label, re.I)
+                                     or re.search(r"\bmy own (work|words|writing)\b|\b(AI|artificial intelligence) (use|usage)? ?(policy|guidelines|rules|statement)\b"
+                                               rf"|\b(did|have) you\b.{{0,40}}\bused?\b.{{0,40}}{_AI}.{{0,60}}\b(appl\w+|answers?|responses?|letter|resume|cv)\b", label, re.I))
+
+
+def ai_rule(text: str | None) -> str:
+    """The sentence in which a posting asks applicants not to use AI, or "". Errs towards finding one: it is shown to the
+    owner, who decides (2026-12-31: the app still does the whole application). A sentence only about using it during
     interviews says nothing about the application; one that names any part of applying does."""
     text = text or ""
     for m in _NO_AI.finditer(text):
@@ -61,8 +74,8 @@ def forbids_ai(text: str | None) -> bool:
         if not harmless or re.search(
                 r"\b(appl(y|ying|ications?)|cover letters?|letters?|resumes?|cvs?|essays?|answers?|responses?|written|writing|process|stages?"
                 r"|submissions?|submit\w*|assignments?|assessments?|take[- ]?home|statements?|motivation|materials|tests?|exercises?|challenges?)\b", sentence, re.I):
-            return True
-    return False
+            return " ".join(sentence.split())[:240]
+    return ""
 
 
 # ---------------------------------------------------------------- answers
@@ -435,6 +448,8 @@ def _choose_known(el, q: dict, answer: str) -> bool:
 
 def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, project: str, learned: dict, org: str) -> bool:
     el = page.locator(f'[data-js-field="{f["n"]}"]')
+    if about_her_ai_use(f["label"]):
+        return False
     if f["kind"] == "file":
         path = files.get(formrules.file_for(f["label"]))
         if path:
@@ -540,8 +555,7 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: st
     "your biggest achievement" questions; learned: load_learned(). Only what the page still holds a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
     page.wait_for_selector("input[type=file]", state="attached", timeout=30_000)
     page.wait_for_timeout(1500)
-    if forbids_ai(page.inner_text("body")):
-        raise FormError("This form asks applicants not to use AI, so I left it alone.")
+    no_ai = ai_rule(page.inner_text("body"))              # filled in all the same: the owner is told and checks
     project = answers.get("project") or project            # her own words from the Answers page win
     fields = page.evaluate(_SCAN)
     todo, held = fields, set()
@@ -568,7 +582,7 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: st
                                 b.style.outline = "3px solid orange";
                                 b.setAttribute("data-js-left", f.kind); b.setAttribute("data-js-label", f.label); }""", f)
     name = lambda f: f["label"] or "(no label)"
-    return {"filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo],
+    return {"no_ai": no_ai, "filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo],
             "why": [name(f) for f in fields if f["n"] in held and (f["kind"] == "long" or (why and f["kind"] == "text" and asks_why(f["label"])))]}
 
 
