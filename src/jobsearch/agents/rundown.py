@@ -4,7 +4,8 @@ Picking rules: undecided 'shown' items from earlier days carry over first and co
 New places fill per list (targets up to the target quota, then generics; a short kind or a short list gives
 its places away). A job is eligible if screen is not skip, final >= min_fit, its status is below 'applied',
 its deadline has not passed, and it never had a rundown_items row (a job is never shown twice).
-A job she can't apply to (agents/eligible.py: degree, term, work permit) is taken only when nothing else is left.
+A job she may not be able to apply to (agents/eligible.py: degree, work permit) is taken only when nothing else is left;
+one outside summer never takes a summer place.
 """
 from __future__ import annotations
 
@@ -247,7 +248,7 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
 
 
 def _checker(conn: sqlite3.Connection, profile: dict, cfg: dict, fetch):
-    """check(job id, list) -> 'ok' | 'later' (she may not be able to apply) | 'never' (the full text says skip)."""
+    """check(job id, list) -> 'ok' | 'later' (she may not be able to apply) | 'never' (the full text says skip, or not summer)."""
     reads = [0]
     tried: set = set()
 
@@ -265,7 +266,10 @@ def _checker(conn: sqlite3.Connection, profile: dict, cfg: dict, fetch):
                 pass                                 # unknown stays in: the page links to the posting
         if scout.screen(p, lst, profile, cfg)[0] == "skip":
             return "never"
-        return "later" if eligible.warnings(p, lst, profile, cfg) else "ok"
+        cant = eligible.warnings(p, lst, profile, cfg)
+        if any(w.startswith(eligible.NOT_SUMMER) for w in cant):
+            return "never"
+        return "later" if cant else "ok"
     return check
 
 

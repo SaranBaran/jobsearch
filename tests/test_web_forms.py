@@ -185,6 +185,15 @@ class Forms(WebBase):
         self.conn.commit()
         self.assertIn("Check first: The app has not read this posting", c.get("/today").text)
 
+    def test_a_job_outside_summer_says_probably_skip_first(self):
+        c = self.forms_client()
+        self.conn.execute("UPDATE opportunities SET posting_text = 'Start: January 2027, or as soon as you can'")
+        self.conn.commit()
+        page = c.get("/today").text
+        self.assertIn("Probably skip: Not summer: Start: January 2027", page)
+        self.assertNotIn("Check first", page)
+        self.assertLess(page.index("Probably skip"), page.index("Open posting"))
+
     def test_problem_is_shown_in_the_row(self):
         formfill.save_answers({"full_name": "Alex Example"})
         c = self.forms_client(error=formfill.FormError("Couldn't open Google Chrome."))

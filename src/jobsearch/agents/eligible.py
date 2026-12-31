@@ -1,7 +1,8 @@
 """Can the owner apply to this job at all? Reads the posting for three things the word lists in scout.screen
 miss: a master's or PhD being required, a term other than next summer, and a work permit she would need already.
 
-Fixed patterns, no LLM. A warning never hides a job: rundown.pick puts it after the others and the page shows why.
+Fixed patterns, no LLM. A warning never hides a saved job, and the page shows why. rundown.pick puts such a job after
+the others, and never picks one outside summer (NOT_SUMMER) for the summer list.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import re
 from . import scout
 
 DEGREE = "Asks for a master's or PhD student or graduate"
+NOT_SUMMER = "Not summer:"
 
 _GRAD = re.compile(r"\bph\.?\s?d\b|\bdoctora(?:l|te)\b|\bmaster(?:['’]?s)?\b(?! data)|\bgraduate[- ]level\b"
                    r"|(?<!under)\bgraduate students?\b|(?-i:\bM\.?Sc?\b\.?)(?! (?:office|excel|word|teams))", re.I)
@@ -91,9 +93,9 @@ def warnings(p: dict, lst: str, profile: dict, cfg: dict) -> list[str]:
     if lst == "summer":
         t = _other_term(title, segs, cfg)
         if t:
-            out.append(f"Not summer: {t}")
+            out.append(f"{NOT_SUMMER} {t}")
         elif _DURING_TERM.search(title) and not re.search(r"\bintern(?:ship)?s?\b|\bsummer\b", title, re.I):
-            out.append("Not summer: this looks like a part-time job during term")
+            out.append(f"{NOT_SUMMER} this looks like a part-time job during term")
     # In the US an F-1 student interns on CPT; scout.screen already handles US wording.
     if not scout.is_us(loc, geo) and not scout._authorized(loc, profile, geo):
         need = next((s for s in segs if _PERMIT.search(s) and _NEEDED.search(s)

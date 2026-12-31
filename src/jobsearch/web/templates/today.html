@@ -54,7 +54,8 @@
   {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
 {% endmacro %}
-{% macro cannot(it) %}{% for w in cant.get(it.id, []) %}<div class="check">Check first: {{ w }}</div>{% endfor %}{% endmacro %}
+{% macro cannot(it) %}{% for w in cant.get(it.id, []) if not w.startswith('Not summer') %}<div class="check">Check first: {{ w }}</div>{% endfor %}{% endmacro %}
+{% macro better_skip(it) %}{% for w in cant.get(it.id, []) if w.startswith('Not summer') %}<div class="warn">Probably skip: {{ w }}</div>{% endfor %}{% endmacro %}
 {% set lists = [('summer', 'Summer'), ('long', 'Long-term')] %}
 {% set s1, s2, s3, s4 = steps[1], steps[2], steps[3], steps[4] %}
 <h1>Today · {{ day }}</h1>
@@ -132,12 +133,12 @@
 {% if dec or mk %}<h4>{{ label }}</h4>{% endif %}
 {% for it in dec %}
 {% if it.id in preparing %}
-<div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
+<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}{{ job_head(it) }}
   <div class="muted" data-wait="job-{{ it.id }}">Getting this ready for you: Why, CV + letter… (this page updates by itself)</div>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>
 {% else %}
-<div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
+<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}{{ job_head(it) }}
   {% if dive.get(it.id) %}<div><span class="tag">Dive deeper: {{ dive[it.id] }}</span></div>{% endif %}
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   <div class="muted">{{ it.why_fit }}</div>
@@ -151,7 +152,7 @@
 {% endif %}
 {% endfor %}
 {% for it in mk %}
-<div class="pick" id="job-{{ it.id }}">{{ job_head(it) }}
+<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}{{ job_head(it) }}
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   {% if it.status == 'making' %}<div class="muted" data-wait="job-{{ it.id }}">Making CV + letter… (about 30 seconds, this page updates by itself)</div>
   {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
@@ -167,7 +168,7 @@
 {% set sub = jobs.submit|selectattr('list', 'equalto', key)|list %}
 {% if sub %}<h4>{{ label }}</h4>{% endif %}
 {% for it in sub %}
-<div class="pick" id="job-{{ it.id }}"><b>{{ it.title }}</b> · {{ it.org }}
+<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}<b>{{ it.title }}</b> · {{ it.org }}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
   <a href="/today/job/{{ it.id }}/cv">CV</a> (<a href="/today/job/{{ it.id }}/cv?pdf=1">PDF</a>) <a href="/today/job/{{ it.id }}/letter">Letter</a> (<a href="/today/job/{{ it.id }}/letter?pdf=1">PDF</a>)
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}

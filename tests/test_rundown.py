@@ -162,6 +162,13 @@ class PickTest(unittest.TestCase):
         self.conn.execute("UPDATE opportunities SET posting_text = 'Eligibility: PhD student' WHERE id <= ?", (ids[2],))
         self.assertEqual([i.opportunity_id for i in self.pick(date(2027, 1, 10))], ids[3:12] + ids[:1])
 
+    def test_a_job_outside_summer_is_never_picked(self):
+        """Not even when its place stays empty. A job she might still get (degree wording) can fill it."""
+        ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(3)]
+        self.conn.execute("UPDATE opportunities SET posting_text = 'Start: January 2027, or as soon as you can' WHERE id = ?", (ids[0],))
+        self.conn.execute("UPDATE opportunities SET posting_text = 'Eligibility: PhD student' WHERE id = ?", (ids[1],))
+        self.assertEqual({i.opportunity_id for i in self.pick(date(2027, 1, 10))}, set(ids[1:]))
+
     def test_missing_text_is_read_before_choosing(self):
         ids = [self.add("summer", "target", final=0.9 - i * 0.01) for i in range(12)]
         texts = {ids[0]: "Eligibility: PhD student", ids[1]: "You must be a U.S. citizen."}
