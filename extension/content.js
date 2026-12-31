@@ -1,5 +1,5 @@
-// Fills in the questions on this page of a job application. It never presses Next, Save or Submit, never signs in, and
-// never changes a box that already holds something. What it cannot answer gets an orange line.
+// Fills in the questions on this page of a job application. It presses Next only when nothing required is left, after a
+// countdown the owner can stop. It never presses Submit, never signs in, and never changes a box that already holds something. What it cannot answer gets an orange line.
 (() => {
   const applying = () => /\/(apply|application)(\/|$)/i.test(location.pathname);
   const text = e => (e ? e.innerText || e.textContent || "" : "").replace(/\s+/g, " ").trim();
@@ -10,6 +10,9 @@
   const SEARCH = "[role=combobox], [aria-autocomplete=list], [data-automation-id=searchBox], [data-automation-id=multiSelectContainer] input, #location-input";
   const NOT_CHOSEN = /^(select( one|\.\.\.| \.\.\.|…)?|choose.*|please select.*|--.*)?$/i;
   const seen = new WeakSet();                      // each question is tried once; after that it is hers
+  const NEXT = /^(next|continue|save (and|&) continue)$/i;       // the whole text of the button, nothing else
+  const SECONDS = 6;
+  let onPage = [], countdown = null;               // this page's questions; the timer that ends in Next
   let filled = 0, left = 0, working = false, paused = false;
 
   const byIds = ids => (ids || "").split(/\s+/).map(i => text(document.getElementById(i))).filter(Boolean).join(" ");
@@ -89,7 +92,30 @@
     await wait(200);
   }
 
+  async function search(f, words) {                // type, press Enter in the box, choose from the list that comes
+    f.el.focus();
+    f.el.click();
+    const set = v => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(f.el, v);
+                       f.el.dispatchEvent(new Event("input", {bubbles: true})); };
+    const key = k => f.el.dispatchEvent(new KeyboardEvent("keydown", {key: k, code: k, bubbles: true}));
+    set(words);
+    key("Enter");
+    let offered = [], a = null;
+    for (let i = 0; i < 15 && !(a && a.pick); i++) {        // the first list can still be the unfiltered one
+      await wait(200);
+      const now = [...document.querySelectorAll("[role=option]")].filter(shown);
+      if (!now.length || now.map(text).join() === offered.map(text).join()) continue;
+      offered = now;
+      a = (await ask([{...f, kind: "menu", options: offered.map(text)}])).answers[0];
+    }
+    if (a && a.pick) offered[a.pick[0]].click();
+    else { set(""); key("Escape"); }
+    await wait(200);
+    f.el.blur();
+  }
+
   async function put(f, a) {
+    if (a.search) return search(f, a.search);
     if (a.open) return menu(f);
     if (a.file) {
       const r = await send({type: "file", which: a.file});
@@ -110,6 +136,40 @@
     }
     type(f.el, a.text);
   }
+
+  // ---- Next
+  const buttons = () => [...document.querySelectorAll("button, input[type=submit], a[role=button]")]
+    .filter(b => shown(b) && !b.disabled).map(b => ({b, name: (text(b) || b.value || "").trim()}));
+  const required = f => (f.all || [f.el]).some(e => e.required || e.getAttribute("aria-required") === "true") || /[*✱]/.test(f.label || "");
+  function nextButton() {
+    onPage = onPage.filter(f => f.el.isConnected);
+    if (onPage.some(f => required(f) && !f.sent && !holds(f))) return null;
+    const all = buttons();
+    if (all.some(x => /\bsubmit\b/i.test(x.name))) return null;                         // the last page is hers
+    const next = all.filter(x => NEXT.test(x.name));
+    return next.length === 1 ? next[0].b : null;
+  }
+  function stopCountdown(message) {
+    if (!countdown) return;
+    clearInterval(countdown);
+    countdown = null;
+    if (message) line.textContent = message;
+  }
+  function startCountdown(summary) {
+    if (!nextButton()) return;
+    let left = SECONDS;
+    const tick = () => {
+      if (left > 0) { line.textContent = `${summary} Pressing Next in ${left--} s. Click anywhere to stop.`; return; }
+      stopCountdown();
+      const b = !paused && applying() && nextButton();
+      line.textContent = b ? "Next pressed." : summary;
+      if (b) b.click();                            // once: a page that stays (an error on it) is hers
+    };
+    tick();
+    countdown = setInterval(tick, 1000);
+  }
+  for (const e of ["pointerdown", "keydown", "wheel"])
+    addEventListener(e, x => x.isTrusted && stopCountdown("Stopped. Press Next yourself when you're ready."), true);
 
   // ---- the small panel in the corner
   let panel, line;
@@ -135,11 +195,28 @@
     line.textContent = message;
   }
 
+  // A newer version on this computer: load it and open this page again, before anything is filled in. Each version is
+  // tried once per tab, so it can never go round in circles.
+  let checking = true;
+  (async () => {
+    try {
+      const r = await send({type: "version"});
+      if (r && r.update && sessionStorage.getItem("jobsearch-update") !== r.update) {
+        sessionStorage.setItem("jobsearch-update", r.update);
+        await send({type: "reload"});
+        setTimeout(() => location.reload(), 2000);
+        return;
+      }
+    } catch (e) { /* the app is off: look() says so when there is something to fill in */ }
+    checking = false;
+  })();
+
   async function look() {
-    if (working || paused || !applying()) return;
+    if (checking || working || paused || !applying()) return;
     if ([...document.querySelectorAll("input[type=password]")].some(shown)) return;      // signing in is hers
     const fields = scan();
     if (!fields.length) return;
+    stopCountdown();
     working = true;
     try {
       say("busy", "Filling in this page…");
@@ -156,7 +233,10 @@
         if (f.sent || holds(f)) filled++;
         else if (f.box) { left++; f.box.style.outline = "3px solid orange"; }
       }
-      say("done", (r.note ? r.note + " " : "") + (r.job ? r.job + ": " : "") + `${filled} filled in, ${left} left for you (orange). Check each page, then press Next yourself.`);
+      onPage.push(...fields);
+      const summary = (r.note ? r.note + " " : "") + (r.job ? r.job + ": " : "") + `${filled} filled in, ${left} left for you (orange).`;
+      say("done", summary + " Check the page, then press Next yourself.");
+      if (!r.note) startCountdown(summary);        // a note (no AI, job not ready) means she should look
     } catch (e) {
       say("error", "Can't reach the job search app on this computer. Is it running?");
       await wait(8000);

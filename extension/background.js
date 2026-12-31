@@ -12,6 +12,11 @@ chrome.runtime.onMessage.addListener((m, sender, send) => {
   (async () => {
     // The page's address comes from Chrome, not from the message.
     const url = sender.url;
+    if (m.type === "version") {                    // did the files on this computer change since Chrome loaded them?
+      const v = (await (await ask("version", {})).json()).version;
+      return {update: v !== chrome.runtime.getManifest().version ? v : null};
+    }
+    if (m.type === "reload") return setTimeout(() => chrome.runtime.reload(), 200) && {};
     if (m.type === "answers") return (await ask("answers", {url, text: m.text, fields: m.fields})).json();
     const r = await ask("file", {url, which: m.which});
     const bytes = new Uint8Array(await r.arrayBuffer());

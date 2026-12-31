@@ -7,7 +7,14 @@
 - {id: full_name, ask: Full name, exact: [name, full name, legal name, your name, first and last name, "first name, last name", first name and last name, nom]}
 - {id: email, ask: Email, exact: [email, email address, e-mail]}
 - {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number, numéro de téléphone]}
+- {id: phone_code, ask: "Phone country code (+1)", exact: [country phone code, phone country code, country code, country/region phone code, country calling code]}
 - {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence, current city], exact: [location, location city, location (city)]}
+- {id: address, ask: "Street address, with the house number", exact: [address, address line 1, street address, home address, mailing address]}
+- {id: street, ask: Street name only, exact: [street, street name]}
+- {id: city, ask: City, exact: [city, town, city or town, city/town]}
+- {id: state, ask: State or province, exact: [state, province, state/province, state or province]}
+- {id: postal_code, ask: Postal code, exact: [postal code, zip, zip code, postcode, zip/postal code, postal/zip code, zip or postal code]}
+- {id: country, ask: Country you live in, exact: [country, country/region, country of residence]}
 - {id: github, ask: GitHub link, match: [github]}
 - {id: website, ask: Website link, match: [home page, homepage, personal website, portfolio], exact: [website]}
 - {id: linkedin, ask: LinkedIn link, match: [linkedin], not: [hear, find]}

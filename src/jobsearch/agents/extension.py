@@ -1,5 +1,5 @@
 """The app's side of the Chrome extension (folder extension/): it fills in forms the app does not open itself (Workday,
-Lever, Amazon), in the owner's own Chrome, while the owner signs in, presses Next and Submit.
+Lever, Amazon), in the owner's own Chrome, while the owner signs in, checks and presses Submit.
 
 The extension sends the questions it sees; every answer is decided here, with the same rules as formfill (rule 1: only
 approved answers, no guessing). The extension never gets the whole list of answers, only those a page asks for."""
@@ -34,14 +34,21 @@ def same_job(stored: str | None, page: str) -> bool:
     return bool(ids) and ids[-1] in parts(page)
 
 
-def _choose(f: dict, q: dict, answer: str, options: list[str]) -> list[int]:
+def _choose(f: dict, q: dict, answer: str, options: list[str], country: str = "") -> list[int]:
     """Which options to choose; [] unless every answer has exactly one."""
     multi = bool(f.get("multi"))
     if q.get("all"):
         if answer.lower() != "yes" or not multi:
             return []
         return [i for i, n in enumerate(options) if n and not re.match(r"(other|none|not)\b", ff._norm(n))]
-    if q.get("options") or q.get("number"):
+    if q.get("id") == "country":                          # "United States" is also "United States of America"
+        said = [ff._norm(o) for o in options]
+        want = ff._norm(answer)
+        hits = [[i for i, o in enumerate(said) if o == want] or [i for i, o in enumerate(said) if o == f"{want} of america"]]
+    elif q.get("id") == "phone_code":                       # "+1" is several countries: only the one the owner lives in
+        code = re.compile(rf"{re.escape(answer)}(?!\d)")
+        hits = [[i for i, o in enumerate(options) if code.search(o) and country and country.lower() in o.lower()]]
+    elif q.get("options") or q.get("number"):
         hits = [ff._matching(q, v, options) for v in answer.split("; ")]
     else:
         hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(v)] for v in answer.split("; ")]
@@ -49,12 +56,22 @@ def _choose(f: dict, q: dict, answer: str, options: list[str]) -> list[int]:
     return picks if multi or len(picks) == 1 else []
 
 
-def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str, project: str, org: str) -> dict | None:
+def code_apart(fields: list[dict]) -> bool:
+    """Does this page ask for the phone's country code in a box of its own?"""
+    return any(ff.answer_for(str(f.get("label") or ""), {"phone_code": "yes"}) for f in fields)
+
+
+def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str, project: str, org: str,
+          code_apart: bool = False) -> dict | None:
     """What to do with one question {label, kind, hint, max, multi, options}: {"text"}, {"pick": [option numbers]},
-    {"file": "cv" | "letter"}, {"open": True} (open the menu and send its options), or None: it is the owner's."""
+    {"file": "cv" | "letter"}, {"search": what to type}, {"open": True} (open the menu and send its options), or None: it is the owner's.
+    code_apart: the page has its own box for the phone's country code, so the number goes in without it."""
     label, kind = str(f.get("label") or ""), f.get("kind")
+    if kind == "search":                                  # type, then choose from the list: only the owner's country
+        asked = ff._question(label, answers)[1].get("id")
+        return {"search": answers["country"]} if asked in ("phone_code", "country") and answers.get("country") else None
     if kind not in ("text", "long", "date", "menu", "choice", "file"):
-        return None                                       # e.g. "search": typed text there chooses nothing
+        return None
     if kind == "file":
         lab = ff._norm(label)
         which = "cv" if re.match(r"(resume|cv)\b", lab) else "letter" if lab.startswith("cover letter") else None
@@ -71,7 +88,7 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
             return None
         if f.get("options") is None:
             return {"open": True}
-        picks = _choose(f, q, answer, [str(o) for o in f["options"]])
+        picks = _choose(f, q, answer, [str(o) for o in f["options"]], answers.get("country", ""))
         return {"pick": picks} if picks else None
     if kind == "long":
         hint = str(f.get("hint") or "")
@@ -80,4 +97,6 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
             return None
     else:
         text = answer or known
+        if code_apart and text and q.get("id") == "phone":
+            text = re.sub(r"\D", "", text.removeprefix(answers.get("phone_code", "")))
     return {"text": text} if text and fits(text) else None

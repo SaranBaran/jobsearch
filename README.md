@@ -168,6 +168,8 @@ python -m jobsearch people add-recruiter "Name" --org "Org" --url <profile you f
 
 ## Chrome extension: fill in Workday, Amazon and Lever forms (`extension/`)
 For sites the app does not open itself. It runs in your own Chrome, asks the app on this computer (port 8001) for each
-answer, and types it in on every page. You sign in, press Next and press Submit. What it can't answer gets an orange outline.
+answer, and types it in on every page. You sign in and press Submit. When nothing
+required is left on a page it presses Next after 6 seconds; click anywhere to stop it. What it can't answer gets an orange outline.
 Install once: open `chrome://extensions`, turn on Developer mode, press "Load unpacked", choose the `extension` folder.
-After a change to that folder, press the reload arrow on its card.
+After a change to that folder (with a higher `version` in manifest.json) it loads the new version by itself
+the next time you open a job page.

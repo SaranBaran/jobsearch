@@ -1175,8 +1175,15 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         job = job if isinstance(job, dict) else {}
         answers, learned = formfill.load_answers(), formfill.load_learned()
         out = [extension.reply(f, answers, learned=learned, why=job.get("why", ""), project=job.get("project", ""),
-                               org=job.get("org", "")) for f in fields]
+                               org=job.get("org", ""), code_apart=extension.code_apart(fields)) for f in fields]
         return {"job": name, "note": note, "answers": [None if a and "file" in a and not job else a for a in out]}
+
+    @app.post("/ext/version")
+    def ext_version():
+        """The extension's version on disk: when it is newer than the loaded one, the extension loads it by itself."""
+        import json
+        from ..config import ROOT
+        return {"version": json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))["version"]}
 
     @app.post("/ext/file")
     def ext_file(body: dict = Body(...)):

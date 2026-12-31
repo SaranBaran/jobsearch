@@ -37,6 +37,24 @@ class Decide(unittest.TestCase):
         self.assertIsNone(self.ask(q("Will you require sponsorship?", "menu")))         # which country? hers to answer
         self.assertIsNone(self.ask(q("I agree to the terms", "choice", options=["I agree"])))
 
+    def test_phone_with_a_separate_country_code(self):
+        a = {"phone": "+1 (000) 555-0100", "phone_code": "+1", "country": "United States"}
+        tell = lambda f, **kw: ext.reply(f, a, learned={}, why="", project="", org="", **kw)
+        self.assertEqual(tell(q("Phone Number")), {"text": "+1 (000) 555-0100"})
+        self.assertEqual(tell(q("Phone Number"), code_apart=True), {"text": "0005550100"})
+        self.assertIsNone(tell(q("Phone Extension"), code_apart=True))
+        codes = ["Canada (+1)", "Bahamas (+1242)", "United States of America (+1)"]
+        self.assertEqual(tell(q("Country Phone Code", "menu", options=codes)), {"pick": [2]})
+        self.assertIsNone(tell(q("Country Phone Code", "menu", options=codes[:2])))
+
+    def test_search_boxes_only_for_the_country(self):
+        a = {"phone_code": "+1", "country": "United States", "github": "x"}
+        tell = lambda label: ext.reply(q(label, "search"), a, learned={}, why="", project="", org="")
+        self.assertEqual([tell("Country Phone Code"), tell("Country"), tell("Github")], [{"search": "United States"}] * 2 + [None])
+        self.assertIsNone(ext.reply(q("Country", "search"), {}, learned={}, why="", project="", org=""))
+        for names, want in ((["United States Minor Outlying Islands", "United States of America"], {"pick": [1]}), (["Canada"], None)):
+            self.assertEqual(ext.reply(q("Country", "menu", options=names), a, learned={}, why="", project="", org=""), want)
+
     def test_files(self):
         for label, want in (("Resume/CV", {"file": "cv"}), ("Cover Letter", {"file": "letter"}), ("Transcript", None)):
             self.assertEqual(self.ask(q(label, "file")), want)
@@ -71,6 +89,17 @@ class Api(_Forms):
         f = self.post("file", which="cv")
         self.assertEqual((f.status_code, f.content), (200, b"docx"))
         self.assertEqual(self.post("file", which="../x").status_code, 404)
+
+    def test_tells_which_version_is_on_disk(self):
+        on_disk = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))["version"]
+        self.assertEqual(self.post("version").json(), {"version": on_disk})
+        self.assertEqual(self.post("version", headers={}).status_code, 403)
+
+    def test_phone_box_next_to_a_country_code_box(self):
+        formfill.save_answers({"phone": "+1 (000) 555-0100", "phone_code": "+1"})
+        for code in ("text", "search", "menu"):
+            r = self.post(fields=[q("Country Phone Code", code), q("Phone Number*")]).json()
+            self.assertEqual(r["answers"][1], {"text": "0005550100"}, code)
 
     def test_an_unknown_job_gets_only_the_saved_answers(self):
         other = JOB.replace("R123", "R1234") + "/apply"
@@ -146,14 +175,19 @@ class OnThePage(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
 
+    newer = None            # the version the app has, when it is newer than the loaded one
+
     def open(self, html, url=JOB + "/apply/applyManually"):
         """The page with content.js on it; the app's side is ext.reply itself."""
         page = self.browser.new_page()
         self.addCleanup(page.close)
-        self.asked = []
+        self.asked, self.updates = [], []
 
         def send(raw):
             m = json.loads(raw)
+            if m["type"] in ("version", "reload"):
+                self.updates.append(m["type"])
+                return {"update": self.newer}
             self.asked.append(m)
             if m["type"] == "file":
                 return {"name": "cv.pdf", "mime": "application/pdf", "data": "ZG9jeA=="}
@@ -192,11 +226,64 @@ class OnThePage(unittest.TestCase):
         self.assertEqual(page.input_value("select"), "Female")
         self.assertEqual(page.evaluate("document.querySelector('[name=resume]').files.length"), 1)
 
+    def test_a_newer_version_reloads_itself_once(self):
+        self.newer = "9.9"
+        page = self.open(WORKDAY)
+        page.wait_for_timeout(1000)
+        self.assertEqual(self.updates, ["version", "reload"])
+        self.assertEqual((self.asked, page.input_value("#a")), ([], ""))       # nothing is filled in by the old one
+        page.wait_for_function("!window.chrome?.runtime?.sendMessage", timeout=8000)      # the page opened again
+        page.evaluate("window.chrome = {runtime: {sendMessage: m => pySend(JSON.stringify(m))}}")
+        page.add_script_tag(content=(ROOT / "extension" / "content.js").read_text(encoding="utf-8"))
+        self.done(page)                                                        # still the old one: work with it, no loop
+        self.assertEqual(self.updates, ["version", "reload", "version"])
+
     def test_stays_out_of_sign_in_and_other_pages(self):
         for html, url in ((WORKDAY + '<input type="password">', JOB + "/apply"), (WORKDAY, JOB)):
             page = self.open(html, url)
             page.wait_for_timeout(2500)
             self.assertEqual((page.input_value("#a"), self.asked), ("", []))
+
+    NEXT = """<div data-automation-id="formField-a"><label for="a">First Name*</label><input id="a"></div>
+      <div data-automation-id="formField-m"><label for="m">Middle Name</label><input id="m"></div>%s
+      <button type="button" onclick="window.nexts=(window.nexts||0)+1">%s</button>"""
+
+    def pressed(self, extra="", button="Save and Continue", touch=False):
+        page = self.open(self.NEXT % (extra, button))
+        self.done(page)
+        if touch:
+            page.mouse.click(5, 5)
+        page.wait_for_timeout(9000)
+        return page.evaluate("window.nexts || 0")
+
+    def test_presses_next_once_when_nothing_required_is_left(self):
+        self.assertEqual(self.pressed(), 1)                    # an empty optional box doesn't hold it up
+
+    def test_next_waits_for_her(self):
+        odd = '<div data-automation-id="formField-o"><label for="o">Favourite colour%s</label><input id="o"%s></div>'
+        self.assertEqual(self.pressed(odd % ("*", "")), 0)
+        self.assertEqual(self.pressed(odd % ("", " aria-required=true")), 0)
+        self.assertEqual(self.pressed(touch=True), 0)          # she is looking at something
+
+    def test_never_presses_submit(self):
+        for button in ("Submit", "Submit application", "Next: submit"):
+            self.assertEqual(self.pressed(button=button), 0, button)
+        self.assertEqual(self.pressed("<button type=button>Submit</button>"), 0)     # a last page
+
+    def test_picks_her_country_code_in_a_search_box(self):
+        box = """<div data-automation-id="formField-pc"><label for="pc">Country Phone Code*</label>
+          <div data-automation-id="multiSelectContainer"><span id="chosen"></span><input id="pc" data-automation-id="searchBox"></div></div>
+          <script>pc.addEventListener("keydown", e => { if (e.key !== "Enter") return; const l = document.createElement("div");
+            for (const t of %s) { const o = document.createElement("div"); o.setAttribute("role", "option"); o.textContent = t;
+              o.onclick = () => { chosen.innerHTML = '<b data-automation-id="selectedItem">' + t + '</b>'; pc.value = ""; l.remove(); }; l.append(o); }
+            if (pc.value) document.body.append(l); });</script>"""
+        with mock.patch.dict(ANSWERS, phone_code="+1", country="United States"):
+            page = self.open(box % '["Canada (+1)", "United States of America (+1)"]')
+            self.done(page)
+            self.assertEqual((page.inner_text("#chosen"), page.locator("[style*=orange]").count()), ("United States of America (+1)", 0))
+            page = self.open(box % '["Canada (+1)"]')
+            self.done(page)
+            self.assertEqual((page.inner_text("#chosen"), page.input_value("#pc"), page.locator("[style*=orange]").count()), ("", "", 1))
 
     def test_a_type_to_search_box_is_left_to_her(self):
         """Typed text there chooses nothing, so it must not count as filled in."""
@@ -216,6 +303,15 @@ class OnThePage(unittest.TestCase):
 
 
 class Manifest(unittest.TestCase):
+    # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
+    RELEASED = ("1.3", "4a9b22732a6e")
+
+    def test_every_change_has_a_new_version(self):
+        import hashlib
+        m = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
+        code = b"".join((ROOT / "extension" / f).read_bytes() for f in ("background.js", "content.js"))
+        self.assertEqual((m["version"], hashlib.sha256(code).hexdigest()[:12]), self.RELEASED)
+
     def test_the_id_matches_the_app_and_it_reaches_only_this_computer(self):
         import base64
         import hashlib

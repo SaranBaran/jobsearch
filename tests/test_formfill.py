@@ -173,6 +173,14 @@ class Answers(unittest.TestCase):
                          "https://jobs.ashbyhq.com/org/1/application")
         self.assertEqual(ff.form_url("https://jobs.ashbyhq.com/org/1"), "https://jobs.ashbyhq.com/org/1/application")
 
+    def test_address_questions(self):
+        a = {"street": "Example Street", "city": "Exampletown", "postal_code": "00000", "state": "Ohio", "country": "United States", "location": "Here"}
+        for label, want in (("Street name", "Example Street"), ("City*", "Exampletown"), ("City or Town", "Exampletown"), ("Postal Code", "00000"),
+                            ("ZIP code", "00000"), ("State", "Ohio"), ("Country", "United States"), ("Address Line 1", None),
+                            ("Current city", "Here"), ("Country Phone Code", None), ("Country of citizenship", None), ("School city", None)):
+            self.assertEqual(ff.answer_for(label, a), want, label)
+        self.assertEqual(ff.answer_for("Address Line 1*", {**a, "address": "1 Example Street"}), "1 Example Street")
+
     def test_forbids_ai(self):
         for bad in ("Please do not use AI to write your application.", "Applications written with ChatGPT will not be considered.",
                     "Do not use AI in your application or during interviews.", "AI is not permitted in cover letters or interviews.",
