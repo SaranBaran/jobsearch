@@ -75,7 +75,7 @@ class Answers(unittest.TestCase):
                             ("Are you legally entitled to work in the United Kingdom?", "No"),
                             ("Are you entitled to work in the UK?", "No"),
                             ("Are you legally entitled to work in Germany?", None),
-                            ("Are you entitled to work in the UK without sponsorship?", None)):
+                            ("Are you entitled to work in the UK without sponsorship?", "No")):
             self.assertEqual(ff.answer_for(label, a), want, label)
 
     def test_the_same_question_in_other_words(self):
@@ -131,7 +131,7 @@ class Answers(unittest.TestCase):
         labels = {"gender": ("What is your gender identity?", "Gender", "I identify my gender as:"), "transgender": ("Do you identify as transgender?",),
                   "orientation": ("I identify my sexual orientation as:",), "hispanic": ("Are you Hispanic/Latino?",),
                   "ethnicity": ("Which ethnicity(ies) do you identify with? Please select all that apply.", "Race"),
-                  "veteran": ("Veteran Status",), "disability": ("I have a physical disability:",), "age": ("What is your current age?",),
+                  "veteran": ("Veteran Status",), "disability": ("Do you have a disability?",), "age": ("What is your current age?",),
                   "communities": ("Which of the following communities do you belong to?",)}
         for key, names in labels.items():
             for label in names:
@@ -356,7 +356,7 @@ class Fill(unittest.TestCase):
             self.assertIn("I identify my sexual orientation as:", r["left"])
 
     def test_personal_answer_in_a_drop_down(self):
-        with mock.patch.dict(ANSWERS, disability="No"):
+        with mock.patch.dict(ANSWERS, disability_physical="No"):
             self.run_on(GREENHOUSE.replace("Can you come to the office?*", "I have a physical disability:"))
         self.assertEqual(self.js("question_3.dataset.chosen"), "No")
 

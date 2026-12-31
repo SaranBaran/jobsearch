@@ -75,7 +75,7 @@
   const send = m => chrome.runtime.sendMessage(m);
   const ask = async fields => {
     const r = await send({type: "answers", text: (document.body.innerText || "").slice(0, 200000),
-      fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, options: f.options}))});
+      fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, required: required(f), searched: !!f.searched, options: f.options}))});
     if (!r || r.error) throw new Error((r && r.error) || "no answer");
     return r;
   };
@@ -111,7 +111,7 @@
         if (!now.length) { if (picked) break; continue; }
         if (now.map(text).join() === offered.map(text).join()) continue;
         offered = now;
-        a = (await ask([{...f, kind: "menu", options: offered.map(text)}])).answers[0];
+        a = (await ask([{...f, kind: "menu", searched: true, options: offered.map(text)}])).answers[0];
       }
       if (!a || !a.pick) break;
       offered[a.pick[0]].click();

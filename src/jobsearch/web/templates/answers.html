@@ -3,7 +3,7 @@
 <h1>Answers for application forms</h1>
 <p>Type only what is true today. The app copies these into forms word for word. Leave a box empty and it leaves that question to you.</p>
 <form method="post" action="/answers">
-{% for q in questions if not q.personal %}<p><label>{{ q.ask }}<br>
+{% for q in questions if not q.personal and not q.auto %}<p><label>{{ q.ask }}<br>
   {% if q.long %}<textarea name="{{ q.id }}" rows="4" cols="60">{{ answers.get(q.id, '') }}</textarea>{% else %}<input name="{{ q.id }}" value="{{ answers.get(q.id, '') }}" size="50">{% endif %}</label></p>
 {% endfor %}
 <h2 id="personal">Personal questions</h2>

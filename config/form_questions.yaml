@@ -2,56 +2,95 @@
 # match: any one line is enough; all the parts of a line (split by " + ") must be in the question.
 # not: words that mean it is a different question. A question no entry matches, or two entries answer differently,
 # is left for the owner. Work permits are asked per country on purpose: never guess the country.
-- {id: first_name, ask: First name, match: [first name, given name], not: [preferred, last name]}
+- {id: first_name, ask: First name, match: [first name, given name], exact: [prénom], not: [preferred, last name]}
 - {id: last_name, ask: Last name, match: [last name, family name, surname], not: [first name, first and last]}
-- {id: full_name, ask: Full name, exact: [name, full name, legal name, your name, first and last name, "first name, last name", first name and last name, nom]}
-- {id: email, ask: Email, exact: [email, email address, e-mail]}
-- {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number, numéro de téléphone]}
+- {id: full_name, ask: Full name, exact: [name, full name, legal name, legal full name, full legal name, your name, first and last name, "first name, last name", first name and last name, nom]}
+- {id: email, ask: Email, exact: [email, email address, e-mail, adresse e-mail]}
+- {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number, numéro de téléphone, téléphone]}
 - {id: phone_code, ask: "Phone country code (+1)", exact: [country phone code, phone country code, country code, country/region phone code, country calling code]}
 - {id: phone_ext, ask: "Phone extension (office phones have one; 0 if a form insists)", exact: [phone extension, extension, phone ext]}
-- {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence, current city], exact: [location, location city, location (city)]}
-- {id: address, ask: "Street address, with the house number", exact: [address, address line 1, street address, home address, mailing address]}
+- {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence, current city, currently reside, city and state], exact: [location, location city, location (city)], not: [which state, relocate, continental]}
+- {id: address, ask: "Street address, with the house number", exact: [address, physical address, address line 1, street address, home address, mailing address]}
 - {id: street, ask: Street name only, exact: [street, street name]}
 - {id: city, ask: City, exact: [city, town, city or town, city/town], match: [neighborhood, neighbourhood, city + do you live], not: [birth, preferred, work, school]}
-- {id: state, ask: State or province, exact: [state, province, state/province, state or province]}
+- {id: state, ask: State or province, match: [state or + province + reside, which state + reside], exact: [state, province, state/province, state or province]}
 - {id: postal_code, ask: Postal code, exact: [postal code, zip, zip code, postcode, zip/postal code, postal/zip code, zip or postal code]}
 - {id: country, country: true, ask: Country you live in, exact: [country, country/region, country of residence]}
 - {id: github, ask: GitHub link, match: [github]}
 - {id: website, ask: Website link, match: [home page, homepage, personal website, other website, other websites, portfolio], exact: [website, websites, website url, url, other link, other links, other url]}
 - {id: linkedin, ask: LinkedIn link, match: [linkedin], not: [hear, find]}
-- {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date], not: [end date]}
-- {id: availability, ask: "Availability to start, in words (May 15, 2027)", match: [notice period, availability to start]}
+- {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date, starting date], not: [end date, accept an offer]}
+- {id: availability, ask: "Availability to start, in words (May 15, 2027)", match: [notice period, availability to start, when can you start, when could you start, accept an offer + start]}
 - {id: project, long: true, ask: "Your biggest technical achievement, in your words (empty: the app uses one of your approved stories)"}
-- {id: heard, ask: "How did you hear about this job? (e.g. Company website)", match: [how did you hear, how did you find out about],
+- {id: heard, ask: "How did you hear about this job? (e.g. Company website)", match: [how did you hear, how did you first hear, where did you hear, how did you find out about, how did you find us, how did you learn about, how did you first learn about],
    pick: [alumni, networking, company website, career site, careers, career, website, job board, internet, online, linkedin, other],
-   avoid: [referral, referred, employee, agency, recruiter, event, fair, conference, campus, "select one", select]}
+   avoid: [referral, referred, employee, agency, recruiter, recruiting, event, fair, conference, campus, "select one", select]}
 - {id: degree, ask: "Degree (e.g. Bachelor's Degree)", exact: [degree]}
-- {id: discipline, ask: Field of study, exact: [discipline, field of study, major]}
-- {id: school, ask: University, exact: [school, university, current university, school or university, college or university, college/university, university name, school name]}
-- {id: graduation, month: true, ask: "Graduation, month and year (May 2030)", match: [graduation date, expected graduation, when + graduate, when + graduating], exact: [graduation, to (actual or expected)], not: [year, month]}
+- {id: discipline, ask: Field of study, match: [field of study], exact: [discipline, major]}
+- {id: school, or_other: true, ask: University, match: [university are you currently, school are you currently, which college did you attend, current school name], exact: [school, university, current university, school or university, college or university, college/university, university name, school name]}
+- {id: graduation, month: true, ask: "Graduation, month and year (May 2030)", match: [graduation date, expected graduation, when + graduate, when + graduating], exact: [graduation, to (actual or expected)], not: [year, month, high school]}
 - {id: graduation_month, ask: Graduation month, exact: [graduation month, expected graduation month, end date month]}
-- {id: graduation_year, ask: Graduation year, exact: [graduation year, expected graduation year, year of graduation, end date year]}
-- {id: citizenship, country: true, ask: Country of citizenship, match: [country of citizenship, countries of citizenship, citizenship country, nationality], exact: [citizenship, citizenships, country/region of citizenship], not: [status, second, dual, other]}
+- {id: graduation_year, ask: Graduation year, match: [graduation year, year of graduation, year + graduate], exact: [end date year], not: [high school]}
+- {id: citizenship, country: true, ask: Country of citizenship, match: [country of citizenship, countries of citizenship, citizenship country, nationality], exact: [citizenship, citizenships, country/region of citizenship], not: [status, second, dual, other, north korea]}
 - {id: company, ask: "Current company, for any job the next two don't fit", exact: [current company, current company name, current employer, current organization, current company/organization, current or most recent employer, current or most recent company, current/most recent employer, most recent employer]}
 - {id: company_rights, ask: "Current company, for human rights and investigation jobs"}
 - {id: company_graphics, ask: "Current company, for graphics, vision and robotics jobs"}
+# yesno: the option that starts with yes / no. agree: "I agree" and the like. required: only where the form insists.
+# fallback: only when no other question matches.
+# decimal: a number in ranges like 3.5 - 3.9. auto: worked out per job by formrules.about_job, not typed on /answers.
+# Work permit and language questions are recognised in formrules.py, which picks one of the answers below.
+- {id: preferred_name, ask: "Preferred first name", match: [preferred first name, preferred name], not: [last]}
+- {id: languages, ask: "Languages with levels (English (C2), German (B1), Spanish (native))", match: [languages + speak], exact: [languages, language skills], not: [programming]}
+- {id: gpa, decimal: true, required: true, ask: "GPA, only used when a form requires it (3.5)", match: [gpa, cgpa, grade average], not: [graduate, masters, "master's", high school, secondary school]}
+- {id: study_level, ask: "What you study for now", match: [level of study, study level, degree are you currently, degree level + pursuing, highest degree + progress, schooling + in progress, which degree are you pursuing], exact: [current academic degree], options: {Undergraduate: [undergraduate, "bachelor's", bachelor, bachelors]}}
+- {id: end_date, ask: "Latest day you can work until (MM/DD/YYYY)", match: [internship completion date, latest end date, last available date]}
+- {id: months, months: true, ask: "How long you can intern (3 months, June 1 to September 1)", match: [how many months, how long can you, how long are you available, internship duration, duration + internship + commit], not: [start on, able to start, right to work]}
+- {id: summer_weeks, yesno: true, ask: "Free full-time for 12 weeks in the summer? (Yes / No)", match: [12 week + summer, 12-week + summer, confirm my availability + summer], not: [start on, fall, spring, authorized, authorised]}
+- {id: full_time_years, decimal: true, ask: "Years of full-time work, without internships (0)", match: [full-time + experience + excluding internships, years + full-time + experience]}
+- {id: other_citizenship, yesno: true, ask: "Do you have, or did you have, another citizenship? (Yes / No)", match: [other + nationality, dual + nationality, dual + citizenship, other + citizenship, other + citizenships], not: [describe, ethnicity]}
+- {id: sanctioned_country, yesno: true, ask: "Are you a citizen or resident of Cuba, Iran, North Korea or Syria? (Yes / No)", match: [north korea + cuba]}
+- {id: grad_student, yesno: true, ask: "Are you in a master's or PhD program now? (Yes / No)", match: [enrolled + phd, currently on a phd, enrolled + graduate program], not: [when, status, or bachelor's]}
+- {id: cs_degree, yesno: true, ask: "Is your degree in computer science? (Yes / No)", match: [degree + computer science, pursuing + computer science], not: [phd program, phd programme, enrolled]}
+- {id: in_us, yesno: true, ask: "Are you living in the United States now? (Yes / No)", match: [currently located in the united states, currently based in the united states, currently reside + united states], not: [authorized, authorised, if you]}
+- {id: completed_level, ask: "Highest school finished", match: [highest completed + education, highest level of education completed], options: {High school: [high school]}}
+- {id: salary, ask: "Expected salary, in words", match: [salary expectation, salary expectations, compensation expectations, desired salary, expected salary, desired compensation, target + salary, annual gross salary], not: [align, current, previous]}
+- {id: salary_ok, yesno: true, ask: "Is the salary a posting names fine? (Yes / No)", match: [align + compensation, align + salary]}
+- {id: sponsorship, fallback: true, yesno: true, ask: "Do you need visa sponsorship, in any country? (Yes / No)", match: [sponsorship, sponsor, require a visa, need a visa], not: [authorized, authorised, authorization, right to work, eligible to work, permitted to work, without]}
+- {id: us_unrestricted, ask: "May you work in the United States without sponsorship or limits? (Yes / No)"}
+- {id: other_authorized, ask: "Are you already allowed to work in other countries? (Yes / No)"}
+- {id: consent, yesno: true, agree: true, required: true, ask: "Tick required boxes about privacy and true answers? (Yes / No)",
+   match: [privacy, data consent, consent + data, certify, affirm, acknowledge, terms and conditions, "true and complete"], exact: [personal data, resume data, gdpr, gdpr notice, gdpr disclosure, rgpd / gdpr, data protection, personal information policy],
+   not: [confidentiality, prohibited, obligations, ai policy, marketing, future opportunities, talent, newsletter, non-compete, note-taking, ai interview assistant, sms, whatsapp]}
+- {id: ai_notes, yesno: true, ask: "May an AI take notes in interviews? (Yes / No)", match: [ai + note-taking, ai + notes, ai interview assistant, ai notetaker]}
+- {id: worked_before, yesno: true, ask: "Have you worked at the companies you apply to? (Yes / No)", match: [have you + worked at, have you + worked for, worked + before, previously worked, previously employed, ever been employed], not: [know, relative, relatives, family, project, industry, client, clients]}
+- {id: applied_before, yesno: true, auto: true, ask: Applied there before, match: [previously applied, applied + before, have you applied]}
+- {id: relatives, yesno: true, ask: "Do relatives of yours work at the companies you apply to? (Yes / No)", match: [relative, relatives, family member, family members], not: [know, friend, friends]}
+- {id: knows_someone, yesno: true, auto: true, ask: Someone you know there, match: [know + employee, know + employees, know anyone, know someone], not: [referred, refer, referral, name, relative, relatives, family]}
+- {id: contact_name, auto: true, ask: Who you know there, match: [name + employee + know], not: [referred, refer, referral]}
+- {id: sms, messages: true, ask: "May they text you about your application? (Yes / No)", match: [sms, whatsapp, text messages]}
+- {id: offers, yesno: true, ask: "Other offers or deadlines, in words", match: [other offers, interview processes, pressing deadlines, offer deadlines, competing offers, other processes]}
 - {id: us_authorized, ask: "Are you legally authorized to work in the United States? (Yes / No)", match: [authorized + work + united states, authorized + work + u.s, eligible to work + united states, eligible to work + u.s, work authorization in the united states], not: [sponsor, sponsorship, visa, without, united kingdom, uk, canada, europe, eu]}
 - {id: us_sponsorship, ask: "Will you now or in the future need visa sponsorship in the United States? (Yes / No)", match: [require + sponsorship + united states, require + sponsorship + u.s], not: [without, not require, united kingdom, uk, canada, europe, eu]}
 - {id: uk_authorized, ask: "Do you have valid work authorization in the United Kingdom? (Yes / No)", match: [entitled to work + united kingdom, entitled to work + uk, authorization + united kingdom, authorised to work + uk, right to work + uk, right to work + united kingdom], not: [sponsor, sponsorship, visa, without, united states, u.s., usa, canada, europe, eu]}
 - {id: uk_sponsorship, ask: "Would you need visa sponsorship in the United Kingdom? (Yes / No)", match: [require + sponsorship + united kingdom, require + sponsorship + uk], not: [without, not require, united states, u.s., usa, canada, europe, eu]}
 - {id: permit_details, long: true, ask: "Details about your US work permit, in a sentence", match: [work authorization + additional details, work authorization + provide details], not: [united kingdom, uk, canada, germany, europe, eu]}
-- {id: in_person, ask: "Willing to work in person and to relocate, anywhere? (Yes / No)", match: [work in person, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating], not: [assistance, support, currently live]}
+- {id: in_person, yesno: true, ask: "Willing to work in person and to relocate, anywhere? (Yes / No)",
+   match: [work in person, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating, open to relocation, willing to commute, able to relocate, hybrid, days per week + office, days a week + onsite, on-site, onsite, on site],
+   not: [assistance, support, currently live, timeline, which office, which location, which of, authorized, authorised, legally, right to work, september, october, november, december, march, 6-month, 12-month]}
 - {id: all_locations, all: true, ask: "Tick every location a form offers? (Yes / No)", match: [which location, which locations, which location(s), which office, which offices, preferred locations], not: [currently, based, live]}
 # pick / avoid (heard): in a menu, the first of these words that is offered, else any option without an avoided word.
 # Personal questions: only ever the owner's own choice, from a menu. options: the menu, each with the ways forms spell it.
-# Every menu also has "Prefer not to answer". multi: more than one may be chosen. otherwise: used when a form lacks the choice.
+# Every menu also has "Prefer not to answer". multi: more than one may be chosen. otherwise: used, in this order, when a form lacks the choice.
 - {id: age, number: true, ask: "Your age, in years", match: [your age, current age, age group, age range]}
 - {id: gender, personal: true, ask: Gender, match: [gender], not: [sexual orientation, transgender], options: {Woman: [woman, female], Man: [man, male], Non-binary: [non-binary, nonbinary, non binary]}}
 - {id: pronouns, personal: true, ask: Pronouns, match: [pronouns, pronoun], options: {She/her: [she/her, "she / her", she/her/hers], He/him: [he/him, "he / him", he/him/his], They/them: [they/them, "they / them", they/them/theirs]}}
 - {id: transgender, personal: true, ask: "Do you identify as transgender?", match: [transgender], options: {"Yes": ["yes"], "No": ["no"]}}
 - {id: orientation, personal: true, multi: true, ask: Sexual orientation, match: [sexual orientation], options: {Asexual: [asexual], Bisexual: [bisexual], Gay: [gay, lesbian and/or gay, lesbian or gay], Heterosexual: [heterosexual, straight], Lesbian: [lesbian, gay or lesbian], Queer: [queer, "bisexual, pansexual, and/or queer"]}}
-- {id: ethnicity, personal: true, multi: true, otherwise: Other, ask: Ethnicity, match: [ethnicity, ethnicities, race], not: [hispanic, latino], options: {Asian: [asian], Black: [black], Hispanic or Latino: [hispanic, latin, latino, latina, latinx, latine], Indigenous: [indigenous, native american, american indian, alaskan native], Middle Eastern: [middle eastern], Pacific Islander: [pacific islander, native hawaiian], White: [white], Other: [other]}}
+- {id: ethnicity, personal: true, multi: true, otherwise: [Prefer not to answer, Other], ask: Ethnicity, match: [ethnicity, ethnicities, race], not: [hispanic, latino], options: {Asian: [asian], Black: [black], Hispanic or Latino: [hispanic, latin, latino, latina, latinx, latine], Indigenous: [indigenous, native american, american indian, alaskan native], Middle Eastern: [middle eastern], Pacific Islander: [pacific islander, native hawaiian], White: [white], Other: [other]}}
 - {id: hispanic, personal: true, ask: "Are you Hispanic or Latino?", match: [are you hispanic], options: {"Yes": ["yes"], "No": ["no"]}}
-- {id: veteran, personal: true, ask: Veteran status, match: [veteran], options: {Not a veteran: ["no", i am not], Veteran: ["yes", i identify as]}}
-- {id: disability, personal: true, ask: "Do you have a disability?", match: [disability], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: veteran, personal: true, ask: Veteran status, match: [veteran], exact: [veteranstatus], options: {Not a veteran: ["no", i am not], Veteran: ["yes", i identify as]}}
+- {id: disability_physical, personal: true, ask: "Do you have a physical disability?", match: [physical disability], not: [mental, cognitive, accommodation], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: disability_mental, personal: true, ask: "Do you have a disability or condition, when a form also names mental or cognitive ones?", match: [disability + mental, disability + cognitive, disabled + mental], not: [accommodation, accommodations], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: neurodiverse, personal: true, ask: "Are you neurodiverse?", match: [neurodiverse, neurodivergent], not: [communities], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: disability, personal: true, ask: "Do you have a disability? (a form that doesn't say which kind)", match: [disability], not: [physical, mental, cognitive, accommodation, accommodations], options: {"Yes": ["yes"], "No": ["no"]}}
 - {id: communities, personal: true, multi: true, ask: Communities you belong to, match: [communities + belong], options: {Person with disability: [person with disability, person with a disability], Neurodiverse: [neurodiverse, neurodivergent], Veteran: [veteran], Parent: [parent], Refugee or immigrant: [refugee, immigrant], None of these: [none]}}

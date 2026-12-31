@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import yaml
 
 from ..config import ROOT, settings
+from . import formrules
 
 SITES = {"job-boards.greenhouse.io": "greenhouse", "boards.greenhouse.io": "greenhouse",
          "job-boards.eu.greenhouse.io": "greenhouse", "jobs.ashbyhq.com": "ashby"}
@@ -67,8 +68,20 @@ def forbids_ai(text: str | None) -> bool:
 # ---------------------------------------------------------------- answers
 
 
+_read: dict = {}                               # the list as last read, and when the file was changed then
+
+
 def questions() -> list[dict]:
-    return yaml.safe_load((ROOT / "config" / "form_questions.yaml").read_text(encoding="utf-8"))
+    """config/form_questions.yaml; read again when it changes (a form asks for it once per question)."""
+    p = ROOT / "config" / "form_questions.yaml"
+    changed = p.stat().st_mtime_ns
+    if _read.get("changed") != changed:
+        _read.update(changed=changed, questions=yaml.safe_load(p.read_text(encoding="utf-8")))
+    return _read["questions"]
+
+
+def transcript_path() -> Path:
+    return ROOT / settings.get("forms", {}).get("transcript", "data/transcript.pdf")
 
 
 def answers_path() -> Path:
@@ -107,18 +120,40 @@ def answer_for(label: str, answers: dict[str, str], qs: list[dict] | None = None
 
 def _question(label: str, answers: dict[str, str], qs: list[dict] | None = None) -> tuple[str | None, dict]:
     """answer_for, and the entry of form_questions.yaml it came from."""
+    if qs is None and (ruled := formrules.decide(re.sub(r"[*✱]", "", label or ""), answers)) is not None:
+        return ruled if ruled[0] else (None, {})
     lab = _norm(label)
-    found, entry = set(), {}
+    found, entry, spare = set(), {}, {}
     for q in qs if qs is not None else questions():
         hit = lab in q.get("exact", []) or any(all(_has(p, lab) for p in m.split(" + ")) for m in q.get("match", []))
         if hit and not any(_has(n, lab) for n in q.get("not", [])):
+            if q.get("fallback"):
+                spare = q
+                continue
             found.add(answers.get(q["id"]))
             entry = q
+    if not found and spare:
+        found, entry = {answers.get(spare["id"])}, spare
     return (found.pop(), entry) if len(found) == 1 else (None, {})
 
 
-def for_job(answers: dict[str, str], posting_text: str | None) -> dict[str, str]:
-    """The answers for one job: the owner has several current places, and "current company" is the one that fits it."""
+def _label(f: dict) -> str:
+    """A box called only "Phone" with "Yes - send me text messages" in it asks about messages."""
+    label = str(f.get("label") or "")
+    return f"{label} (sms)" if any(re.search(r"\b(sms|whatsapp|text messages)\b", str(o), re.I) for o in f.get("options") or []) else label
+
+
+def says_enough(label: str, answer: str) -> bool:
+    """A bare "Yes" or "No" in a text box only answers a yes/no question that asks for nothing more."""
+    return answer.lower() not in ("yes", "no") or bool(
+        re.search(r"(^|[.?!:,] )(are|is|do|does|did|will|would|can|could|have|has|may) (you|we|they|your)\b", (label or "").strip(), re.I)
+        and not re.search(r"\b(if (yes|so)|explain|describe|specify|share|list|details?|which|how|what|why|when)\b", label, re.I))
+
+
+def for_job(answers: dict[str, str], posting_text: str | None, about: dict[str, str] | None = None) -> dict[str, str]:
+    """The answers for one job: the owner has several current places, and "current company" is the one that fits it.
+    about: formrules.about_job, used only for an owner who has answered at least something."""
+    answers = {**answers, **(about or {})} if answers else answers
     from . import coverletter, tailor
     hits = {k: tailor.keyword_count(posting_text or "", coverletter._PROJECT_KINDS[k]) for k in ("rights", "graphics")}
     kind = max(hits, key=hits.get)
@@ -128,19 +163,21 @@ def for_job(answers: dict[str, str], posting_text: str | None) -> dict[str, str]
 
 PREFER_NOT = "Prefer not to answer"
 # Countries that forms spell in more than one way.
-_SAME_COUNTRY = [{"united states", "united states of america", "usa", "us", "u.s", "u.s.a"}, {"czechia", "czech republic"},
-                 {"turkey", "türkiye", "turkiye"}, {"netherlands", "the netherlands"}, {"south korea", "korea, republic of"}]
+_SAME_COUNTRY = [{"united states", "united states of america", "usa", "us", "u.s", "u.s.a", "american"}, {"czechia", "czech republic"},
+                 {"turkey", "türkiye", "turkiye", "turkish"}, {"netherlands", "the netherlands"}, {"south korea", "korea, republic of"}]
 
 
 def by_rule(q: dict) -> bool:
     """Is its option found by _matching, not only by the same words?"""
-    return any(q.get(k) for k in ("options", "number", "pick", "month", "country"))
+    return q.get("id") == "availability" or any(q.get(k) for k in ("options", "number", "pick", "month", "country", "yesno", "levels", "decimal", "messages", "or_other", "months"))
 _DECLINE = ["i prefer not", "prefer not", "decline", "i decline", "i don't wish", "i do not wish", "i don't want", "i do not want"]
 
 
 def _matching(q: dict, value: str, offered: list[str]) -> list[int]:
     """Which offered options say this menu answer, in the form's own words ("Woman" -> "Female")."""
     said = [_norm(o).replace("\u2019", "'").replace("\u2013", "-") for o in offered]
+    if (ruled := formrules.match(q, value, said)) is not None:
+        return ruled
     if q.get("pick"):                          # the owner doesn't mind which, as long as it names no person or event
         ok = [i for i, o in enumerate(said) if o and not any(_has(w, o) for w in q["avoid"])]
         return next(([i] for w in [_norm(value), *q["pick"]] for i in ok if _has(w, said[i])), ok[:1])
@@ -154,13 +191,15 @@ def _matching(q: dict, value: str, offered: list[str]) -> list[int]:
                      lambda o: spring and _has("spring", o) and _has(year, o), lambda o: o == year):
             if hits := [i for i, o in enumerate(said) if fits(o)]:
                 return hits
-        return []
+        return formrules.in_months(month, year, said)
     if q.get("number") and value.isdigit():
         return [i for i, o in enumerate(said) if _in_range(int(value), o)]
     ways = _DECLINE if value == PREFER_NOT else q.get("options", {}).get(value, [value])
     hits = [i for i, o in enumerate(said) if any(re.match(re.escape(_norm(w)) + r"(?!\w)", o) for w in ways)]
-    other = q.get("otherwise")
-    return hits if hits or not other or value in (other, PREFER_NOT) else _matching(q, other, offered)
+    if not hits and value != PREFER_NOT:
+        plain = {k: v for k, v in q.items() if k != "otherwise"}
+        hits = next((h for other in q.get("otherwise", []) if (h := _matching(plain, other, offered))), [])
+    return hits
 
 
 def _in_range(n: int, option: str) -> bool:
@@ -277,7 +316,11 @@ _SCAN = r"""() => {
     if (seen.has(el)) return; seen.add(el);
     el.setAttribute("data-js-field", out.length); (box || el).setAttribute("data-js-box", out.length);
     const hint = box && box.querySelector(".ashby-application-form-question-description, [id$=-description]");
-    out.push({n: out.length, label, kind, id: el.id || "", hint: text(hint)});
+    const own = box && box.querySelector("label, legend");
+    out.push({n: out.length, label, kind, id: el.id || "", hint: text(hint),
+      required: /[*✱]/.test(label) || /required/i.test((own && own.className) || "") || !!el.required || el.getAttribute("aria-required") === "true"
+        || !!(box && box.querySelector("[required], [aria-required=true]")),
+      options: box ? [...box.querySelectorAll("input[type=radio], input[type=checkbox]")].map(e => text(e.labels && e.labels[0])) : []});
   };
   const kindOf = el => el.type === "file" ? "file" : el.tagName === "TEXTAREA" ? "long"
     : el.getAttribute("role") === "combobox" ? "combo" : "text";
@@ -357,7 +400,10 @@ def _choose_known(el, q: dict, answer: str) -> bool:
     Nothing is ticked unless each answer has exactly one option."""
     boxes = el.locator("input[type=radio], input[type=checkbox]").all()
     names = [b.evaluate("e => e.labels && e.labels[0] ? e.labels[0].innerText : ''") for b in boxes]
-    if q.get("all"):
+    if q.get("messages"):
+        picks = _matching(q, answer, names)
+        picks = picks[:1] if boxes[0].get_attribute("type") == "radio" else picks
+    elif q.get("all"):
         if answer.lower() != "yes" or any(b.get_attribute("type") != "checkbox" for b in boxes):
             return False
         picks = [i for i, n in enumerate(names) if n and not re.match(r"(other|none|not)\b", _norm(n))]
@@ -376,8 +422,7 @@ def _choose_known(el, q: dict, answer: str) -> bool:
 def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, project: str, learned: dict, org: str) -> bool:
     el = page.locator(f'[data-js-field="{f["n"]}"]')
     if f["kind"] == "file":
-        lab = _norm(f["label"])
-        path = files["cv"] if lab in ("resume", "cv", "resume/cv") else files["letter"] if lab == "cover letter" else None
+        path = files.get(formrules.file_for(f["label"]))
         if path:
             el.set_input_files(str(path))
         return bool(path)
@@ -387,7 +432,11 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
         el.fill(why)
         return True
     known = learned.get(_ask(f["label"], org))
-    answer, q = _question(f["label"], answers)
+    answer, q = _question(_label(f), answers)
+    if q.get("required") and not f.get("required"):
+        return False
+    if f["kind"] in ("text", "long") and answer and not says_enough(f["label"], answer):
+        answer = None
     if f["kind"] == "choice" and answer:
         return _choose_known(el, q, answer)
     if f["kind"] == "choice":
@@ -409,7 +458,7 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
             return False
         btn.click()
         return btn.get_attribute("aria-pressed") == "true"
-    if f["kind"] == "combo" and by_rule(q):
+    if f["kind"] == "combo" and by_rule(q) and not q.get("or_other"):     # a school is typed and searched for
         values = answer.split("; ")
         if len(values) > 1 and not el.evaluate("e => !!e.closest('[class*=is-multi]')"):
             return False                       # only one can be chosen here: the owner decides which

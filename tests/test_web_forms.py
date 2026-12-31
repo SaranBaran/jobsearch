@@ -25,6 +25,7 @@ class Forms(WebBase):
         self.verdict = "pass"
         for p in (mock.patch.object(packet, "out_dirs", lambda: self.dirs),
                   mock.patch.object(formfill, "answers_path", lambda: self.answers),
+                  mock.patch.object(formfill, "transcript_path", lambda: self.answers.with_name("transcript.pdf")),
                   mock.patch.object(reviewer, "current_status", lambda conn, path: self.verdict)):
             p.start()
             self.addCleanup(p.stop)

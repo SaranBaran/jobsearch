@@ -67,8 +67,13 @@ class Decide(unittest.TestCase):
                          [{"search": "Example University"}, {"search": "Czech Republic"}, {"search": "Springfield"}])
         self.assertEqual(tell("Current location", "menu", options=["Springfield, OH, USA", "Springfield, RI, USA"]), {"pick": [1]})
 
+    def test_a_searched_list_never_falls_back_to_other(self):
+        f = q("School or University", "menu", options=["Aalborg University", "Other"])
+        tell = lambda f: ext.reply(f, {"school": "Example University"}, learned={}, why="", project="", org="")
+        self.assertEqual((tell(f), tell({**f, "searched": True})), ({"pick": [1]}, None))       # the rest may still be loading
+
     def test_files(self):
-        for label, want in (("Resume/CV", {"file": "cv"}), ("Cover Letter", {"file": "letter"}), ("Transcript", None)):
+        for label, want in (("Resume/CV", {"file": "cv"}), ("Cover Letter", {"file": "letter"}), ("Transcript", {"file": "transcript"}), ("Portfolio", None)):
             self.assertEqual(self.ask(q(label, "file")), want)
 
 
@@ -340,7 +345,7 @@ class OnThePage(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("1.5", "abadef46b22b")
+    RELEASED = ("1.6", "66346e0d7581")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from urllib.parse import unquote, urlparse
 
-from . import formfill as ff
+from . import formfill as ff, formrules
 
 ORIGIN = "chrome-extension://aeceolgkmoighjmggbcmfgejlainnffa"      # set by "key" in extension/manifest.json
 SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co")
@@ -37,12 +37,18 @@ def same_job(stored: str | None, page: str) -> bool:
 def _choose(f: dict, q: dict, answer: str, options: list[str], country: str = "") -> list[int]:
     """Which options to choose; [] unless every answer has exactly one."""
     multi = bool(f.get("multi"))
+    if f.get("searched"):
+        q = {**q, "or_other": False}
+    if q.get("messages"):
+        picks = ff._matching(q, answer, options)
+        return picks if multi else picks[:1]
     if q.get("all"):
         if answer.lower() != "yes" or not multi:
             return []
         return [i for i, n in enumerate(options) if n and not re.match(r"(other|none|not)\b", ff._norm(n))]
     if q.get("id") == "location":
-        hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(answer) or ff.same_place(answer, o)]]
+        hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(answer) or ff.same_place(answer, o)]
+                or ff._matching({"country": True}, country, options)]
     elif q.get("id") == "phone_code":                       # "+1" is several countries: only the one the owner lives in
         code = re.compile(rf"{re.escape(answer)}(?!\d)")
         hits = [[i for i, o in enumerate(options) if code.search(o) and country and country.lower() in o.lower()]]
@@ -75,15 +81,16 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
     if kind not in ("text", "long", "date", "menu", "choice", "file"):
         return None
     if kind == "file":
-        lab = ff._norm(label)
-        which = "cv" if re.match(r"(resume|cv)\b", lab) else "letter" if lab.startswith("cover letter") else None
+        which = formrules.file_for(label)
         return {"file": which} if which else None
     room = int(f.get("max") or 0)
     fits = lambda text: not 0 < room < len(text)
     if why and kind in ("long", "text") and ff.asks_why(label):
         return {"text": why} if fits(why) else None
     known = learned.get(ff._ask(label, org))
-    answer, q = ff._question(label, answers)
+    answer, q = ff._question(ff._label(f), answers)
+    if q.get("required") and not f.get("required"):
+        return None                                       # an agreement the form does not insist on is the owner's
     if kind in ("menu", "choice"):
         answer = answer or known
         if not answer:
@@ -92,6 +99,8 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
             return {"open": True}
         picks = _choose(f, q, answer, [str(o) for o in f["options"]], answers.get("country", ""))
         return {"pick": picks} if picks else None
+    if answer and not ff.says_enough(label, answer):
+        answer = None
     if kind == "long":
         hint = str(f.get("hint") or "")
         text = known or answer or ((answers.get("project") or project) if ff.asks_project(label, hint) else "")

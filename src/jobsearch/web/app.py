@@ -1126,8 +1126,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _form_job(c, item_id: int, answers: dict, by_app: bool = True) -> dict | tuple:
         """What open_and_fill needs for this row, or the message (as _go arguments) saying why its form stays shut.
         by_app=False: for the Chrome extension, which works on other sites."""
-        from ..agents import coverletter, formfill, packet, reviewer
-        r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text, g.name AS org FROM rundown_items i "
+        from ..agents import coverletter, formfill, formrules, packet, reviewer
+        r = c.execute("SELECT i.status, i.packet_name, i.why, o.id AS opp, o.url, o.posting_text, g.name AS org FROM rundown_items i "
                       "JOIN opportunities o ON o.id = i.opportunity_id LEFT JOIN organizations g ON g.id = o.org_id "
                       "WHERE i.id = ?", (item_id,)).fetchone()
         if not r or r["status"] != "ready" or not r["packet_name"]:
@@ -1135,6 +1135,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         files = {k: d / f"{r['packet_name']}.docx" for k, d in zip(("cv", "letter"), packet.out_dirs())}
         if any(reviewer.current_status(c, p) not in ("pass", "pass_with_ok") for p in files.values()):
             return ("The CV or letter changed since its review, so I didn't open the form.",)
+        transcript = formfill.transcript_path()
+        files |= {"transcript": transcript} if transcript.exists() else {}
         if by_app and not formfill.site(r["url"]):
             return ("I can only fill in Greenhouse and Ashby forms.",)
         if formfill.forbids_ai(r["posting_text"]):
@@ -1146,13 +1148,13 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             project = coverletter.project_story(r["posting_text"] or "", why)
         except Exception:                            # noqa: BLE001 - e.g. a broken fact bank: that box stays hers
             project = ""
-        return {"url": r["url"], "files": files, "why": why, "answers": formfill.for_job(answers, r["posting_text"]), "project": project, "org": r["org"] or "",
+        return {"url": r["url"], "files": files, "why": why, "answers": formfill.for_job(answers, r["posting_text"], formrules.about_job(c, r["opp"])), "project": project, "org": r["org"] or "",
                 "report": lambda res: _form_result(item_id, res)}
 
     def _ext_job(c, url: str):
         """(row, _form_job result) of the ready job whose application is open in the owner's Chrome, or (None, None)."""
         from ..agents import extension, formfill
-        rows = [r for r in c.execute("SELECT i.id, o.url, o.title, o.posting_text, g.name AS org FROM rundown_items i "
+        rows = [r for r in c.execute("SELECT i.id, o.id AS opp, o.url, o.title, o.posting_text, g.name AS org FROM rundown_items i "
                                      "JOIN opportunities o ON o.id = i.opportunity_id LEFT JOIN organizations g ON g.id = o.org_id "
                                      "WHERE i.status = 'ready'") if extension.same_job(r["url"], url)]
         return (rows[0], _form_job(c, rows[0]["id"], formfill.load_answers(), by_app=False)) if len(rows) == 1 else (None, None)
@@ -1160,11 +1162,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     @app.post("/ext/answers")
     def ext_answers(body: dict = Body(...)):
         """The Chrome extension's questions -> an answer or null for each. She presses Next and Submit herself."""
-        from ..agents import extension, formfill
+        from ..agents import extension, formfill, formrules
         fields = [f for f in body.get("fields") or [] if isinstance(f, dict)][:300]
         c = conn()
         try:
             row, job = _ext_job(c, str(body.get("url") or ""))
+            about = formrules.about_job(c, row["opp"]) if row else None
         finally:
             c.close()
         name = f"{row['title']} · {row['org']}" if row else ""
@@ -1173,10 +1176,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         note = "" if isinstance(job, dict) else job[0] if job else \
             "This job isn't ready on Today, so I only use your saved answers (no Why, CV or letter)."
         job = job if isinstance(job, dict) else {}
-        answers, learned = formfill.for_job(formfill.load_answers(), row["posting_text"] if row else ""), formfill.load_learned()
+        answers, learned = formfill.for_job(formfill.load_answers(), row["posting_text"] if row else "", about), formfill.load_learned()
         out = [extension.reply(f, answers, learned=learned, why=job.get("why", ""), project=job.get("project", ""),
                                org=job.get("org", ""), code_apart=extension.code_apart(fields)) for f in fields]
-        return {"job": name, "note": note, "answers": [None if a and "file" in a and not job else a for a in out]}
+        have = job.get("files", {})
+        return {"job": name, "note": note, "answers": [None if a and "file" in a and a["file"] not in have else a for a in out]}
 
     @app.post("/ext/version")
     def ext_version():
@@ -1197,7 +1201,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         path = job["files"].get(body.get("which")) if isinstance(job, dict) else None
         if not path:
             raise HTTPException(404)
-        path = (to_pdf and to_pdf(path)) or path
+        path = (to_pdf and path.suffix == ".docx" and to_pdf(path)) or path
         return FileResponse(path, filename=path.name)
 
     def _form_result(item_id: int, res: dict):
@@ -1225,7 +1229,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             form_state[i] = {"busy": True}
 
         def with_pdf(j: dict) -> dict:
-            return {**j, "files": {k: (to_pdf and to_pdf(p)) or p for k, p in j["files"].items()}}
+            return {**j, "files": {k: (to_pdf and p.suffix == ".docx" and to_pdf(p)) or p for k, p in j["files"].items()}}
 
         def next_one() -> dict | None:
             j = more() if more else None
