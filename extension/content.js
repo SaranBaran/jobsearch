@@ -33,7 +33,7 @@
       const type = el.type, box = el.closest(BOX);
       if (["hidden", "submit", "button", "password", "search", "reset", "image"].includes(type) && el.tagName !== "BUTTON") continue;
       if (type === "file" ? !(box && shown(box)) : !shown(el) && !(["radio", "checkbox"].includes(type) && box && shown(box))) continue;
-      if (/^dateSection(Day|Year)/.test(el.dataset.automationId || "")) { seen.add(el); continue; }      // filled with the month
+      if (/^dateSection(Day|Year)/.test(el.dataset.automationId || "") && box && box.querySelector("[data-automation-id^=dateSectionMonth]")) { seen.add(el); continue; }      // filled with the month
       if (type === "radio" || type === "checkbox") {
         const key = (type === "radio" && el.name) || box || el;
         if (!groups.has(key)) { const g = {el, box: box || el.parentElement, kind: "choice", multi: type === "checkbox", all: [],
@@ -43,7 +43,7 @@
       }
       const f = {el, box: box || el.parentElement, label: question(el, box, false), max: el.maxLength > 0 ? el.maxLength : 0};
       f.kind = type === "file" ? "file" : el.tagName === "SELECT" || el.tagName === "BUTTON" ? "menu" : el.tagName === "TEXTAREA" ? "long"
-        : /^dateSectionMonth/.test(el.dataset.automationId || "") ? "date" : el.matches(SEARCH) ? "search" : "text";
+        : /^dateSection/.test(el.dataset.automationId || "") ? "date" : el.matches(SEARCH) ? "search" : "text";
       if (el.tagName === "SELECT") f.options = [...el.options].map(text);
       const hint = f.box && f.box.querySelector("[id$=-description], .description");
       f.hint = text(hint);
@@ -92,30 +92,38 @@
     await wait(200);
   }
 
-  async function search(f, words) {                // type, press Enter in the box, choose from the list that comes
+  // Type (when there is something to type), press Enter in the box, choose from the list that comes. Some lists open a
+  // second one ("Company Website" > "Careers page"): at most three levels.
+  async function search(f, words) {
     f.el.focus();
     f.el.click();
     const set = v => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(f.el, v);
                        f.el.dispatchEvent(new Event("input", {bubbles: true})); };
     const key = k => f.el.dispatchEvent(new KeyboardEvent("keydown", {key: k, code: k, bubbles: true}));
-    set(words);
-    key("Enter");
-    let offered = [], a = null;
-    for (let i = 0; i < 15 && !(a && a.pick); i++) {        // the first list can still be the unfiltered one
+    const chosen = () => !!f.box.querySelector("[data-automation-id=selectedItem]");
+    if (words) { set(words); key("Enter"); }
+    let offered = [], picked = false;
+    for (let level = 0; level < 3 && !chosen(); level++) {
+      let a = null;
+      for (let i = 0; i < 15 && !(a && a.pick) && !chosen(); i++) {        // the first list can still be the unfiltered one
+        await wait(200);
+        const now = [...document.querySelectorAll("[role=option], .dropdown-results > div")].filter(shown);     // (the second: Lever)
+        if (!now.length) { if (picked) break; continue; }
+        if (now.map(text).join() === offered.map(text).join()) continue;
+        offered = now;
+        a = (await ask([{...f, kind: "menu", options: offered.map(text)}])).answers[0];
+      }
+      if (!a || !a.pick) break;
+      offered[a.pick[0]].click();
+      picked = true;
       await wait(200);
-      const now = [...document.querySelectorAll("[role=option]")].filter(shown);
-      if (!now.length || now.map(text).join() === offered.map(text).join()) continue;
-      offered = now;
-      a = (await ask([{...f, kind: "menu", options: offered.map(text)}])).answers[0];
     }
-    if (a && a.pick) offered[a.pick[0]].click();
-    else { set(""); key("Escape"); }
-    await wait(200);
+    if (!chosen() && (!picked || f.el.closest("[data-automation-id=multiSelectContainer]"))) { set(""); key("Escape"); }
     f.el.blur();
   }
 
   async function put(f, a) {
-    if (a.search) return search(f, a.search);
+    if (a.search !== undefined) return search(f, a.search);
     if (a.open) return menu(f);
     if (a.file) {
       const r = await send({type: "file", which: a.file});

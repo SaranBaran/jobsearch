@@ -101,7 +101,7 @@ class Config(unittest.TestCase):
         cfg = people.load_config(ROOT / "config" / "people.example.yaml")
         self.assertIn("weights", cfg)
         for sig in cfg["warm"].values():
-            self.assertEqual(set(sig), {"weight", "keywords", "countries", "manual_only", "abroad_only"})
+            self.assertEqual(set(sig), {"weight", "keywords", "countries", "manual_only", "abroad_only", "studied_only"})
         self.assertTrue(cfg["warm"]["heritage"]["manual_only"])
 
 

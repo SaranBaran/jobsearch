@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 
-from .people import team_words
+from .people import own_text, school_link, team_words
 from .people_pages import LINKEDIN_IN
 
 API = "https://api.tavily.com/search"
@@ -155,28 +155,34 @@ def _shared(headline: str, text: str) -> list[str]:
     return out
 
 
+def _brown(h: Hit) -> tuple[bool, str]:
+    """(did they study at Brown, what to say about it), from their own profile text. That the alumni search returned them
+    says nothing: a last name, a hospital or somebody else on the page also brings people up there."""
+    link = school_link(own_text(f"{h.headline or ''} · {h.snippet}", h.name), "Brown University")
+    return link == "studied", {"studied": "their profile says they studied at Brown University",
+                               "named": "Brown University is on their profile, but it's not clear they studied there"}.get(link, "")
+
+
 def why(h: Hit, org: str, title: str, posting: str) -> tuple[int, str]:
-    """(rank, one sentence). Rank 0 same team, 1 manager in a matching area, 2 Brown alum, 3 other, 4 executive."""
+    """(rank, one sentence). Rank 0 same team, 1 manager in a matching area, 2 studied at Brown, 3 other, 4 executive."""
     job = title or "this role"
     team = team_words(title)
     head = h.headline or ""
-    brown = bool(re.search(r"\bBrown University\b", f"{head} {h.snippet}"))
+    brown, tie = _brown(h)
+    also = f"; {tie}." if tie else "."
     if team and team.lower() in head.lower():
-        return 0, (f"Works on {team} at {org}, the same team as the {job} role"
-                   + (", and Brown University is on their profile." if brown else "."))
+        return 0, (f"Works on {team} at {org}, the same team as the {job} role" + also)
     shared = _shared(head, f"{title} {posting}")
     if brown and not _EXEC.search(head) and not (_MANAGER.search(head) and shared):
-        return 2, f"Brown University is on their profile ({head or org}), a good person for a short chat."
+        return 2, f"A good person for a short chat{f' ({head})' if head else ''}; {tie}."
     if _EXEC.search(head):
-        return 4, f"{head} of {org}: very senior, so write only if nobody closer to the team answers."
+        return 4, f"{head} of {org}: very senior, so write only if nobody closer to the team answers{also}"
     if _MANAGER.search(head) and shared:
         return 1, (f"Senior in {' '.join(shared[:2]).lower()} at {org} ({head}), so likely close to the people "
-                   f"hiring for this role" + (", and Brown University is on their profile." if brown else "."))
-    if h.kind == "alum":
-        return 2, f"Brown alum at {org}, a good person for a short chat about working there."
+                   f"hiring for this role" + also)
     if shared:
-        return 1 if h.kind == "team" else 3, f"Works in {' '.join(shared[:2]).lower()} at {org} ({head})."
-    return 3, f"Works at {org}" + (f" ({head})" if head else "") + ", outside this role's team."
+        return 1 if h.kind == "team" else 3, f"Works in {' '.join(shared[:2]).lower()} at {org} ({head}){also}"
+    return 3, f"Works at {org}" + (f" ({head})" if head else "") + f", outside this role's team{also}"
 
 
 def _get(r, key: str) -> str:
@@ -227,7 +233,7 @@ def worth_knowing(hits: list[Hit], org: str, areas: list[str]) -> list[dict]:
         head = h.headline or ""
         area = next((m.group(0).strip() for a in areas if (m := re.search(     # "research*" also finds "researcher"
             rf"\b{re.escape(a.rstrip('*'))}" + (r"\w*" if a.endswith("*") else r"\b"), head, re.IGNORECASE))), "")
-        brown = bool(re.search(r"\bBrown University\b", f"{head} {h.snippet}"))
+        brown, tie = _brown(h)
         if _EXEC.search(head):
             rank, why_ = 6, "Very senior, so write only if nobody closer to the work answers"
         elif RECRUITER.search(head):
@@ -239,7 +245,8 @@ def worth_knowing(hits: list[Hit], org: str, areas: list[str]) -> list[dict]:
         else:
             rank, why_ = (2, f"{org} is on their profile") if brown else (5, f"{org} is on their profile, area not clear")
         if brown:
-            rank, why_ = min(rank, 4), why_ + ". Brown University is on their profile"
+            rank = min(rank, 4)
+        why_ += f"; {tie}" if tie else ""
         out.append((rank, i, {"name": h.name, "headline": head, "url": h.url, "why": why_ + ".",
                               "recruiter": bool(RECRUITER.search(head))}))
     return [p for _, _, p in sorted(out, key=lambda t: t[:2])]

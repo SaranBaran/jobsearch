@@ -55,6 +55,18 @@ class Decide(unittest.TestCase):
         for names, want in ((["United States Minor Outlying Islands", "United States of America"], {"pick": [1]}), (["Canada"], None)):
             self.assertEqual(ext.reply(q("Country", "menu", options=names), a, learned={}, why="", project="", org=""), want)
 
+    def test_dates_with_only_a_month_and_a_year(self):
+        a = {"graduation": "May 2030"}
+        tell = lambda kind: ext.reply(q("Expected graduation date", kind), a, learned={}, why="", project="", org="")
+        self.assertEqual((tell("text"), tell("date")), ({"text": "May 2030"}, {"text": "05//2030"}))
+
+    def test_search_boxes_for_school_place_and_citizenship(self):
+        a = {"school": "Example University", "citizenship": "Czech Republic", "location": "Springfield, RI, United States", "city": "Springfield"}
+        tell = lambda label, kind="search", **kw: ext.reply(q(label, kind, **kw), a, learned={}, why="", project="", org="")
+        self.assertEqual([tell(x) for x in ("School or University", "Country of Citizenship", "Current location")],
+                         [{"search": "Example University"}, {"search": "Czech Republic"}, {"search": "Springfield"}])
+        self.assertEqual(tell("Current location", "menu", options=["Springfield, OH, USA", "Springfield, RI, USA"]), {"pick": [1]})
+
     def test_files(self):
         for label, want in (("Resume/CV", {"file": "cv"}), ("Cover Letter", {"file": "letter"}), ("Transcript", None)):
             self.assertEqual(self.ask(q(label, "file")), want)
@@ -89,6 +101,12 @@ class Api(_Forms):
         f = self.post("file", which="cv")
         self.assertEqual((f.status_code, f.content), (200, b"docx"))
         self.assertEqual(self.post("file", which="../x").status_code, 404)
+
+    def test_current_company_fits_the_open_job(self):
+        formfill.save_answers({"company": "Center C", "company_rights": "Group R"})
+        self.assertEqual(self.post(fields=[q("Current company")]).json()["answers"], [{"text": "Center C"}])
+        with mock.patch.object(formfill, "for_job", return_value={"company": "Group R"}):
+            self.assertEqual(self.post(fields=[q("Current company")]).json()["answers"], [{"text": "Group R"}])
 
     def test_tells_which_version_is_on_disk(self):
         on_disk = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))["version"]
@@ -285,6 +303,24 @@ class OnThePage(unittest.TestCase):
             self.done(page)
             self.assertEqual((page.inner_text("#chosen"), page.input_value("#pc"), page.locator("[style*=orange]").count()), ("", "", 1))
 
+    def test_how_did_you_hear_goes_down_the_levels_of_a_menu(self):
+        with mock.patch.dict(ANSWERS, heard="Through alumni"):
+            page = self.open("""<div data-automation-id="formField-s"><label for="s">How Did You Hear About Us?*</label>
+              <div data-automation-id="multiSelectContainer"><span id="chosen"></span><input id="s" data-automation-id="searchBox"></div></div>
+              <div id="list"></div><script>const show = (names, then) => { list.innerHTML = ""; for (const t of names) { const o = document.createElement("div");
+                o.setAttribute("role", "option"); o.textContent = t; o.onclick = () => then(t); list.append(o); } };
+              s.onclick = () => show(["Employee Referral", "Company Website"], t => show(["Org A Careers", "Agency"], t2 => {
+                chosen.innerHTML = '<b data-automation-id="selectedItem">' + t + " > " + t2 + "</b>"; list.innerHTML = ""; }));</script>""")
+            self.done(page)
+            self.assertEqual((page.inner_text("#chosen"), page.locator("[style*=orange]").count()), ("Company Website > Org A Careers", 0))
+
+    def test_a_date_with_only_a_year(self):
+        with mock.patch.dict(ANSWERS, graduation="May 2030"):
+            page = self.open("""<div data-automation-id="formField-g"><label for="g">Expected graduation date*</label>
+              <input id="g" data-automation-id="dateSectionYear-input"></div>""")
+            self.done(page)
+            self.assertEqual(page.input_value("#g"), "2030")
+
     def test_a_type_to_search_box_is_left_to_her(self):
         """Typed text there chooses nothing, so it must not count as filled in."""
         page = self.open("""<div data-automation-id="formField-h"><label for="h">Github</label><div data-automation-id="multiSelectContainer">
@@ -304,7 +340,7 @@ class OnThePage(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("1.3", "4a9b22732a6e")
+    RELEASED = ("1.5", "abadef46b22b")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

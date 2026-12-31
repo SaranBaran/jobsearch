@@ -37,7 +37,7 @@ class Search(unittest.TestCase):
                                 H("rec", "University Recruiter"), H("vis", "Computer Vision Engineer"),
                                 H("alum", "Robotics Engineer", "studied at Brown University")], "Tiny Robots", AREAS)
         self.assertEqual([p["name"] for p in got], ["alum", "vis", "rec", "prof", "sales", "chief"])
-        self.assertIn("Brown University is on their profile", got[0]["why"])
+        self.assertIn("studied at Brown University", got[0]["why"])
         self.assertIn("Computer Vision", got[1]["why"])
         near = lambda head: ps.worth_knowing([H("x", head)], "Tiny Robots", ["AI", "research*"])[0]["why"]
         self.assertIn("one of your areas", near("AI Engineer"))

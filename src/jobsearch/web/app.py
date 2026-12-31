@@ -1146,7 +1146,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             project = coverletter.project_story(r["posting_text"] or "", why)
         except Exception:                            # noqa: BLE001 - e.g. a broken fact bank: that box stays hers
             project = ""
-        return {"url": r["url"], "files": files, "why": why, "project": project, "org": r["org"] or "",
+        return {"url": r["url"], "files": files, "why": why, "answers": formfill.for_job(answers, r["posting_text"]), "project": project, "org": r["org"] or "",
                 "report": lambda res: _form_result(item_id, res)}
 
     def _ext_job(c, url: str):
@@ -1173,7 +1173,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         note = "" if isinstance(job, dict) else job[0] if job else \
             "This job isn't ready on Today, so I only use your saved answers (no Why, CV or letter)."
         job = job if isinstance(job, dict) else {}
-        answers, learned = formfill.load_answers(), formfill.load_learned()
+        answers, learned = formfill.for_job(formfill.load_answers(), row["posting_text"] if row else ""), formfill.load_learned()
         out = [extension.reply(f, answers, learned=learned, why=job.get("why", ""), project=job.get("project", ""),
                                org=job.get("org", ""), code_apart=extension.code_apart(fields)) for f in fields]
         return {"job": name, "note": note, "answers": [None if a and "file" in a and not job else a for a in out]}
@@ -1340,7 +1340,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         if not r:
             raise HTTPException(404)
-        answers = formfill.load_answers()
+        answers = formfill.for_job(formfill.load_answers(), r["posting_text"])
         no_ai = formfill.forbids_ai(r["posting_text"])
         why = "" if no_ai and r["why_source"] == "llm" else (r["why"] or "").strip()
         project = answers.get("project", "")
@@ -1351,7 +1351,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 pass
         # The hints in brackets ("(Yes / No)") are for the Answers page.
         rows = lambda personal: [(re.sub(r"\s*\([^()]*\)$", "", q["ask"]), answers[q["id"]]) for q in formfill.questions()
-                                 if q["id"] in answers and q["id"] != "project" and not q.get("all")
+                                 if q["id"] in answers and q["id"] not in ("project", "company_rights", "company_graphics") and not q.get("all")
                                  and bool(q.get("personal") or q.get("number")) == personal]
         sections = [("Texts for this job", [x for x in (("Why this job", why), ("Project you are proudest of", project)) if x[1]]),
                     ("Your answers", rows(False)), ("Remembered from other forms", list(formfill.load_learned().items())),

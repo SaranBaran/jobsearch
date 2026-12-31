@@ -8,23 +8,33 @@
 - {id: email, ask: Email, exact: [email, email address, e-mail]}
 - {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number, numéro de téléphone]}
 - {id: phone_code, ask: "Phone country code (+1)", exact: [country phone code, phone country code, country code, country/region phone code, country calling code]}
+- {id: phone_ext, ask: "Phone extension (office phones have one; 0 if a form insists)", exact: [phone extension, extension, phone ext]}
 - {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence, current city], exact: [location, location city, location (city)]}
 - {id: address, ask: "Street address, with the house number", exact: [address, address line 1, street address, home address, mailing address]}
 - {id: street, ask: Street name only, exact: [street, street name]}
-- {id: city, ask: City, exact: [city, town, city or town, city/town]}
+- {id: city, ask: City, exact: [city, town, city or town, city/town], match: [neighborhood, neighbourhood, city + do you live], not: [birth, preferred, work, school]}
 - {id: state, ask: State or province, exact: [state, province, state/province, state or province]}
 - {id: postal_code, ask: Postal code, exact: [postal code, zip, zip code, postcode, zip/postal code, postal/zip code, zip or postal code]}
-- {id: country, ask: Country you live in, exact: [country, country/region, country of residence]}
+- {id: country, country: true, ask: Country you live in, exact: [country, country/region, country of residence]}
 - {id: github, ask: GitHub link, match: [github]}
-- {id: website, ask: Website link, match: [home page, homepage, personal website, portfolio], exact: [website]}
+- {id: website, ask: Website link, match: [home page, homepage, personal website, other website, other websites, portfolio], exact: [website, websites, website url, url, other link, other links, other url]}
 - {id: linkedin, ask: LinkedIn link, match: [linkedin], not: [hear, find]}
 - {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date], not: [end date]}
 - {id: availability, ask: "Availability to start, in words (May 15, 2027)", match: [notice period, availability to start]}
 - {id: project, long: true, ask: "Your biggest technical achievement, in your words (empty: the app uses one of your approved stories)"}
-- {id: heard, ask: "How did you hear about this job? (e.g. Company website)", match: [how did you hear, how did you find out about]}
+- {id: heard, ask: "How did you hear about this job? (e.g. Company website)", match: [how did you hear, how did you find out about],
+   pick: [alumni, networking, company website, career site, careers, career, website, job board, internet, online, linkedin, other],
+   avoid: [referral, referred, employee, agency, recruiter, event, fair, conference, campus, "select one", select]}
 - {id: degree, ask: "Degree (e.g. Bachelor's Degree)", exact: [degree]}
 - {id: discipline, ask: Field of study, exact: [discipline, field of study, major]}
-- {id: school, ask: University, exact: [school, university, current university]}
+- {id: school, ask: University, exact: [school, university, current university, school or university, college or university, college/university, university name, school name]}
+- {id: graduation, month: true, ask: "Graduation, month and year (May 2030)", match: [graduation date, expected graduation, when + graduate, when + graduating], exact: [graduation, to (actual or expected)], not: [year, month]}
+- {id: graduation_month, ask: Graduation month, exact: [graduation month, expected graduation month, end date month]}
+- {id: graduation_year, ask: Graduation year, exact: [graduation year, expected graduation year, year of graduation, end date year]}
+- {id: citizenship, country: true, ask: Country of citizenship, match: [country of citizenship, countries of citizenship, citizenship country, nationality], exact: [citizenship, citizenships, country/region of citizenship], not: [status, second, dual, other]}
+- {id: company, ask: "Current company, for any job the next two don't fit", exact: [current company, current company name, current employer, current organization, current company/organization, current or most recent employer, current or most recent company, current/most recent employer, most recent employer]}
+- {id: company_rights, ask: "Current company, for human rights and investigation jobs"}
+- {id: company_graphics, ask: "Current company, for graphics, vision and robotics jobs"}
 - {id: us_authorized, ask: "Are you legally authorized to work in the United States? (Yes / No)", match: [authorized + work + united states, authorized + work + u.s, eligible to work + united states, eligible to work + u.s, work authorization in the united states], not: [sponsor, sponsorship, visa, without, united kingdom, uk, canada, europe, eu]}
 - {id: us_sponsorship, ask: "Will you now or in the future need visa sponsorship in the United States? (Yes / No)", match: [require + sponsorship + united states, require + sponsorship + u.s], not: [without, not require, united kingdom, uk, canada, europe, eu]}
 - {id: uk_authorized, ask: "Do you have valid work authorization in the United Kingdom? (Yes / No)", match: [entitled to work + united kingdom, entitled to work + uk, authorization + united kingdom, authorised to work + uk, right to work + uk, right to work + united kingdom], not: [sponsor, sponsorship, visa, without, united states, u.s., usa, canada, europe, eu]}
@@ -32,10 +42,12 @@
 - {id: permit_details, long: true, ask: "Details about your US work permit, in a sentence", match: [work authorization + additional details, work authorization + provide details], not: [united kingdom, uk, canada, germany, europe, eu]}
 - {id: in_person, ask: "Willing to work in person and to relocate, anywhere? (Yes / No)", match: [work in person, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating], not: [assistance, support, currently live]}
 - {id: all_locations, all: true, ask: "Tick every location a form offers? (Yes / No)", match: [which location, which locations, which location(s), which office, which offices, preferred locations], not: [currently, based, live]}
+# pick / avoid (heard): in a menu, the first of these words that is offered, else any option without an avoided word.
 # Personal questions: only ever the owner's own choice, from a menu. options: the menu, each with the ways forms spell it.
 # Every menu also has "Prefer not to answer". multi: more than one may be chosen. otherwise: used when a form lacks the choice.
 - {id: age, number: true, ask: "Your age, in years", match: [your age, current age, age group, age range]}
 - {id: gender, personal: true, ask: Gender, match: [gender], not: [sexual orientation, transgender], options: {Woman: [woman, female], Man: [man, male], Non-binary: [non-binary, nonbinary, non binary]}}
+- {id: pronouns, personal: true, ask: Pronouns, match: [pronouns, pronoun], options: {She/her: [she/her, "she / her", she/her/hers], He/him: [he/him, "he / him", he/him/his], They/them: [they/them, "they / them", they/them/theirs]}}
 - {id: transgender, personal: true, ask: "Do you identify as transgender?", match: [transgender], options: {"Yes": ["yes"], "No": ["no"]}}
 - {id: orientation, personal: true, multi: true, ask: Sexual orientation, match: [sexual orientation], options: {Asexual: [asexual], Bisexual: [bisexual], Gay: [gay, lesbian and/or gay, lesbian or gay], Heterosexual: [heterosexual, straight], Lesbian: [lesbian, gay or lesbian], Queer: [queer, "bisexual, pansexual, and/or queer"]}}
 - {id: ethnicity, personal: true, multi: true, otherwise: Other, ask: Ethnicity, match: [ethnicity, ethnicities, race], not: [hispanic, latino], options: {Asian: [asian], Black: [black], Hispanic or Latino: [hispanic, latin, latino, latina, latinx, latine], Indigenous: [indigenous, native american, american indian, alaskan native], Middle Eastern: [middle eastern], Pacific Islander: [pacific islander, native hawaiian], White: [white], Other: [other]}}

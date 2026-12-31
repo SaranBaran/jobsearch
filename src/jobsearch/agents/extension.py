@@ -41,14 +41,12 @@ def _choose(f: dict, q: dict, answer: str, options: list[str], country: str = ""
         if answer.lower() != "yes" or not multi:
             return []
         return [i for i, n in enumerate(options) if n and not re.match(r"(other|none|not)\b", ff._norm(n))]
-    if q.get("id") == "country":                          # "United States" is also "United States of America"
-        said = [ff._norm(o) for o in options]
-        want = ff._norm(answer)
-        hits = [[i for i, o in enumerate(said) if o == want] or [i for i, o in enumerate(said) if o == f"{want} of america"]]
+    if q.get("id") == "location":
+        hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(answer) or ff.same_place(answer, o)]]
     elif q.get("id") == "phone_code":                       # "+1" is several countries: only the one the owner lives in
         code = re.compile(rf"{re.escape(answer)}(?!\d)")
         hits = [[i for i, o in enumerate(options) if code.search(o) and country and country.lower() in o.lower()]]
-    elif q.get("options") or q.get("number"):
+    elif ff.by_rule(q):
         hits = [ff._matching(q, v, options) for v in answer.split("; ")]
     else:
         hits = [[i for i, o in enumerate(options) if ff._norm(o) == ff._norm(v)] for v in answer.split("; ")]
@@ -67,9 +65,13 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
     {"file": "cv" | "letter"}, {"search": what to type}, {"open": True} (open the menu and send its options), or None: it is the owner's.
     code_apart: the page has its own box for the phone's country code, so the number goes in without it."""
     label, kind = str(f.get("label") or ""), f.get("kind")
-    if kind == "search":                                  # type, then choose from the list: only the owner's country
+    if kind == "search":                                  # type, then choose from the list: country, school, place, how they heard
         asked = ff._question(label, answers)[1].get("id")
-        return {"search": answers["country"]} if asked in ("phone_code", "country") and answers.get("country") else None
+        if asked == "heard" and answers.get("heard"):
+            return {"search": ""}                         # nothing to type: the list opens by itself
+        words = answers.get({"phone_code": "country", "country": "country", "school": "school", "citizenship": "citizenship",
+                             "location": "city"}.get(asked, ""))
+        return {"search": words} if words else None
     if kind not in ("text", "long", "date", "menu", "choice", "file"):
         return None
     if kind == "file":
@@ -99,4 +101,8 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
         text = answer or known
         if code_apart and text and q.get("id") == "phone":
             text = re.sub(r"\D", "", text.removeprefix(answers.get("phone_code", "")))
+    if kind == "date" and text and q.get("month"):        # "May 2030" -> no day: that box, if there is one, is the owner's
+        month, _, year = text.partition(" ")
+        months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        text = f"{months.index(month[:3].lower()) + 1:02d}//{year}" if month[:3].lower() in months else ""
     return {"text": text} if text and fits(text) else None

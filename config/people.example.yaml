@@ -11,7 +11,7 @@ warm:
   alma_mater: {weight: 1.5, keywords: ["Example High School"]}
   home_country: {weight: 1.2, countries: ["XX"], keywords: ["Example University of XX"], abroad_only: true}  # only people working outside XX
   heritage: {weight: 1.5, manual_only: true}        # only via `people tag`
-  university: {weight: 0.6, keywords: ["Example University"]}
+  university: {weight: 0.6, keywords: ["Example University"], studied_only: true}   # their page must say they studied there
   contact: {weight: 0.5}                           # given automatically to existing tracker contacts
 topic_words: ["human rights", "OSINT"]
 exclude_orgs: []           # orgs you can't work at (e.g. need citizenship or a clearance): never picked

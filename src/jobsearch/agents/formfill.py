@@ -117,13 +117,44 @@ def _question(label: str, answers: dict[str, str], qs: list[dict] | None = None)
     return (found.pop(), entry) if len(found) == 1 else (None, {})
 
 
+def for_job(answers: dict[str, str], posting_text: str | None) -> dict[str, str]:
+    """The answers for one job: the owner has several current places, and "current company" is the one that fits it."""
+    from . import coverletter, tailor
+    hits = {k: tailor.keyword_count(posting_text or "", coverletter._PROJECT_KINDS[k]) for k in ("rights", "graphics")}
+    kind = max(hits, key=hits.get)
+    company = answers.get(f"company_{kind}") if hits[kind] >= 2 else None
+    return {**answers, "company": company} if company else answers
+
+
 PREFER_NOT = "Prefer not to answer"
+# Countries that forms spell in more than one way.
+_SAME_COUNTRY = [{"united states", "united states of america", "usa", "us", "u.s", "u.s.a"}, {"czechia", "czech republic"},
+                 {"turkey", "türkiye", "turkiye"}, {"netherlands", "the netherlands"}, {"south korea", "korea, republic of"}]
+
+
+def by_rule(q: dict) -> bool:
+    """Is its option found by _matching, not only by the same words?"""
+    return any(q.get(k) for k in ("options", "number", "pick", "month", "country"))
 _DECLINE = ["i prefer not", "prefer not", "decline", "i decline", "i don't wish", "i do not wish", "i don't want", "i do not want"]
 
 
 def _matching(q: dict, value: str, offered: list[str]) -> list[int]:
     """Which offered options say this menu answer, in the form's own words ("Woman" -> "Female")."""
     said = [_norm(o).replace("\u2019", "'").replace("\u2013", "-") for o in offered]
+    if q.get("pick"):                          # the owner doesn't mind which, as long as it names no person or event
+        ok = [i for i, o in enumerate(said) if o and not any(_has(w, o) for w in q["avoid"])]
+        return next(([i] for w in [_norm(value), *q["pick"]] for i in ok if _has(w, said[i])), ok[:1])
+    if q.get("country"):
+        names = next((c for c in _SAME_COUNTRY if _norm(value) in c), {_norm(value)})
+        return [i for i, o in enumerate(said) if o in names or names & {x.strip() for x in re.split(r"[()/]", o)}]
+    if q.get("month"):                         # "May 2030" is also "Spring 2030", or "2030" where only years are offered
+        month, _, year = _norm(value).partition(" ")
+        spring = month in ("march", "april", "may", "june")
+        for fits in (lambda o: o == f"{month} {year}", lambda o: _has(month, o) and _has(year, o),
+                     lambda o: spring and _has("spring", o) and _has(year, o), lambda o: o == year):
+            if hits := [i for i, o in enumerate(said) if fits(o)]:
+                return hits
+        return []
     if q.get("number") and value.isdigit():
         return [i for i, o in enumerate(said) if _in_range(int(value), o)]
     ways = _DECLINE if value == PREFER_NOT else q.get("options", {}).get(value, [value])
@@ -281,7 +312,7 @@ _SCAN = r"""() => {
 
 def same_place(answer: str, option: str) -> bool:
     """"Springfield, RI, United States" is "Springfield, Rhode Island, United States"."""
-    a, b = ([_norm(x) for x in s.split(",")] for s in (answer, option))
+    a, b = ([re.sub(r"^(usa|us|u\.s|u\.s\.a)$", "united states", _norm(x)) for x in s.split(",")] for s in (answer, option))
     if len(a) < 2 or len(a) != len(b):
         return False
     short = lambda x, y: len(x) == 2 and x == "".join(w[0] for w in y.split())
@@ -330,7 +361,7 @@ def _choose_known(el, q: dict, answer: str) -> bool:
         if answer.lower() != "yes" or any(b.get_attribute("type") != "checkbox" for b in boxes):
             return False
         picks = [i for i, n in enumerate(names) if n and not re.match(r"(other|none|not)\b", _norm(n))]
-    elif q.get("options") or q.get("number"):
+    elif by_rule(q):
         hits = [_matching(q, v, names) for v in answer.split("; ")]
         picks = sorted({h[0] for h in hits}) if all(len(h) == 1 for h in hits) else []
         if len(picks) > 1 and boxes[0].get_attribute("type") == "radio":
@@ -378,7 +409,7 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
             return False
         btn.click()
         return btn.get_attribute("aria-pressed") == "true"
-    if f["kind"] == "combo" and (q.get("options") or q.get("number")):
+    if f["kind"] == "combo" and by_rule(q):
         values = answer.split("; ")
         if len(values) > 1 and not el.evaluate("e => !!e.closest('[class*=is-multi]')"):
             return False                       # only one can be chosen here: the owner decides which
@@ -394,6 +425,8 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
         return True
     if f["kind"] == "combo":
         return _pick(page, el, answer)
+    if f["kind"] == "date" and q.get("month"):
+        return False                           # it wants a day, and there is none
     el.fill(answer)
     if f["kind"] == "date":
         page.keyboard.press("Escape")          # closes the calendar
@@ -500,7 +533,7 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
             try:
                 page = tabs.new_page()
                 page.goto(form_url(j["url"]), wait_until="domcontentloaded", timeout=60_000)
-                j["report"](fill(page, answers, j["files"], j["why"], j.get("project", ""), load_learned(), j.get("org", "")))
+                j["report"](fill(page, j.get("answers", answers), j["files"], j["why"], j.get("project", ""), load_learned(), j.get("org", "")))
                 waiting[page] = j
             except FormError as e:
                 j["report"]({"error": str(e)})

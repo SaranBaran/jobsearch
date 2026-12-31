@@ -222,10 +222,10 @@ class WhyAndOrder(unittest.TestCase):
         self.assertEqual(rank, 1)
         self.assertIn("software", text.lower())
 
-    def test_alum(self):
+    def test_the_alumni_search_alone_proves_nothing(self):
         rank, text = self.w("alum", "Optical Engineer")
-        self.assertEqual(rank, 2)
-        self.assertIn("Brown", text)
+        self.assertEqual(rank, 3)
+        self.assertNotIn("Brown", text)
 
     def test_other_lead_and_executives_last(self):
         self.assertEqual(self.w("lead", "Manager, Process Engineer")[0], 3)
@@ -255,6 +255,54 @@ class GenericWords(unittest.TestCase):
         rank, _ = ps.why(ps.Hit("lead", "H Z", "VP Module Technology", "https://www.linkedin.com/in/h"), "Lumen Optics",
                          "Camera Software Intern", "metasurface technology for camera software")
         self.assertEqual(rank, 3)
+
+
+class WentToBrown(unittest.TestCase):
+    """Who counts as a Brown alum: only someone whose own profile text says they studied at Brown University."""
+    STUDIED = ["Education: Brown University · Location: Berlin", "Experience: Lumen Optics · Education: Brown University · 500+ connections",
+               "I'm a senior at Brown University studying Computer Science", "She studied Applied Math at Brown University", "graduated from Brown University in 2019",
+               "B.A. in Computer Science from Brown University", "PhD candidate at Brown University", "Proud Brown University alumna",
+               "Brown University, Bachelor of Science", "Brown University '21", "Master's degree in Data Science from Brown University",
+               "MBA from Example School. Sc.B., Brown University", "Student at Brown University"]
+    NOT_CLEAR = ["Professor of Physics at Brown University", "Senior Engineer at Brown University", "Director of Student Affairs at Brown University",
+                 "Brown University", "Gave a talk at Brown University"]
+    NOT_AT_ALL = ["Engineer at Lumen Optics", "Nurse at Brown University Health", "Education: Example College ## People also viewed Bo Example Education: Brown University",
+                  "Works with optics. Brown University graduates win a prize Liked by Pat Brown", "Pat Brown University Recruiter at Lumen Optics", "Brown Brothers", "Studied brown bears at Example University",
+                  "Others named Pat Brown: Pat Brown, student at Brown University"]
+
+    def texts(self, snippet, kind="alum", name="Pat Brown"):
+        h = ps.Hit(kind, name, "Designer", "https://www.linkedin.com/in/pat", snippet)
+        rank, a = ps.why(h, "Lumen Optics", "Camera Software Intern", "camera software team")
+        return rank, a, ps.worth_knowing([h], "Lumen Optics", ["graphics"])[0]["why"]
+
+    def test_profiles_that_say_they_studied_there(self):
+        for s in self.STUDIED:
+            rank, a, b = self.texts(s, kind="lead")
+            self.assertEqual(rank, 2, s)
+            for text in (a, b):
+                self.assertIn("studied at Brown University", text, s)
+
+    def test_brown_on_the_profile_is_not_called_an_alum(self):
+        for s in self.NOT_CLEAR:
+            rank, a, b = self.texts(s)
+            self.assertEqual(rank, 3, s)
+            for text in (a, b):
+                self.assertIn("not clear they studied there", text, s)
+
+    def test_a_last_name_a_hospital_and_other_people_never_count(self):
+        for s in self.NOT_AT_ALL:
+            rank, a, b = self.texts(s)
+            self.assertEqual(rank, 3, s)
+            for text in (a, b):
+                self.assertNotIn("Brown", text, s)
+
+    def test_the_message_and_the_saved_link_follow_the_same_rule(self):
+        cfg = {"warm": {"brown": {"weight": 0.6, "keywords": ["Brown University"], "studied_only": True}}}
+        found = lambda s: [e["signal"] for e in people.find_evidence(people.own_text(s, "Pat Brown"), None, [], cfg)]
+        for s in self.STUDIED:
+            self.assertEqual(found(s), ["brown"], s)
+        for s in self.NOT_CLEAR + self.NOT_AT_ALL:
+            self.assertEqual(found(s), [], s)
 
 
 class BrownFromSnippet(unittest.TestCase):

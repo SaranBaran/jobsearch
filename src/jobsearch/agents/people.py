@@ -51,6 +51,7 @@ def load_config(path: Path | None = None) -> dict:
                            "keywords": [str(k) for k in sig.get("keywords") or []],
                            "countries": [str(c).upper() for c in sig.get("countries") or []],
                            "manual_only": bool(sig.get("manual_only", False)),
+                           "studied_only": bool(sig.get("studied_only", False)),
                            # only for people working OUTSIDE `countries` (their current institution)
                            "abroad_only": bool(sig.get("abroad_only", False))}
     orgs = []
@@ -83,17 +84,46 @@ def role_tier(title: str, tiers: list[dict] | None = None, default: float | None
     return float(default if default is not None else _cfg().get("role_default", 0.2)), "other"
 
 
+# In a search result, everything after one of these is about other people.
+_OTHERS = re.compile(r"(?:people (?:also|you may)|others? (?:also )?(?:named|viewed)|more profiles|similar profiles|explore more"
+                     r"|[^.…#]*\b(?:liked|shared) by|recommended by|recommendations received)\b", re.IGNORECASE)   # a liked post comes before "Liked by"
+_DEGREE = r"(?:sc\.? ?b|b\.? ?sc|b\.? ?[as]|a\.? ?b|m\.? ?sc?|sc\.? ?m|a\.? ?m|m\.? ?[ad]|ph\.? ?d|mba|bachelor(?:'?s)?|master(?:'?s)?|doctorate|degree)\b\.?"
+_BEFORE = re.compile(rf"(\beducation\W{{1,4}}|\b(?:graduated|graduate|alum\w*) (?:from|of) |\bstud(?:ied|ying) [^.;|·#]{{0,50}}?\bat |\bstudied at "
+                     rf"|\b(?:student|senior|junior|sophomore|freshman|undergrad\w*) at "
+                     rf"|\b{_DEGREE}(?: (?:degree|candidate|student))?(?: (?:in|of) [^.;|·#]{{1,50}}?)?,? (?:from |at )?)$", re.IGNORECASE)
+_AFTER = re.compile(rf"\W{{1,4}}(?:alum(?:n\w*)?\b|graduate\b(?! school)|grad\b|undergrad\w*|student\b(?! (?:affairs|life|services))|studying\b"
+                    rf"|class of|\d\d\b(?!\d)|{_DEGREE})", re.IGNORECASE)
+_NOT_THE_SCHOOL = re.compile(r"\W{1,2}(health|press|hospital|medical center|bookstore)\b", re.IGNORECASE)
+
+
+def own_text(snippet: str, name: str) -> str:
+    """The part of a search result that is about this person, without their name ("Pat Brown, University Recruiter")."""
+    text = _OTHERS.split(snippet or "", maxsplit=1)[0]
+    return re.sub(re.escape(name), "·", text, flags=re.IGNORECASE) if name else text
+
+
+def school_link(text: str, school: str) -> str:
+    """"studied" when the text says they studied at this school, "named" when it only names it (a job, a talk), else ""."""
+    text = re.sub(r"\s+", " ", text or "")
+    places = [m for m in re.finditer(rf"\b{re.escape(school)}\b", text) if not _NOT_THE_SCHOOL.match(text, m.end())]
+    if any(_BEFORE.search(text[max(0, m.start() - 120):m.start()]) or _AFTER.match(text, m.end()) for m in places):
+        return "studied"
+    return "named" if places else ""
+
+
 def find_evidence(text: str, url: str | None, countries: list[str], cfg: dict) -> list[dict]:
     """Warm-link evidence from someone's own page text and their OpenAlex affiliation countries.
 
     Keywords are whole phrases (a school, a university) matched in page text; a person's name alone never
-    matches anything. Signals marked manual_only (set only by you, with `people tag`) never fire here."""
+    matches anything. studied_only: the text must say they studied there. Signals marked manual_only (set only by you, with `people tag`) never fire here."""
     out = []
     codes = {c.upper() for c in countries or []}
     for name, sig in cfg.get("warm", {}).items():
         if sig.get("manual_only"):
             continue
         found = scout.hits(text or "", sig.get("keywords", []))
+        if sig.get("studied_only"):            # a school that is only named (a job there, a talk) is no link
+            found = [k for k in found if school_link(text, k) == "studied"]
         if found:
             out.append({"signal": name, "quote": scout._sentence(text, found[0]), "url": url, "source": "page"})
             continue
@@ -625,7 +655,7 @@ def add_at_org(conn, org: str, name: str, role: str, url: str, bio: str, cfg: di
     from .people_pages import LINKEDIN_IN
     profile = url if LINKEDIN_IN.match(url) else ""
     pid, _ = add_candidate(conn, Candidate(name=name.strip(), org=org, role=(role or "").strip(), found_via="manual",
-                                           found_url=url, linkedin_url=profile, bio=bio), cfg)
+                                           found_url=url, linkedin_url=profile, bio=own_text(bio, name.strip())), cfg)
     if profile:
         conn.execute("UPDATE people SET profile_url = coalesce(nullif(profile_url, ''), ?) WHERE id = ?",
                      (profile, pid))

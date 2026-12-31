@@ -177,9 +177,51 @@ class Answers(unittest.TestCase):
         a = {"street": "Example Street", "city": "Exampletown", "postal_code": "00000", "state": "Ohio", "country": "United States", "location": "Here"}
         for label, want in (("Street name", "Example Street"), ("City*", "Exampletown"), ("City or Town", "Exampletown"), ("Postal Code", "00000"),
                             ("ZIP code", "00000"), ("State", "Ohio"), ("Country", "United States"), ("Address Line 1", None),
-                            ("Current city", "Here"), ("Country Phone Code", None), ("Country of citizenship", None), ("School city", None)):
+                            ("Current city", "Here"),
+                            ("Neighborhood or City*", "Exampletown"), ("What city do you live in?", "Exampletown"), ("City of birth", None), ("Country Phone Code", None), ("Country of citizenship", None), ("School city", None)):
             self.assertEqual(ff.answer_for(label, a), want, label)
         self.assertEqual(ff.answer_for("Address Line 1*", {**a, "address": "1 Example Street"}), "1 Example Street")
+
+    def test_how_did_you_hear_takes_something_true_enough(self):
+        """The owner: "just pick something". Never one that names a person or an event."""
+        q = next(x for x in ff.questions() if x["id"] == "heard")
+        for offered, want in ((["Employee Referral", "LinkedIn", "Alumni Network"], 2), (["Select One", "Career Fair", "Company Website", "LinkedIn"], 2),
+                              (["Referral", "Other"], 1), (["Select One", "Agency", "Print magazine"], 2), (["Employee referral", "Campus event"], None)):
+            self.assertEqual(ff._matching(q, "Through alumni", offered), [] if want is None else [want], offered)
+
+    def test_pronouns_and_extension(self):
+        a = {"pronouns": "She/her", "phone_ext": "0", "phone": "1"}
+        self.assertEqual([ff.answer_for(x, a) for x in ("Pronouns", "What are your preferred pronouns?", "Phone Extension")], ["She/her", "She/her", "0"])
+        q = next(x for x in ff.questions() if x["id"] == "pronouns")
+        self.assertEqual(ff._matching(q, "She/her", ["He/Him/His", "She/Her/Hers", "She/They"]), [1])
+
+    def test_school_graduation_citizenship_and_other_website(self):
+        a = {"school": "Example University", "graduation": "May 2030", "graduation_month": "May", "graduation_year": "2030",
+             "citizenship": "Czech Republic", "website": "https://example.org", "company": "Lab A"}
+        for label, want in (("School or University*", a["school"]), ("Expected graduation date", "May 2030"), ("When do you graduate?", "May 2030"),
+                            ("Graduation year", "2030"), ("End date month", "May"), ("Country of Citizenship", "Czech Republic"), ("Nationality", "Czech Republic"),
+                            ("Are you a U.S. citizen?", None), ("Citizenship status", None), ("Other website", a["website"]), ("URL", a["website"]),
+                            ("Websites", a["website"]), ("Current company", "Lab A"), ("Current or most recent employer", "Lab A"), ("Company", None)):
+            self.assertEqual(ff.answer_for(label, a), want, label)
+
+    def test_graduation_and_country_in_a_menu(self):
+        q = {x["id"]: x for x in ff.questions()}
+        for offered, want in ((["May 2029", "May 2030"], [1]), (["Fall 2029", "Spring 2030", "Fall 2030"], [1]), (["2029", "2030", "2031 or later"], [1]),
+                              (["May/June 2030", "December 2030"], [0]), (["2028", "2029"], [])):
+            self.assertEqual(ff._matching(q["graduation"], "May 2030", offered), want, offered)
+        for offered, want in ((["Slovakia", "Czechia"], [1]), (["Czechia (Czech Republic)"], [0]), (["Slovakia"], [])):
+            self.assertEqual(ff._matching(q["citizenship"], "Czech Republic", offered), want, offered)
+
+    def test_current_company_goes_by_the_kind_of_job(self):
+        a = {"company": "Center C", "company_rights": "Group R", "company_graphics": "Lab G"}
+        for text, want in (("Human rights investigations with OSINT methods", "Group R"), ("Robot perception, 3D geometry and computer vision", "Lab G"),
+                           ("Data engineering and dashboards", "Center C"), ("", "Center C")):
+            self.assertEqual(ff.for_job(a, text)["company"], want, text)
+        self.assertEqual(ff.for_job({"company": "Center C"}, "Human rights and OSINT")["company"], "Center C")
+        self.assertEqual(ff.for_job({}, "Human rights and OSINT"), {})
+
+    def test_place_with_the_country_written_short(self):
+        self.assertTrue(ff.same_place("Springfield, RI, United States", "Springfield, RI, USA"))
 
     def test_forbids_ai(self):
         for bad in ("Please do not use AI to write your application.", "Applications written with ChatGPT will not be considered.",
@@ -307,7 +349,7 @@ class Fill(unittest.TestCase):
             const o = document.createElement("div"); o.setAttribute("role", "option"); o.innerText = t;
             o.onclick = () => { shown.innerHTML += "<b class=select__multi-value>" + t + "</b>"; menu.innerHTML = ""; }; menu.append(o); } }</script><button type="submit">"""
         html = GREENHOUSE.replace('<button type="submit">', extra)
-        with mock.patch.dict(ANSWERS, orientation="Lesbian; Queer"):
+        with mock.patch.dict(ANSWERS, orientation="Gay; Queer"):
             self.run_on(html)
             self.assertEqual(self.js("[...shown.children].map(e => e.innerText)"), ["Lesbian and/or gay", "Bisexual, pansexual, and/or queer"])
             r = self.run_on(html.replace("--is-multi", ""))                 # only one allowed: hers to decide
