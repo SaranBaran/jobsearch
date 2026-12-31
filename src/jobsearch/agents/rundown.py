@@ -368,12 +368,13 @@ def add(conn: sqlite3.Connection, opp_id: int, day: date) -> int:
 
 
 def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime) -> bool:
-    """shown/failed/needs_you -> making (needs_you = "Remake" with a new why). False for any other status, so a
+    """shown/failed/needs_you -> making (needs_you = "Remake" with a new why), and ready when the why changed. Else False, so a
     double click or a reload re-post does nothing (the caller starts the background packet only when this returns
     True). One UPDATE, so it is atomic."""
     cur = conn.execute("UPDATE rundown_items SET status = 'making', why = ?, why_source = ?, started_at = ?, "
-                       "error = NULL, packet_name = NULL WHERE id = ? AND status IN ('shown', 'failed', 'needs_you')",
-                       (why, why_source, now.isoformat(timespec="seconds"), item_id))
+                       "error = NULL, packet_name = NULL WHERE id = ? AND (status IN ('shown', 'failed', 'needs_you') "
+                       "OR (status = 'ready' AND COALESCE(why, '') != ?))",
+                       (why, why_source, now.isoformat(timespec="seconds"), item_id, why))
     conn.commit()
     return cur.rowcount == 1
 

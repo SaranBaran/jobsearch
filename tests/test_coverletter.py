@@ -193,6 +193,19 @@ class Cover(unittest.TestCase):
         add("pending")
         self.assertIn("find the parts", tell("Rendering and 3D graphics intern"))
 
+    def test_auto_why_on_a_topic_job_tells_lab_and_coursework_together(self):
+        """A job on one of the topics in why_stories gets those approved facts, not the one role that shares most words."""
+        self.story("approved")
+        stories = Path(self.tmp.name) / "why.yaml"
+        stories.write_text(yaml.safe_dump({"graphics": [{"fact": "lab-story"}, {"lead": "In my graphics course, I", "fact": "shop-1"},
+                                                        {"lead": "Also, I", "fact": "shop-2"}]}))
+        tell = lambda job: self.auto_why(self.REPLY, job, org="Org A", stories_path=stories)
+        got = tell("Robotics simulation intern: computer vision and rendering in C++. Human rights NLP.")
+        self.assertIn("I teach models to find the parts of a 3D object. In my graphics course, I built a web store in React.", got)
+        self.assertNotIn("prize", got)                                    # that fact is not approved
+        self.assertNotIn("web store", tell("Office manager, some robotics."))       # one word is not a topic
+        self.assertNotIn("web store", self.auto_why(self.REPLY, "Robotics and rendering", org="Org A", stories_path=stories.with_name("none")))
+
     def test_auto_why_never_tells_a_story_she_has_not_approved(self):
         self.assertNotIn("find the parts", self.story("pending"))
 
@@ -210,7 +223,8 @@ class Cover(unittest.TestCase):
         got = coverletter.focus(text)
         self.assertIn("Org studies light.", got)
         self.assertIn("Build a laser map.", got)
-        self.assertLess(len(got), 1100)
+        self.assertGreater(len(got), 1500)                 # far enough to reach the tasks under a long introduction
+        self.assertLess(len(got), 1700)
         self.assertLessEqual(len(coverletter.focus("word " * 2000)), 1000)
 
     def test_focus_takes_the_start_when_there_is_no_role_heading(self):

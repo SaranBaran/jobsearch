@@ -88,20 +88,81 @@ class Auto(WebBase):
         tracker.record_event(self.conn, "sent", person_id=ann, at=DAY)
         self.assertIn("Org C", rundown.dive_reason(self.conn, oid, PROFILE))
 
-    def test_start_today_readies_industry_jobs_only(self):
+    def test_start_today_readies_every_job_without_a_click(self):
         easy, _ = self.job()
         dive, _ = self.job(org="Lumen Optics")
         cannot, oid = self.job(title="Vision Intern 2")
         self.cant[oid] = ["Needs a work permit"]
+        spring, oid = self.job(title="Vision Intern 4")
+        self.cant[oid] = ["Not summer: starts in March"]
         no_ai, _ = self.job(title="Vision Intern 3", text="Please do not use AI to write your application.")
         c = self.make_client()
         c.post("/today/start")
         self.finish_threads()
-        self.assertEqual(self.started, [easy])
-        self.assertEqual([self.status(i) for i in (easy, dive, cannot, no_ai)], ["ready", "shown", "shown", "shown"])
+        self.assertEqual(self.started, [easy, dive, cannot])
+        self.assertEqual([self.status(i) for i in (easy, dive, cannot, spring, no_ai)], ["ready"] * 3 + ["shown"] * 2)
+        why = lambda i: self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (i,)).fetchone()[0]
+        self.assertEqual((why(spring), why(no_ai)), ("I like meshes.", None))
         page = c.get("/today").text
+        self.assertIn("asks applicants not to use AI", page)
         self.assertIn("Dive deeper:", page)
         self.assertIn("I like meshes.", page[page.index("3b "):])          # she can read what the app wrote
+
+    def test_one_slow_answer_does_not_leave_the_other_boxes_empty(self):
+        ids = [self.job(title=f"Vision Intern {n}")[0] for n in range(3)]
+        calls = []
+
+        def slow_once(m):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("timed out")
+            return "{}"
+        self.make_client(slow_once)
+        self.finish_threads()
+        whys = [self.conn.execute("SELECT why FROM rundown_items WHERE id = ?", (i,)).fetchone()[0] for i in ids]
+        self.assertEqual([bool(w) for w in whys], [False, True, True])
+
+    def test_opening_today_writes_the_boxes_still_empty(self):
+        item, oid = self.job()
+        self.cant[oid] = ["Not summer: starts in March"]
+        on = []
+
+        def later(m):
+            if not on:
+                raise OSError("no model yet")
+            return "{}"
+        c = self.make_client(later)
+        self.finish_threads()
+        on.append(1)
+        with mock.patch("jobsearch.web.app.time.monotonic", return_value=time.monotonic() + 600):   # some minutes later
+            self.assertIn(f'data-why="job-{item}"', c.get("/today").text)
+        self.finish_threads()
+        page = c.get("/today").text
+        self.assertNotIn(f'data-why="job-{item}"', page)
+        self.assertIn("I like meshes.</textarea>", page)
+
+    def test_a_box_that_cannot_be_written_says_why(self):
+        item, oid = self.job(org="Lumen Optics")
+        self.conn.execute("UPDATE opportunities SET posting_text = NULL, url = NULL WHERE id = ?", (oid,))
+        self.conn.commit()
+        c = self.make_client()
+        self.finish_threads()
+        n = len(self.app.state.packet_threads)
+        self.assertIn("get the posting text", c.get("/today").text)
+        self.assertEqual(len(self.app.state.packet_threads), n)           # not tried again on every page view
+
+    def test_the_why_of_a_ready_job_can_be_changed(self):
+        item, _ = self.job(status="ready")
+        self.conn.execute("UPDATE rundown_items SET why = 'App text.', why_source = 'llm' WHERE id = ?", (item,))
+        self.conn.commit()
+        c = self.make_client()
+        self.assertIn("App text.</textarea>", c.get("/today").text)
+        c.post(f"/today/job/{item}/approve", data={"why": "App text."})   # unchanged: nothing to make
+        self.assertEqual(self.started, [])
+        c.post(f"/today/job/{item}/approve", data={"why": "My text."})
+        self.assertEqual(self.started, [item])
+        r = self.conn.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (item,)).fetchone()
+        self.assertEqual(tuple(r), ("My text.", "typed"))
 
     def test_no_model_leaves_the_job_to_her(self):
         easy, _ = self.job()
@@ -116,7 +177,7 @@ class Auto(WebBase):
 
     def test_open_forms_together_five_at_a_time(self):
         ids = [self.job(title=f"Vision Intern {n}", status="ready")[0] for n in range(6)]
-        self.job(title="Not ready", org="Lumen Optics")     # a "Dive deeper" job: waits for her
+        self.job(title="Not ready", text="Please do not use AI to write your application.")     # waits for her
         _, oid = self.job(title="Cannot apply", status="ready")
         self.cant[oid] = ["Needs a work permit"]          # its own button still works; the shared one skips it
         c = self.make_client()
@@ -149,7 +210,7 @@ class Auto(WebBase):
 
     def test_morning_run(self):
         easy, _ = self.job()
-        self.job(org="Lumen Optics")
+        self.job(title="Vision Intern 2", text="Please do not use AI to write your application.")
         self.conn.execute("UPDATE rundown_items SET first_shown = '2027-01-03'")
         self.conn.commit()
         self.make_client()

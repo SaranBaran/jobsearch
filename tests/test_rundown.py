@@ -454,7 +454,8 @@ class ActionsTest(unittest.TestCase):
         row = self.status(it.id)
         self.assertEqual((row["status"], row["why"], row["error"]), ("making", "better why", None))
         rundown.finish(self.conn, it.id, packet.Result("pk", None, None, "pass", []))
-        self.assertFalse(rundown.approve(self.conn, it.id, "x", "typed", self.NOW))     # ready: no remake
+        self.assertFalse(rundown.approve(self.conn, it.id, "better why", "typed", self.NOW))   # ready: same why, no remake
+        self.assertTrue(rundown.approve(self.conn, it.id, "x", "typed", self.NOW))             # a changed why: made again
 
     def test_skip_ready_and_needs_you(self):
         for verdict in ("pass", "needs_you"):

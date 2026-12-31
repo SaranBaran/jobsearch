@@ -28,6 +28,7 @@ from datetime import date
 from pathlib import Path
 
 import docx
+import yaml
 
 from .. import facts as factbank
 from .. import tracker
@@ -130,7 +131,7 @@ def focus(posting: str) -> str:
     Reading is what makes the local model slow (about 16 tokens a second on an Intel i5)."""
     text = posting.strip()
     m = _ROLE_HEADING.search(text, 300)
-    return f"{text[:200]}\n...\n{text[m.start():m.start() + 800]}" if m else text[:1000]
+    return f"{text[:200]}\n...\n{text[m.start():m.start() + 1400]}" if m else text[:1000]
 
 
 def _words(*parts: str) -> int:
@@ -193,8 +194,25 @@ def project_story(job_text: str, why: str = "", *, facts_path: Path | None = Non
     return next((t for t, n in told if t not in why and n >= 0.8 * score), best)
 
 
+TOPIC_WHY_WORDS = 115   # lab and coursework together need a little more room
+
+
+def _topic_story(job_text: str, text: dict[str, str], path: Path | None = None) -> list[str]:
+    """For a job clearly on one topic (2+ of its words in _PROJECT_KINDS): sentences from several approved facts, e.g.
+    the lab and two courses. The owner's list is data/why_stories.yaml: {topic: [{fact, lead}]}, best first. A fact with
+    a lead follows it ("In my graphics course, I" + fact); without one its first sentence is told. [] without a list."""
+    p = Path(path or ROOT / _cfg().get("why_stories", "data/why_stories.yaml"))
+    stories = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+    hits = {k: tailor.keyword_count(job_text, words) for k, words in _PROJECT_KINDS.items()}
+    kind = max(hits, key=hits.get)
+    if hits[kind] < 2:
+        return []
+    return [f"{s['lead']} {_end(_lcfirst(_short(text[s['fact']])))}" if s.get("lead") else re.split(r"(?<=[.!?])\s", text[s["fact"]])[0]
+            for s in stories.get(kind, []) if s["fact"] in text]
+
+
 def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = None, base_path: Path | None = None,
-             turn: int = 0) -> str:
+             turn: int = 0, stories_path: Path | None = None) -> str:
     """Why this job, in her voice (prompts/cover/why.txt). The model only names two things from the posting: the detail
     she cares about (DETAIL) and what she would help with (HELP). What she did comes from approved facts, so nothing
     about her is written by the model (rule 3). "" when a blank is missing. `turn` 1, 2, ... give the next wordings."""
@@ -207,14 +225,16 @@ def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = N
     # second role's if that fits about as well.
     told = [text[x] for x in (_story_id(b.role) for b in blocks[:1]) if x in text]
     told = told or [_story(b, text) for b in blocks if b is blocks[0] or b.topics or b.score >= 0.6 * blocks[0].score]
+    topic = _topic_story(job_text, text, stories_path)
     versions = [x for x in (ROOT / "prompts" / "cover" / "why.txt").read_text(encoding="utf-8").splitlines()
                 if x.strip() and not x.startswith("#")]
     version = versions[(sum(org.encode()) + turn) % len(versions)]       # the same org always starts at the same one
     why = ""
-    for n in (2, 1):            # both stories if that stays within a normal opening paragraph
+    told, limit = (topic, TOPIC_WHY_WORDS) if topic else (told[:2], WHY_WORDS)
+    for n in range(len(told), 0, -1):       # all of them if that stays within a normal opening paragraph
         why = _fill(version, {"detail": detail, "help": task, "org": org,
                               "story": " ".join(told[:n])})
-        if _words(why) <= WHY_WORDS:
+        if _words(why) <= limit:
             break
     return why
 

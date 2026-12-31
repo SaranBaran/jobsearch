@@ -93,7 +93,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     profile and settings; tests pass a no-op). reply_scan: the Gmail replies check for step 1, called as
     reply_scan({address: since}) -> set of addresses (default: one read-only IMAP login).
     chat_fn: the local model call for the Why box's Auto-fill, called as chat_fn(messages) (default: llm.chat;
-    tests pass a fake). prewrite: "Start today" also writes the Why boxes in the background (the serve command
+    tests pass a fake). prewrite: "Start today" also writes the Whys and makes CV + letter in the background (the serve command
     turns it on). form_opener: opens and fills an application form (default: formfill.open_and_fill).
     mail_scan: the Gmail spotter, called as mail_scan(conn, day) -> error line or None, in the background when Today
     or Status opens (at most every 15 minutes). Off by default; the serve command passes spotter.run.
@@ -896,50 +896,70 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         c.commit()
         return None
 
-    writing = {"n": 0}          # _write_ahead runs going on now
+    writing = {"n": 0, "after": 0.0}    # _write_ahead runs going on now; when opening Today may start one again
+    waiting: set = set()        # rows whose empty Why box is being written now
+    unwritten: dict = {}        # row -> why its box could not be written ahead (e.g. the posting can't be read)
     preparing: set = set()      # rows the app is about to make ready by itself (shown on Today as such)
+    NO_AI = "This posting asks applicants not to use AI, so write this one yourself."
 
-    def _industry(c, item_id: int) -> bool:
-        """May this undecided job be made ready without her Why? Not a "Dive deeper" job, nothing that says she may
-        not be able to apply, and the posting does not ask applicants not to use AI."""
-        from ..agents import formfill
+    def _by_itself(c, item_id: int) -> bool:
+        """May this job be made ready without a click (owner decision 2026-12-31: every job, she edits after)?
+        Not one outside summer, which she will probably skip."""
         from ..agents.scout_profile import load_profile
         from ..config import settings
         try:
-            profile = load_profile()
             it = next(iter([x for x in rundown.items(c, _day())["decide"] if x.id == item_id]), None)
-            if it is None or rundown.dive_reason(c, it.opportunity_id, profile):
-                return False
-            text = c.execute("SELECT posting_text FROM opportunities WHERE id = ?", (it.opportunity_id,)).fetchone()[0]
-            return not formfill.forbids_ai(text) and not rundown.warnings_for(c, it, profile, settings.get("scout", {}))
+            return it is not None and not any(w.startswith("Not summer") for w in rundown.warnings_for(
+                c, it, load_profile(), settings.get("scout", {})))
         except Exception:                            # noqa: BLE001 - e.g. a broken profile: she decides
             return False
 
     def _write_ahead():
-        """After Start today: fill the empty Why boxes one by one, so Auto-fill is instant. Industry jobs go straight
-        on to CV + letter (owner decision 2026-12-31); for the others she approves the Why. Submit is always hers."""
+        """Write the empty Why boxes one by one and go straight on to CV + letter, so she only checks, changes and
+        submits. A posting that asks for no AI is left to her."""
+        from ..agents import formfill
+        c = conn()
+        try:
+            rows = c.execute("SELECT i.id, i.why, o.posting_text FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
+                             "WHERE i.status = 'shown' AND (COALESCE(i.why, '') = '' OR i.why_source = 'llm') ORDER BY i.id").fetchall()
+        finally:
+            c.close()
+        unwritten.clear()
+        unwritten.update({r["id"]: NO_AI for r in rows if formfill.forbids_ai(r["posting_text"])})
+        ids = [r["id"] for r in rows if r["id"] not in unwritten]
+        waiting.update(r["id"] for r in rows if r["id"] in ids and not r["why"])
         writing["n"] += 1
 
         def run():
             c = db.connect(db_path)
+            down = 0                            # times in a row the model did not answer
             try:
-                ids = [r["id"] for r in c.execute("SELECT id FROM rundown_items WHERE status = 'shown' "
-                                                  "AND (COALESCE(why, '') = '' OR why_source = 'llm') ORDER BY id")]
-                auto = {i for i in ids if _industry(c, i)}
+                auto = {i for i in ids if _by_itself(c, i)}
                 preparing.update(auto)
                 for i in sorted(ids, key=lambda i: (i not in auto, i)):
                     with model_lock:
                         problem = _write_why(c, i, ahead=True)
+                    no_model = bool(problem) and "(Ollama)" in problem[0]
+                    if problem and not no_model:
+                        unwritten[i] = problem[0]
                     if i in auto:
-                        r = c.execute("SELECT why, why_source FROM rundown_items WHERE id = ?", (i,)).fetchone()
-                        if r["why"] and not problem:
+                        r = c.execute("SELECT i.why, i.why_source, o.posting_text FROM rundown_items i JOIN opportunities o "
+                                      "ON o.id = i.opportunity_id WHERE i.id = ?", (i,)).fetchone()
+                        if formfill.forbids_ai(r["posting_text"]):      # read only now
+                            unwritten[i] = NO_AI
+                        elif r["why"] and not problem:
                             _start(c, i, r["why"], r["why_source"])
                         preparing.discard(i)
-                    if problem and "(Ollama)" in problem[0]:
-                        break                   # no model: the button will say so
+                    waiting.discard(i)
+                    # One slow answer (the laptop just woke up) must not leave the other boxes empty; two = no model.
+                    down = down + 1 if no_model else 0
+                    if down == 2:
+                        break
                     time.sleep(0.2)             # let a waiting Auto-fill click go first
             finally:
                 preparing.clear()
+                waiting.clear()
+                writing["after"] = time.monotonic() + 120
                 writing["n"] -= 1
                 c.close()
         t = threading.Thread(target=run, daemon=True)
@@ -1270,11 +1290,11 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return FileResponse(path, filename=path.name)
 
     def _dive_reasons(c, jobs) -> dict:
-        """{row id: why it is a "Dive deeper" job}, for the rows she decides on."""
+        """{row id: why it is a "Dive deeper" job}, for the rows to decide on or submit."""
         from ..agents.scout_profile import load_profile
         try:
             profile = load_profile()
-            return {it.id: why for it in jobs["decide"] if (why := rundown.dive_reason(c, it.opportunity_id, profile))}
+            return {it.id: why for k in ("decide", "submit") for it in jobs[k] if (why := rundown.dive_reason(c, it.opportunity_id, profile))}
         except Exception:                            # noqa: BLE001 - "Start today" already reports a broken profile
             return {}
 
@@ -1366,6 +1386,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             hits_done = [h for h in replies.done_on(c, day) if first_time(h["person_id"])]
             connected_done = [r for r in _messaged_on(c, day) if first_time(r["id"])]
             jobs = rundown.items(c, day)
+            # Boxes a stopped or failed run left empty: opening Today tries again.
+            if prewrite and not writing["n"] and time.monotonic() >= writing["after"] and any(
+                    it.status == "shown" and not it.why and it.id not in unwritten for it in jobs["decide"]):
+                _write_ahead()
             from ..agents import packet, reviewer
             places = [r["name"] for r in c.execute("""SELECT g.name FROM organizations g
                       LEFT JOIN boards b ON b.org_id = g.id AND b.first = 1
@@ -1402,7 +1426,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..agents import formfill
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
-                      "dive": dive, "preparing": preparing, "to_open": min(len(_forms_to_open(jobs, cant)), FORMS_AT_ONCE),
+                      "dive": dive, "preparing": set(preparing), "waiting": set(waiting), "unwritten": dict(unwritten), "to_open": min(len(_forms_to_open(jobs, cant)), FORMS_AT_ONCE),
                       "forms": form_state, "can_fill": formfill.site, "org_asks": org_asks, "cant": cant,
                       "day": day.isoformat()}, at)
 

@@ -124,7 +124,7 @@
 {% if s3.count == 0 %}
 <p class="empty">{{ 'No jobs waiting ✓' if made or s3.done else 'No jobs yet — click Start today' }}</p>
 {% else %}
-<p class="muted">Industry jobs get ready by themselves; the ones worth more effort wait for your Why. You always press Submit.</p>
+<p class="muted">The app writes the Why, CV and letter for each job by itself. Change what you want. You always press Submit.</p>
 <h3>3a Decide ({{ jobs.decide|length + jobs.making|length }})</h3>
 {% if not jobs.decide and not jobs.making %}<p class="empty">Nothing to decide ✓</p>{% endif %}
 {% for key, label in lists %}
@@ -144,6 +144,8 @@
   <div class="muted">{{ it.why_fit }}</div>
   <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
     <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
+    {% if not it.why and it.id in waiting %}<div class="muted" data-why="job-{{ it.id }}">Writing this for you… (it appears by itself)</div>
+    {% elif not it.why and unwritten.get(it.id) %}<div class="check">{{ unwritten[it.id] }}</div>{% endif %}
     <button>Approve</button></form>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/autofill">{% if it.why %}<input type="hidden" name="again" value="1">{% endif %}<button>Auto-fill</button></form>
   {% if it.why_source == 'llm' %}<div class="muted">Auto-filled by the local model: check it, and edit if it's off.</div>{% endif %}
@@ -169,6 +171,7 @@
 {% if sub %}<h4>{{ label }}</h4>{% endif %}
 {% for it in sub %}
 <div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}<b>{{ it.title }}</b> · {{ it.org }}
+  {% if dive.get(it.id) %}<span class="tag">Dive deeper: {{ dive[it.id] }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
   <a href="/today/job/{{ it.id }}/cv">CV</a> (<a href="/today/job/{{ it.id }}/cv?pdf=1">PDF</a>) <a href="/today/job/{{ it.id }}/letter">Letter</a> (<a href="/today/job/{{ it.id }}/letter?pdf=1">PDF</a>)
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
@@ -180,7 +183,9 @@
     <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
       <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
       <button>Remake</button></form>{% endif %}
-  {% if it.status == 'ready' and it.why and it.why_source == 'llm' %}<details><summary>Why text the app wrote (also in the letter): read it before you submit</summary>{{ it.why }}</details>{% endif %}
+  {% if it.status == 'ready' %}<details><summary>Your Why{{ ' (the app wrote it: read it before you submit)' if it.why_source == 'llm' }}</summary>
+    <form method="post" action="/today/job/{{ it.id }}/approve"><textarea name="why">{{ it.why or '' }}</textarea>
+      <button>Save my change</button> <span class="muted">makes the letter again, about 30 seconds</span></form></details>{% endif %}
   <div><a href="/today/job/{{ it.id }}/copy">Answers to copy</a>{% if not can_fill(it.url) %} <span class="muted">the app can't fill in this site: keep them next to the form</span>{% endif %}</div>
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
@@ -226,10 +231,20 @@
   // While something is being made (data-wait), look at this page again every 4 seconds. When it is done: reload,
   // or, if she has typed something that isn't saved, only say so.
   (function () {
-    if (!document.querySelector("[data-wait]")) return;
+    // A Why box being written (data-why) is filled in place: no reload, and never over something she typed.
+    var busy = "[data-wait], [data-why]";
+    if (!document.querySelector(busy)) return;
     var timer = setInterval(function () {
       fetch("/today").then(function (r) { return r.ok ? r.text() : Promise.reject(); }).then(function (html) {
         var now = new DOMParser().parseFromString(html, "text/html");
+        document.querySelectorAll("[data-why]").forEach(function (el) {
+          var id = el.dataset.why, card = document.getElementById(id), fresh = now.getElementById(id);
+          if (now.querySelector('[data-why="' + id + '"]')) return;
+          var box = card.querySelector("textarea");
+          if (fresh && box.value === box.defaultValue && document.activeElement !== box) card.replaceWith(fresh);
+          else { el.textContent = "A suggestion is ready: reload this page to see it."; el.removeAttribute("data-why"); }
+        });
+        if (!document.querySelector(busy)) clearInterval(timer);
         document.querySelectorAll("[data-wait]").forEach(function (el) {
           var id = el.dataset.wait;
           if (now.querySelector('[data-wait="' + id + '"]')) return;
@@ -239,7 +254,7 @@
           if (typed) {
             el.textContent = "Done. Save what you typed, then reload this page.";
             el.removeAttribute("data-wait");
-            if (!document.querySelector("[data-wait]")) clearInterval(timer);
+            if (!document.querySelector(busy)) clearInterval(timer);
           } else {
             clearInterval(timer);
             history.replaceState(null, "", "/today#" + id);

@@ -66,6 +66,8 @@ flowery = ["passionate", "thrilled", "deeply inspired", "honored", "esteemed", "
 template = "templates/cover_letter.docx"
 glue = "prompts/cover/letter.txt"
 out_dir = "data/covers"
+# Which approved facts an Auto-filled Why tells on a graphics / machine learning job (see coverletter._topic_story).
+why_stories = "data/why_stories.yaml"
 # Bullets per experience paragraph to start with; fewer are used if the letter runs past 1 page.
 bullets_per_role = 2
 max_words = 400

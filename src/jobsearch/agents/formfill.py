@@ -43,6 +43,11 @@ def form_url(url: str) -> str:
     return base if base.endswith("/application") else base + "/application"
 
 
+# "We don't treat AI as a demo", "We do not expect expertise in AI": about the company or the skills, not a ban.
+_NOT_A_BAN = re.compile(r"\bwe (do not|don[’']t) (treat|see|view)\b"
+                        r"|\bwe (do not|don[’']t) expect\b.*\b(expertise|experience|knowledge|background)\b", re.I)
+
+
 def forbids_ai(text: str | None) -> bool:
     """Does the posting ask applicants not to use AI? Errs towards yes (rule 1). A sentence only about using it during
     interviews says nothing about the application."""
@@ -50,7 +55,9 @@ def forbids_ai(text: str | None) -> bool:
     for m in _NO_AI.finditer(text):
         start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
         sentence = re.split(r"[.!?\n]", text[start:], maxsplit=1)[0]
-        if not re.search(r"\binterviews?\b", sentence, re.I) or re.search(
+        harmless = re.search(r"\binterviews?\b", sentence, re.I) or (
+            _NOT_A_BAN.search(sentence) and len(re.findall(_NO, sentence)) == 1)
+        if not harmless or re.search(
                 r"\b(appl(y|ying|ications?)|cover letters?|letters?|resumes?|cvs?|essays?|answers?|written|writing)\b", sentence, re.I):
             return True
     return False
