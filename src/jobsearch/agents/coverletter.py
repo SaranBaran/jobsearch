@@ -164,6 +164,33 @@ def _story(block: Block, text: dict[str, str]) -> str:
     return f"At {org}, {_clause(_short(text[best]), also=False)}"
 
 
+# "Your proudest project": the owner's own project texts (facts "project-story-<kind>"); most job words wins, ties: first.
+_PROJECT_KINDS = {
+    "learning": ["machine learning", "deep learning", "language model", "llm", "nlp", "ai safety", "security", "neural", "reinforcement"],
+    "graphics": ["graphics", "rendering", "3d", "computer vision", "perception", "robot", "simulation", "geometry", "game", "opengl", "c++"],
+    "rights": ["human rights", "humanitarian", "osint", "open source investigation", "war crimes", "forensic", "torture", "refugee",
+               "investigative", "international law", "armed conflict"],
+}
+
+
+def project_story(job_text: str, why: str = "", *, facts_path: Path | None = None, base_path: Path | None = None) -> str:
+    """For "your most significant technical achievement": the owner's approved text on a project of their own that fits
+    the job best. Without one, an approved role story, if possible not the one the Why already tells and never work that
+    is still planned. "" without any."""
+    text = {f.id: f.text for f in factbank.approved_facts("cv", facts_path)}
+    hits = {k: tailor.keyword_count(job_text, words) for k, words in _PROJECT_KINDS.items() if f"project-story-{k}" in text}
+    kind = max(hits, key=hits.get, default=None)
+    if kind and (hits[kind] or kind == "learning"):          # a job that names none of them gets the deep learning one
+        return text[f"project-story-{kind}"]
+    told = [(text[_story_id(b.role)], b.score) for b in choose_blocks(job_text, facts_path, base_path)
+            if b.role and _story_id(b.role) in text]
+    told = [(t, n) for t, n in told if not re.search(r"\bplan(?:ning)?\b", t, re.I)]
+    if not told:
+        return ""
+    best, score = told[0]                      # another story only when it fits nearly as well
+    return next((t for t, n in told if t not in why and n >= 0.8 * score), best)
+
+
 def auto_why(job_text: str, reply: str, *, org: str, facts_path: Path | None = None, base_path: Path | None = None,
              turn: int = 0) -> str:
     """Why this job, in her voice (prompts/cover/why.txt). The model only names two things from the posting: the detail

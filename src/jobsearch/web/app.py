@@ -941,19 +941,25 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def answers_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
         from ..agents import formfill
         return _page(request, "answers.html", "answers", msg, next, nextlabel,
-                     {"questions": formfill.questions(), "answers": formfill.load_answers()})
+                     {"questions": formfill.questions(), "answers": formfill.load_answers(),
+                      "learned": formfill.load_learned(), "prefer_not": formfill.PREFER_NOT})
 
     @app.post("/answers")
     async def answers_save(request: Request):
         from ..agents import formfill
-        formfill.save_answers({k: str(v) for k, v in (await request.form()).items()})
+        form = await request.form()
+        formfill.save_answers({k: "; ".join(str(v) for v in form.getlist(k) if v) for k in form if k not in ("question", "learned")})
+        pairs = dict(zip(map(str, form.getlist("question")), map(str, form.getlist("learned"))))
+        if pairs:
+            formfill.learn(pairs, forget=True)
         return _go("/answers", msg="Saved.", next_href="/today#step-3", next_label="Back to the jobs")
 
     def _form_job(c, item_id: int, answers: dict) -> dict | tuple:
         """What open_and_fill needs for this row, or the message (as _go arguments) saying why its form stays shut."""
-        from ..agents import formfill, packet, reviewer
-        r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text FROM rundown_items i "
-                      "JOIN opportunities o ON o.id = i.opportunity_id WHERE i.id = ?", (item_id,)).fetchone()
+        from ..agents import coverletter, formfill, packet, reviewer
+        r = c.execute("SELECT i.status, i.packet_name, i.why, o.url, o.posting_text, g.name AS org FROM rundown_items i "
+                      "JOIN opportunities o ON o.id = i.opportunity_id LEFT JOIN organizations g ON g.id = o.org_id "
+                      "WHERE i.id = ?", (item_id,)).fetchone()
         if not r or r["status"] != "ready" or not r["packet_name"]:
             return ("The CV and letter must pass the review first.",)
         files = {k: d / f"{r['packet_name']}.docx" for k, d in zip(("cv", "letter"), packet.out_dirs())}
@@ -965,12 +971,20 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             return ("This posting seems to ask applicants not to use AI, so fill it in yourself.",)
         if not answers:
             return ("Type your answers first.", "/answers", "Open Answers")
-        return {"url": r["url"], "files": files, "why": (r["why"] or "").strip(),
+        why = (r["why"] or "").strip()
+        try:
+            project = coverletter.project_story(r["posting_text"] or "", why)
+        except Exception:                            # noqa: BLE001 - e.g. a broken fact bank: that box stays hers
+            project = ""
+        return {"url": r["url"], "files": files, "why": why, "project": project, "org": r["org"] or "",
                 "report": lambda res: _form_result(item_id, res)}
 
     def _form_result(item_id: int, res: dict):
         """What the form window says about this row. Submitted (by her, confirmed by the site) = applied."""
         if res.get("submitted"):
+            if res.get("typed"):                     # she sent these answers: use them again for the same question
+                from ..agents import formfill
+                formfill.learn(res["typed"])
             c = conn()
             try:
                 rundown.applied(c, item_id, _day(), dive=False)

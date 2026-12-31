@@ -187,7 +187,7 @@
       <span class="muted">opens Chrome; you check it and press Submit</span></form>{% endif %}
     {% if form.error %}<p class="warn">{{ form.error }}</p>{% endif %}
     {% if form.filled is defined %}<div class="ok">Filled in {{ form.filled|length }} answers. Check them in the Chrome window.</div>
-      {% if form.why %}<div>Your Why text went into: {{ form.why|join(', ') }}. Read it there before you submit.</div>{% endif %}
+      {% if form.why %}<div>The app wrote these from your Why and your stories: {{ form.why|join(', ') }}. Read them there before you submit.</div>{% endif %}
       {% if form.left %}<details open><summary>Left for you ({{ form.left|length }}, outlined in orange)</summary>
         <ul>{% for q in form.left %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}{% endif %}
   {% endif %}

@@ -152,6 +152,43 @@ class Cover(unittest.TestCase):
         self.assertNotIn("Example Vision Lab", body)       # its bullets would say the same thing again
         self.assertIn("Example Shop", body)
 
+    def test_project_story(self):
+        """For "your biggest technical achievement": her approved story, one the Why hasn't told, nothing only planned."""
+        self.story("approved")
+        tell = lambda why="": coverletter.project_story("computer vision, 3D objects", why, facts_path=self.facts, base_path=self.base)
+        self.assertIn("find the parts", tell())
+        self.assertIn("find the parts", tell("I like it. " + tell()))       # her only story: better twice than an empty box
+        self.facts.write_text(self.facts.read_text().replace("I teach models", "I am planning models"))
+        self.assertEqual(tell(), "")
+        self.story("pending")
+        self.assertEqual(tell(), "")
+
+    def test_project_story_changes_only_for_one_that_fits_nearly_as_well(self):
+        text = [mock.Mock(id=f"{x}-story", text=f"I built {x}.") for x in "ab"]
+        for score, want in ((9, "I built b."), (5, "I built a.")):
+            blocks = [mock.Mock(role="a-role", score=10), mock.Mock(role="b-role", score=score)]
+            with mock.patch.object(coverletter, "choose_blocks", return_value=blocks), \
+                    mock.patch.object(coverletter.factbank, "approved_facts", return_value=text):
+                self.assertEqual(coverletter.project_story("job", "Hello. I built a."), want)
+
+    def test_project_story_prefers_the_projects_she_did(self):
+        """Approved "project-story-<kind>" facts win over a role's story; the job's words choose the kind."""
+        def add(status):
+            self.story("approved")
+            self.facts.write_text(self.facts.read_text() + "".join(
+                f"  - {{id: project-story-{k}, text: 'I made {k}.', source: s, allowed_uses: [cv], status: {status}}}\n"
+                for k in ("graphics", "learning", "rights")))
+        tell = lambda job: coverletter.project_story(job, "", facts_path=self.facts, base_path=self.base)
+        add("approved")
+        for job, want in (("Rendering and 3D graphics intern", "graphics"), ("Research on language models", "learning"),
+                          ("Human rights investigations", "rights"), ("Summer intern", "learning")):
+            self.assertEqual(tell(job), f"I made {want}.", job)
+        self.facts.write_text(self.facts.read_text().replace("I made learning.', source: s, allowed_uses: [cv], status: approved",
+                                                             "I made learning.', source: s, allowed_uses: [cv], status: pending"))
+        self.assertIn("find the parts", tell("Summer intern"))             # no kind fits: not just any project
+        add("pending")
+        self.assertIn("find the parts", tell("Rendering and 3D graphics intern"))
+
     def test_auto_why_never_tells_a_story_she_has_not_approved(self):
         self.assertNotIn("find the parts", self.story("pending"))
 

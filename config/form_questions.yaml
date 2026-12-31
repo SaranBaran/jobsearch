@@ -2,19 +2,37 @@
 # match: any one line is enough; all the parts of a line (split by " + ") must be in the question.
 # not: words that mean it is a different question. A question no entry matches, or two entries answer differently,
 # is left for the owner. Work permits are asked per country on purpose: never guess the country.
-- {id: first_name, ask: First name, match: [first name, given name], not: [preferred]}
-- {id: last_name, ask: Last name, match: [last name, family name, surname]}
-- {id: full_name, ask: Full name, exact: [name, full name, legal name, your name]}
+- {id: first_name, ask: First name, match: [first name, given name], not: [preferred, last name]}
+- {id: last_name, ask: Last name, match: [last name, family name, surname], not: [first name, first and last]}
+- {id: full_name, ask: Full name, exact: [name, full name, legal name, your name, first and last name, "first name, last name", first name and last name, nom]}
 - {id: email, ask: Email, exact: [email, email address, e-mail]}
-- {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number]}
-- {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence]}
+- {id: phone, ask: "Phone, with country code (+1 ...)", exact: [phone, phone number, mobile number, numéro de téléphone]}
+- {id: location, ask: "Where you live now (city, country)", match: [currently located, current location, where are you based, city of residence, current city], exact: [location, location city, location (city)]}
 - {id: github, ask: GitHub link, match: [github]}
 - {id: website, ask: Website link, match: [home page, homepage, personal website, portfolio], exact: [website]}
 - {id: linkedin, ask: LinkedIn link, match: [linkedin], not: [hear, find]}
 - {id: start_date, ask: "Earliest start date (MM/DD/YYYY)", match: [available date, earliest start, available to start, start date], not: [end date]}
 - {id: availability, ask: "Availability to start, in words (May 15, 2027)", match: [notice period, availability to start]}
+- {id: project, long: true, ask: "Your biggest technical achievement, in your words (empty: the app uses one of your approved stories)"}
+- {id: heard, ask: "How did you hear about this job? (e.g. Company website)", match: [how did you hear, how did you find out about]}
+- {id: degree, ask: "Degree (e.g. Bachelor's Degree)", exact: [degree]}
+- {id: discipline, ask: Field of study, exact: [discipline, field of study, major]}
 - {id: school, ask: University, exact: [school, university, current university]}
-- {id: us_authorized, ask: "Are you legally authorized to work in the United States? (Yes / No)", match: [authorized to work + united states, authorized to work + u.s., work authorization in the united states], not: [sponsor, sponsorship, visa, without, united kingdom, uk, canada, europe, eu]}
-- {id: us_sponsorship, ask: "Will you now or in the future need visa sponsorship in the United States? (Yes / No)", match: [require + sponsorship + united states, require + sponsorship + u.s.], not: [without, not require, united kingdom, uk, canada, europe, eu]}
+- {id: us_authorized, ask: "Are you legally authorized to work in the United States? (Yes / No)", match: [authorized + work + united states, authorized + work + u.s, eligible to work + united states, eligible to work + u.s, work authorization in the united states], not: [sponsor, sponsorship, visa, without, united kingdom, uk, canada, europe, eu]}
+- {id: us_sponsorship, ask: "Will you now or in the future need visa sponsorship in the United States? (Yes / No)", match: [require + sponsorship + united states, require + sponsorship + u.s], not: [without, not require, united kingdom, uk, canada, europe, eu]}
 - {id: uk_authorized, ask: "Do you have valid work authorization in the United Kingdom? (Yes / No)", match: [entitled to work + united kingdom, entitled to work + uk, authorization + united kingdom, authorised to work + uk, right to work + uk, right to work + united kingdom], not: [sponsor, sponsorship, visa, without, united states, u.s., usa, canada, europe, eu]}
 - {id: uk_sponsorship, ask: "Would you need visa sponsorship in the United Kingdom? (Yes / No)", match: [require + sponsorship + united kingdom, require + sponsorship + uk], not: [without, not require, united states, u.s., usa, canada, europe, eu]}
+- {id: permit_details, long: true, ask: "Details about your US work permit, in a sentence", match: [work authorization + additional details, work authorization + provide details], not: [united kingdom, uk, canada, germany, europe, eu]}
+- {id: in_person, ask: "Willing to work in person and to relocate, anywhere? (Yes / No)", match: [work in person, work in the office, work from the office, in-office requirement, attend + office, willing to relocate, open to relocating], not: [assistance, support, currently live]}
+- {id: all_locations, all: true, ask: "Tick every location a form offers? (Yes / No)", match: [which location, which locations, which location(s), which office, which offices, preferred locations], not: [currently, based, live]}
+# Personal questions: only ever the owner's own choice, from a menu. options: the menu, each with the ways forms spell it.
+# Every menu also has "Prefer not to answer". multi: more than one may be chosen.
+- {id: age, personal: true, ask: Age, match: [your age, current age, age group, age range], options: {Under 30: [under 30], 30-39: [30-39], 40-49: [40-49], 50-59: [50-59], 60 or older: [60 or older, 60+]}}
+- {id: gender, personal: true, ask: Gender, match: [gender], not: [sexual orientation, transgender], options: {Woman: [woman, female], Man: [man, male], Non-binary: [non-binary, nonbinary, non binary]}}
+- {id: transgender, personal: true, ask: "Do you identify as transgender?", match: [transgender], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: orientation, personal: true, multi: true, ask: Sexual orientation, match: [sexual orientation], options: {Asexual: [asexual], Bisexual: [bisexual], Gay: [gay, lesbian and/or gay, lesbian or gay], Heterosexual: [heterosexual, straight], Lesbian: [lesbian, gay or lesbian], Queer: [queer, "bisexual, pansexual, and/or queer"]}}
+- {id: ethnicity, personal: true, multi: true, ask: Ethnicity, match: [ethnicity, ethnicities, race], not: [hispanic, latino], options: {Asian: [asian], Black: [black], Hispanic or Latino: [hispanic, latin, latino, latina, latinx, latine], Indigenous: [indigenous, native american, american indian, alaskan native], Middle Eastern: [middle eastern], Pacific Islander: [pacific islander, native hawaiian], White: [white], Other: [other]}}
+- {id: hispanic, personal: true, ask: "Are you Hispanic or Latino?", match: [are you hispanic], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: veteran, personal: true, ask: Veteran status, match: [veteran], options: {Not a veteran: ["no", i am not], Veteran: ["yes", i identify as]}}
+- {id: disability, personal: true, ask: "Do you have a disability?", match: [disability], options: {"Yes": ["yes"], "No": ["no"]}}
+- {id: communities, personal: true, multi: true, ask: Communities you belong to, match: [communities + belong], options: {Person with disability: [person with disability, person with a disability], Neurodiverse: [neurodiverse, neurodivergent], Veteran: [veteran], Parent: [parent], Refugee or immigrant: [refugee, immigrant], None of these: [none]}}

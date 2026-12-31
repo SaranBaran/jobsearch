@@ -50,7 +50,7 @@ class Submitted(unittest.TestCase):
                 mock.patch.object(BrowserContext, "new_page", fake_page), mock.patch.object(formfill, "fill", fill), \
                 mock.patch.object(formfill, "KEEP_SECONDS", 1):
             formfill.open_and_fill([job(1)], {}, lambda: queue.pop() if queue else None)
-        self.assertEqual(got[1], [{"filled": [], "left": [], "why": []}, {"submitted": True}])
+        self.assertEqual(got[1], [{"filled": [], "left": [], "why": []}, {"submitted": True, "typed": {}}])
         self.assertEqual(len(got[2]), 1)
 
 

@@ -67,6 +67,29 @@ class Forms(WebBase):
         r = c.get(f"/today/job/{self.item}/letter?pdf=1")                  # no PDF: a sentence, not the .docx by surprise
         self.assertIn("Word", r.text)
 
+    def test_what_she_typed_is_remembered_after_she_submits(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        learned = self.answers.with_name("learned.yaml")
+        with mock.patch.object(formfill, "learned_path", lambda: learned):
+            c = self.forms_client(result={"submitted": True, "typed": {"do you drive": "Yes", "hobby": "Zebras"}})
+            self.click(c)
+            self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "applied")
+            page = c.get("/answers").text
+            self.assertIn("do you drive", page)
+            self.assertIn("Zebras", page)
+            c.post("/answers", data={"full_name": "Alex Example", "question": ["do you drive", "hobby"], "learned": ["No", ""]})
+            self.assertEqual(formfill.load_learned(), {"do you drive": "No"})
+            self.assertEqual(formfill.load_answers(), {"full_name": "Alex Example"})
+
+    def test_answers_page_offers_menus_for_personal_questions(self):
+        c = self.forms_client()
+        c.post("/answers", data={"gender": "Woman", "ethnicity": ["Asian", "White"]})
+        self.assertEqual(formfill.load_answers(), {"gender": "Woman", "ethnicity": "Asian; White"})
+        page = c.get("/answers").text
+        self.assertIn('<option selected>Woman</option>', page)
+        self.assertIn('value="White" checked', page)
+        self.assertNotIn('value="Black" checked', page)
+
     def test_answers_page_saves_what_is_typed(self):
         c = self.forms_client()
         self.assertIn('name="us_authorized"', c.get("/answers").text)
@@ -87,7 +110,7 @@ class Forms(WebBase):
         page = c.get("/today").text
         self.assertIn("Zebra essay", page)
         self.assertEqual(self.why, "I like meshes.")
-        self.assertIn("Your Why text went into: Motivation", page)
+        self.assertIn("your stories: Motivation", page)
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")   # not "applied"
 
     def test_not_opened_when_a_rule_says_no(self):

@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from jobsearch.agents import formfill as ff
 
@@ -77,6 +78,76 @@ class Answers(unittest.TestCase):
                             ("Are you entitled to work in the UK without sponsorship?", None)):
             self.assertEqual(ff.answer_for(label, a), want, label)
 
+    def test_the_same_question_in_other_words(self):
+        for label, want in (("First and Last Name", "Alex Example"), ("First Name, Last Name", "Alex Example"),
+                            ("Last Name*", "Example"), ("E-mail", "alex@example.org"), ("Nom", "Alex Example"),
+                            ("Numéro de téléphone", "+1 555 0100"), ("What is your current city?", "Springfield"),
+                            ("Location (City)*", "Springfield")):
+            self.assertEqual(self.ans(label), want, label)
+        self.assertEqual(self.ans("How did you hear about us?*", heard="A friend"), "A friend")
+
+    def test_project_questions(self):
+        for label, hint in (("Technical Achievement", "What is your most significant technical achievement?"),
+                            ("Technical Achievement", ""),
+                            ("Provide an example of something impressive you have done, built or created that demonstrates your skill", ""),
+                            ("Tell us about a project you are proud of.", ""),
+                            ("Please tell us about the research project that you found most exciting. The project does not need to be in AI.", "")):
+            self.assertTrue(ff.asks_project(label, hint), label)
+        for label, hint in (("Please describe a research project that you are most proud of and why?", ""),
+                            ("What recent advance do you find most exciting?", ""), ("Project start date", ""),
+                            ("What project would you like to work on with our team?", ""), ("Motivation", ""),
+                            ("Technical Achievement", "Describe one, and what you would do differently."),
+                            ("Tell us about a team conflict in a project and how you solved it", "")):
+            self.assertFalse(ff.asks_project(label, hint), label)
+
+    def test_what_the_app_may_remember(self):
+        q = lambda label, kind="text": ff.learnable(label, kind, "Example Institute")
+        self.assertEqual(q("Have you used Example before?"), "have you used us before")
+        self.assertEqual(q("Do you have a driving licence?*"), "do you have a driving licence")
+        self.assertTrue(q("Are you legally eligible to work in Canada for any employer?", "yesno"))
+        for label in ("Gender", "Which ethnicity(ies) do you identify with?", "Veteran Status", "What is your current age?",
+                      "I have a physical disability:", "Are you Hispanic/Latino?",       # personal: never stored
+                      "Are you authorized to work where this job is based?", "Do you need sponsorship?",   # differs per job
+                      "Can you come to our office four days a week?", "Does this timeline work for you?",
+                      "Are you available for a 12 week internship?", "How did you hear about us?", "What are your salary expectations?",
+                      "Have you applied to Example before?", "What do you like about our work?", "What are you excited about?", "",
+                      "Data Consent", "I certify that all information is true", "Do you agree to the terms?"):   # each is a new promise
+            self.assertIsNone(q(label), label)
+
+    def test_us_permit_wordings_and_working_anywhere(self):
+        a = {"us_authorized": "Yes", "us_sponsorship": "No", "uk_authorized": "No", "in_person": "Yes", "permit_details": "In the US: a permit."}
+        for label, want in (("Are you legally eligible to work in the U.S.?*", "Yes"),
+                            ("Are you presently authorized under U.S. immigration laws to work in the United States?*", "Yes"),
+                            ("Will you now, or in the future, require sponsorship to work in the U.S.?", "No"),
+                            ("Work Authorization (additional details)", "In the US: a permit."),
+                            ("Are you willing and able to work in person in the office four days per week?", "Yes"),
+                            ("Are you able to regularly attend the Springfield office in-person?*", "Yes"),
+                            ("This role is in Springfield. If you are not currently local, are you willing to relocate? *", "Yes"),
+                            ("Are you legally eligible to work in Canada for any employer?", None),
+                            ("Do you need relocation assistance?", None)):
+            self.assertEqual(ff.answer_for(label, a), want, label)
+
+    def test_personal_questions_only_with_the_owners_answer(self):
+        labels = {"gender": ("What is your gender identity?", "Gender", "I identify my gender as:"), "transgender": ("Do you identify as transgender?",),
+                  "orientation": ("I identify my sexual orientation as:",), "hispanic": ("Are you Hispanic/Latino?",),
+                  "ethnicity": ("Which ethnicity(ies) do you identify with? Please select all that apply.", "Race"),
+                  "veteran": ("Veteran Status",), "disability": ("I have a physical disability:",), "age": ("What is your current age?",),
+                  "communities": ("Which of the following communities do you belong to?",)}
+        for key, names in labels.items():
+            for label in names:
+                self.assertIsNone(self.ans(label), label)
+                self.assertEqual(self.ans(label, **{key: "x"}), "x", label)
+
+    def test_learned_answers_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "learned.yaml"
+            self.assertEqual(ff.load_learned(p), {})
+            ff.learn({"do you drive": "Yes", "links": "a\nb"}, p)
+            ff.learn({"do you drive": "No", "empty": " "}, p)
+            self.assertEqual(ff.load_learned(p), {"do you drive": "No", "links": "a\nb"})
+            ff.learn({"links": ""}, p, forget=True)
+            self.assertEqual(ff.load_learned(p), {"do you drive": "No"})
+
     def test_why_questions(self):
         for yes in ("Motivation", "Motivation*", "Why do you want to work at Org A?", "Why are you interested in this role?",
                     "Why Org A?", "What motivates you to apply?", "Why this internship?"):
@@ -134,11 +205,11 @@ class Fill(unittest.TestCase):
         cls.pw.stop()
         cls.tmp.cleanup()
 
-    def run_on(self, html, why=""):
+    def run_on(self, html, why="", **more):
         self.page = self.browser.new_page()
         self.addCleanup(self.page.close)
         self.page.set_content(html)
-        return ff.fill(self.page, ANSWERS, self.files, why)
+        return ff.fill(self.page, ANSWERS, more.pop("files", self.files), why, **more)
 
     def js(self, code):
         return self.page.evaluate(code)
@@ -174,6 +245,94 @@ class Fill(unittest.TestCase):
         self.assertEqual((r["filled"], r["why"]), (["Motivation", "Resume"], ["Motivation"]))
         self.assertEqual(self.js("[m.value, short.value, essay.value]"), ["I like meshes.\n\nA lot.", "", ""])   # too long: not cut
         self.assertEqual(self.run_on(form)["filled"], ["Resume"])          # no approved why: left for the owner
+
+    def test_project_box_and_learned_answers(self):
+        r = self.run_on(ASHBY, project="I built a mesh tool.", org="Org A", learned={
+            "are you able to work in the office four days per week": "No", "which locations": "New York"})
+        self.assertEqual(self.js("essay.value"), "I built a mesh tool.")
+        self.assertEqual(r["why"], ["Technical Achievement"])              # listed as "read this one"
+        self.assertTrue(self.js("l1.checked"))
+        self.assertIn("Which locations?", r["filled"])
+        self.assertEqual(self.js("[...document.querySelectorAll('button[aria-pressed=true]')].map(b => b.dataset.option)"),
+                         ["yes", "no"])
+        r = self.run_on(ASHBY, project="I built a mesh tool.", learned={"technical achievement": "My own words."})
+        self.assertEqual(self.js("essay.value"), "My own words.")          # what she wrote before wins
+
+    def test_personal_answers_in_each_forms_own_words(self):
+        tick = lambda kind, name, opts: "".join(f'<input type="{kind}" name="{name}" id="{name}{i}"><label for="{name}{i}">{o}</label>'
+                                                for i, o in enumerate(opts))
+        box = lambda label, opts, kind="radio": ENTRY.format(label=label, control=tick(kind, "q" + str(abs(hash(label))), opts))
+        form = "<form>" + box("What is your gender identity?", ["Male", "Female", "I prefer not to answer"]) \
+            + box("Veteran Status", ["I am not a protected veteran", "I identify as one or more", "I don\u2019t wish to answer"]) \
+            + box("Which ethnicity(ies) do you identify with?", ["Asian or Asian American", "White", "Other"], "checkbox") \
+            + box("Which location(s) are you willing and able to be in?", ["Springfield", "Shelbyville", "Other"], "checkbox") \
+            + box("Data Consent", ["I agree"], "checkbox") + ENTRY.format(label="Resume", control='<input type="file">') + "</form>"
+        on = "[...document.querySelectorAll('input:checked')].map(e => e.labels[0].innerText)"
+        with mock.patch.dict(ANSWERS, gender="Woman", veteran="Prefer not to answer", ethnicity="Asian; White", all_locations="Yes"):
+            r = self.run_on(form)
+        self.assertEqual(self.js(on), ["Female", "I don\u2019t wish to answer", "Asian or Asian American", "White", "Springfield", "Shelbyville"])
+        self.assertEqual(r["left"], ["Data Consent"])
+        with mock.patch.dict(ANSWERS, ethnicity="Asian; Middle Eastern"):      # one is not offered: hers to decide
+            self.run_on(form)
+        self.assertEqual(self.js(on), [])
+
+    def test_personal_answer_in_a_drop_down(self):
+        with mock.patch.dict(ANSWERS, disability="No"):
+            self.run_on(GREENHOUSE.replace("Can you come to the office?*", "I have a physical disability:"))
+        self.assertEqual(self.js("question_3.dataset.chosen"), "No")
+
+    def test_drop_down_outside_a_field_wrapper(self):
+        """The personal questions on real Greenhouse forms: the choice is shown a few levels above the input."""
+        extra = """<div class="select__container"><label for="vet">Veteran Status</label><div><div id="shown"></div><div><input id="vet" role="combobox"
+          onclick="menu.innerHTML = '<div role=option onclick=&quot;shown.innerHTML=\\'<b class=select__single-value>x</b>\\'; menu.innerHTML=\\'\\'&quot;>Decline To Self Identify</div>'">
+          </div></div><div id="menu"></div></div><button type="submit">"""
+        with mock.patch.dict(ANSWERS, veteran="Prefer not to answer"):
+            r = self.run_on(GREENHOUSE.replace('<button type="submit">', extra))
+            self.assertIn("Veteran Status", r["filled"])
+            several = extra.replace("select__single-value", "select__multi-value")     # a list that allows several choices
+            self.assertIn("Veteran Status", self.run_on(GREENHOUSE.replace('<button type="submit">', several))["filled"])
+
+    def test_her_own_project_text_from_the_answers_page_wins(self):
+        with mock.patch.dict(ANSWERS, project="My words."):
+            self.run_on(ASHBY, project="A story.")
+        self.assertEqual(self.js("essay.value"), "My words.")
+
+    def test_city_list_that_spells_out_the_state(self):
+        """Like the real Greenhouse box: only typing the city, key by key, brings up places."""
+        self.assertTrue(ff.same_place("Springfield, RI, United States", "Springfield, Rhode Island, United States"))
+        for other in ("Springfield, Utah, United States", "Springfield, United States", "East Springfield, Rhode Island, United States"):
+            self.assertFalse(ff.same_place("Springfield, RI, United States", other), other)
+        form = GREENHOUSE + """<form></form><script>
+          document.getElementById("application-form").insertAdjacentHTML("beforeend", `<div class="field-wrapper"><label for="city">Location (City)*</label>
+            <input id="city" role="combobox"><div id="cities"></div></div>`);
+          city.onkeyup = () => { cities.innerHTML = ""; if (city.value !== "Springfield") return;
+            for (const t of ["Springfield, Utah, United States", "Springfield, Rhode Island, United States"]) {
+              const o = document.createElement("div"); o.setAttribute("role", "option"); o.innerText = t;
+              o.onclick = () => { city.dataset.chosen = t; cities.innerHTML = ""; }; cities.append(o); } };</script>"""
+        with mock.patch.dict(ANSWERS, location="Springfield, RI, United States"):
+            r = self.run_on(form)
+        self.assertEqual(self.js("city.dataset.chosen"), "Springfield, Rhode Island, United States")
+        self.assertIn("Location (City)*", r["filled"])
+
+    def test_word_limit_is_respected(self):
+        form = "<form>" + ENTRY.format(label="Tell us about a project you are proud of. Please use 4 words or less.",
+                                       control='<textarea id="p"></textarea>') + ENTRY.format(label="Resume", control='<input type="file">') + "</form>"
+        self.assertEqual(self.run_on(form, project="I built a mesh tool.")["why"], [])
+        self.assertEqual(self.js("p.value"), "")
+
+    def test_what_she_typed_herself_is_read_back(self):
+        self.run_on(ASHBY)
+        self.js("""() => { essay.value = "Mine."; l1.checked = true; g1.checked = true;
+                           document.querySelectorAll('button[data-option=yes]')[1].click(); }""")
+        self.assertEqual(ff.typed(self.page, "Org A"), {"technical achievement": "Mine.", "which locations": "New York"})
+
+    def test_pdf_shown_by_name_counts_as_attached(self):
+        """Ashby empties the file input and shows the file's name instead."""
+        pdf = Path(self.tmp.name) / "cv.pdf"
+        pdf.write_bytes(b"%PDF")
+        form = "<form>" + ENTRY.format(label="Resume", control="""<input type="file" onchange="this.insertAdjacentHTML('afterend',
+            '<p>' + this.files[0].name + '</p>'); this.value = ''">""") + "</form>"
+        self.assertEqual(self.run_on(form, files={"cv": pdf, "letter": pdf})["filled"], ["Resume"])
 
     def test_a_page_that_wipes_its_fields_while_loading_is_filled_again(self):
         """The real Greenhouse page does this: its scripts reset the boxes shortly after they appear."""

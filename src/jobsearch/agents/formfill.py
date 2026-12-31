@@ -2,8 +2,10 @@
 
 The owner reads the form, completes what is left and presses Submit herself: nothing here clicks a submit button or
 presses Enter. Answers come only from data/answers.yaml (typed by the owner on /answers). "Motivation" / "why us?"
-questions get the Why text the owner approved for that job on Today, and the page says to read it. Other long-text
-questions, demographic questions and anything without a clear answer are left alone and outlined in orange.
+questions get the Why text the owner approved for that job on Today, "biggest technical achievement" questions get one of
+the owner's approved stories, and the page says to read both. Personal questions (gender, ethnicity...) get only what the
+owner chose on the Answers page. Anything without a clear answer is left alone and outlined in orange. What the owner types there is remembered for the next form once it is submitted
+(data/learned_answers.yaml), except personal questions and ones whose answer depends on the job.
 """
 from __future__ import annotations
 
@@ -84,13 +86,30 @@ def _has(part: str, label: str) -> bool:
 
 def answer_for(label: str, answers: dict[str, str], qs: list[dict] | None = None) -> str | None:
     """The owner's answer to a form question, or None when there is none or it is not clear which one."""
+    return _question(label, answers, qs)[0]
+
+
+def _question(label: str, answers: dict[str, str], qs: list[dict] | None = None) -> tuple[str | None, dict]:
+    """answer_for, and the entry of form_questions.yaml it came from."""
     lab = _norm(label)
-    found = set()
+    found, entry = set(), {}
     for q in qs if qs is not None else questions():
         hit = lab in q.get("exact", []) or any(all(_has(p, lab) for p in m.split(" + ")) for m in q.get("match", []))
         if hit and not any(_has(n, lab) for n in q.get("not", [])):
             found.add(answers.get(q["id"]))
-    return found.pop() if len(found) == 1 else None
+            entry = q
+    return (found.pop(), entry) if len(found) == 1 else (None, {})
+
+
+PREFER_NOT = "Prefer not to answer"
+_DECLINE = ["i prefer not", "prefer not", "decline", "i decline", "i don't wish", "i do not wish", "i don't want", "i do not want"]
+
+
+def _matching(q: dict, value: str, offered: list[str]) -> list[int]:
+    """Which offered options say this menu answer, in the form's own words ("Woman" -> "Female")."""
+    ways = _DECLINE if value == PREFER_NOT else q["options"].get(value, [value])
+    said = [_norm(o).replace("\u2019", "'") for o in offered]
+    return [i for i, o in enumerate(said) if any(re.match(re.escape(_norm(w)) + r"(?!\w)", o) for w in ways)]
 
 
 _WHY = re.compile(r"(your )?motivation( letter| statement)?|what motivates you to (apply|join|work)\b.*"
@@ -106,6 +125,85 @@ def asks_why(label: str) -> bool:
     return bool((_WHY.fullmatch(_norm(label or "")) or _WHY_ORG.match(text)) and not _MORE.search(text))
 
 
+_PROJECT = re.compile(r"technical (achievement|accomplishment)"
+                      r"|\b(describe|tell|share|provide|give|example|what is|what was|what's)\b.{0,60}\b(proud(est)?|impressive|exciting"
+                      r"|significant|challenging|ambitious|biggest|favou?rite)\b"
+                      r"|\b(project|something)\b.{0,60}\b(proud|impressive|exciting|built)\b", re.I | re.S)
+_DONE = re.compile(r"\b(achievement|accomplishment|projects?|you(['’]ve| have)? (done|built|created|made))\b", re.I)
+_ASKS_MORE = re.compile(r"\b(why|how|differently|learn(ed|t)?|conflict|team ?mates?|mistake|fail\w*|would you|with our team|publications?)\b", re.I)
+
+
+def asks_project(label: str, hint: str = "") -> bool:
+    """Is this only "tell us about something you built"? hint = the smaller text under the question. A question that
+    also asks why, how, or what went wrong is the owner's."""
+    text = f"{label or ''} {hint or ''}"
+    return bool(_PROJECT.search(text) and _DONE.search(text) and not _ASKS_MORE.search(text))
+
+
+def _word_limit(text: str) -> int | None:
+    m = re.search(r"\b(\d{1,4})\s*(?:-\s*(\d{1,4})\s*)?words?\b", text)
+    return int(m.group(2) or m.group(1)) if m else None
+
+
+# ---------------------------------------------------------------- answers learned from the owner
+
+_PERSONAL = re.compile(r"gender|sexual|orientation|transgender|pronoun|ethnic|\brace\b|racial|hispanic|latin[oax]|veteran|disab"
+                       r"|religio|\bage\b|birth|marital|pregnan|communit|criminal|convict|health|salary history|passport|social security", re.I)
+_PERMIT = re.compile(r"sponsor|authori[sz]|eligible to work|entitled to work|right to work|visa|work permit", re.I)
+_COUNTRY = re.compile(r"\b(united states|u\.?s\.?a?|united kingdom|uk|canada|germany|france|switzerland|netherlands|eu|europe\w*)\b", re.I)
+_THIS_JOB = re.compile(r"\b(office|in[- ]person|on[- ]?site|relocat\w*|location|located|timeline|available|availability|start(ing)? date|duration"
+                       r"|\d+[- ](week|month)s?|this (role|position|job|internship)|same position|referr\w*)\b", re.I)
+
+
+# Consent is a new promise each time; pay, how you heard and what excites you differ per company.
+_EACH_TIME = re.compile(r"consent|certify|\bagree|confirm|acknowledge|\bterms\b|privacy|salary|compensation|\bpay\b|\bhear\b|\bappl(y|ied|ying)\b"
+                        r"|\bour\b|motivat|excite|draws you|references?\b", re.I)
+
+
+def learned_path() -> Path:
+    return ROOT / settings.get("forms", {}).get("learned", "data/learned_answers.yaml")
+
+
+def _ask(label: str, org: str = "") -> str:
+    """The question as it is remembered: "How did you hear about Example?" -> "how did you hear about us"."""
+    first = (org or "").split()[:1]
+    for name in (org, *(w for w in first if len(w) > 3)):
+        if name:
+            label = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "us", label or "", flags=re.I)
+    return _norm(label or "")
+
+
+def learnable(label: str, kind: str, org: str = "") -> str | None:
+    """The key to remember this question under, or None: it is personal, or the answer changes from job to job."""
+    if not _norm(label or "") or kind == "file" or _PERSONAL.search(label) or _THIS_JOB.search(label) \
+            or _EACH_TIME.search(label) or asks_why(label):
+        return None
+    if _PERMIT.search(label) and not _COUNTRY.search(label):
+        return None
+    return _ask(label, org)
+
+
+def load_learned(path: Path | None = None) -> dict[str, str]:
+    p = Path(path or learned_path())
+    return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+
+
+def learn(new: dict[str, str], path: Path | None = None, forget: bool = False) -> None:
+    """Add or change remembered answers; with forget, an empty answer removes its question."""
+    p = Path(path or learned_path())
+    data = load_learned(p)
+    for k, v in new.items():
+        if str(v or "").strip():
+            data[k] = str(v).strip()
+        elif forget:
+            data.pop(k, None)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text("# Answers you typed into application forms, used again for the same question. Edit on the Answers page.\n"
+                   + yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    tmp.replace(p)
+
+
 # ---------------------------------------------------------------- the browser
 
 # Lists the form's questions and tags each control with data-js-field so it can be found again.
@@ -115,7 +213,8 @@ _SCAN = r"""() => {
   const add = (el, label, kind, box) => {
     if (seen.has(el)) return; seen.add(el);
     el.setAttribute("data-js-field", out.length); (box || el).setAttribute("data-js-box", out.length);
-    out.push({n: out.length, label, kind, id: el.id || ""});
+    const hint = box && box.querySelector(".ashby-application-form-question-description, [id$=-description]");
+    out.push({n: out.length, label, kind, id: el.id || "", hint: text(hint)});
   };
   const kindOf = el => el.type === "file" ? "file" : el.tagName === "TEXTAREA" ? "long"
     : el.getAttribute("role") === "combobox" ? "combo" : "text";
@@ -137,7 +236,7 @@ _SCAN = r"""() => {
   for (const el of form.querySelectorAll("input, textarea")) {
     if (["hidden", "submit", "button"].includes(el.type) || el.getAttribute("aria-hidden") === "true" || !el.id) continue;
     if (el.closest(".phone-input") && el.type !== "tel") continue;      // the country list next to the phone number
-    const box = el.closest(".field-wrapper") || el.parentElement;
+    const box = el.closest(".field-wrapper, .select__container") || el.parentElement;
     let label = text(el.labels && el.labels[0]);
     if (el.type === "file") label = {resume: "Resume", cover_letter: "Cover Letter"}[el.id]
       || text(box.querySelector("label:not(.visually-hidden), .label, legend"));
@@ -148,21 +247,70 @@ _SCAN = r"""() => {
 }"""
 
 
+def same_place(answer: str, option: str) -> bool:
+    """"Springfield, RI, United States" is "Springfield, Rhode Island, United States"."""
+    a, b = ([_norm(x) for x in s.split(",")] for s in (answer, option))
+    if len(a) < 2 or len(a) != len(b):
+        return False
+    short = lambda x, y: len(x) == 2 and x == "".join(w[0] for w in y.split())
+    return all(x == y or (0 < i and short(x, y)) for i, (x, y) in enumerate(zip(a, b)))
+
+
 def _pick(page, el, answer: str) -> bool:
-    """Choose the option that says exactly the answer; close the list when there is none."""
+    """Choose the option that says the answer; close the list when there is none, or more than one."""
     el.click()
     el.fill(answer)
     page.wait_for_timeout(700)
-    for opt in page.locator("[role=option]:visible").all():
-        if _norm(opt.inner_text()) == _norm(answer):
-            opt.click()
+    for typed_city in (False, True):
+        if typed_city:                         # some lists only know the city, typed key by key
+            if "," not in answer:
+                break
+            el.fill("")
+            el.press_sequentially(answer.split(",")[0], delay=40)
+            page.wait_for_timeout(2500)
+        options = [(o, o.inner_text()) for o in page.locator("[role=option]:visible").all()]
+        hits = [o for o, t in options if _norm(t) == _norm(answer)] or [o for o, t in options if same_place(answer, t)]
+        if len(hits) == 1:
+            hits[0].click()
             return True
     el.fill("")
     page.keyboard.press("Escape")
     return False
 
 
-def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str) -> bool:
+def _choose(el, wanted: list[str]) -> bool:
+    """Tick exactly these options of a checkbox / radio question; nothing when one of them is not offered."""
+    options = {_norm(o.evaluate("e => e.labels && e.labels[0] ? e.labels[0].innerText : ''")): o
+               for o in el.locator("input[type=radio], input[type=checkbox]").all()}
+    if not wanted or any(_norm(w) not in options for w in wanted):
+        return False
+    for w in wanted:
+        options[_norm(w)].check(force=True)
+    return True
+
+
+def _choose_known(el, q: dict, answer: str) -> bool:
+    """A radio / checkbox question from form_questions.yaml: every location, or a menu answer in the form's words.
+    Nothing is ticked unless each answer has exactly one option."""
+    boxes = el.locator("input[type=radio], input[type=checkbox]").all()
+    names = [b.evaluate("e => e.labels && e.labels[0] ? e.labels[0].innerText : ''") for b in boxes]
+    if q.get("all"):
+        if answer.lower() != "yes" or any(b.get_attribute("type") != "checkbox" for b in boxes):
+            return False
+        picks = [i for i, n in enumerate(names) if n and not re.match(r"(other|none|not)\b", _norm(n))]
+    elif q.get("options"):
+        hits = [_matching(q, v, names) for v in answer.split("; ")]
+        picks = [h[0] for h in hits] if all(len(h) == 1 for h in hits) else []
+        if len(picks) > 1 and boxes[0].get_attribute("type") == "radio":
+            return False
+    else:
+        return _choose(el, [answer])
+    for i in picks:
+        boxes[i].check(force=True)
+    return bool(picks)
+
+
+def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, project: str, learned: dict, org: str) -> bool:
     el = page.locator(f'[data-js-field="{f["n"]}"]')
     if f["kind"] == "file":
         lab = _norm(f["label"])
@@ -175,9 +323,21 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str) ->
             return False                       # too long for this box: never cut it
         el.fill(why)
         return True
-    if f["kind"] in ("long", "choice"):
-        return False
-    answer = answer_for(f["label"], answers)
+    known = learned.get(_ask(f["label"], org))
+    answer, q = _question(f["label"], answers)
+    if f["kind"] == "choice" and answer:
+        return _choose_known(el, q, answer)
+    if f["kind"] == "choice":
+        return bool(known) and _choose(el, known.split("; "))
+    if f["kind"] == "long":
+        ask = f"{f['label']} {f.get('hint', '')}"
+        text = known or answer or (project if asks_project(f["label"], f.get("hint", "")) else "")
+        room = el.evaluate("e => e.maxLength") or 0
+        if not text or 0 < room < len(text) or len(text.split()) > (_word_limit(ask) or 10_000):
+            return False
+        el.fill(text)
+        return True
+    answer = answer or known
     if not answer:
         return False
     if f["kind"] == "yesno":
@@ -186,6 +346,16 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str) ->
             return False
         btn.click()
         return btn.get_attribute("aria-pressed") == "true"
+    if f["kind"] == "combo" and q.get("options"):
+        el.click()
+        page.wait_for_timeout(500)
+        offered = page.locator("[role=option]:visible").all()
+        hits = _matching(q, answer, [o.inner_text() for o in offered])       # several answers: no single option says it
+        if len(hits) == 1:
+            offered[hits[0]].click()
+            return True
+        page.keyboard.press("Escape")
+        return False
     if f["kind"] == "combo":
         return _pick(page, el, answer)
     el.fill(answer)
@@ -200,26 +370,50 @@ _HOLDS = """n => {
   if (!box) return false;
   if (box.querySelector('button[aria-pressed="true"]')) return true;
   if (el && el.type === "file" && el.files.length) return true;
+  if (el && el.type !== "file" && box.querySelector("input:checked")) return true;
   if (el && el.getAttribute("role") !== "combobox" && el.type !== "file") return !!(el.value || "").trim();
-  if (el && el.getAttribute("role") === "combobox") return !!(el.value || el.dataset.chosen || box.querySelector("[class*=single-value]"));
-  return /\\.docx/i.test(box.innerText);
+  if (el && el.getAttribute("role") === "combobox") return !!(el.value || el.dataset.chosen || box.querySelector("[class*=single-value], [class*=multi-value]"));
+  return /\\.(docx|pdf)/i.test(box.innerText);
 }"""
 
+# What the questions left for the owner hold now: [{label, kind, value}].
+_TYPED = r"""() => [...document.querySelectorAll("[data-js-left]")].map(box => {
+  const el = box.querySelector("[data-js-field]") || box, text = e => (e ? e.innerText : "").replace(/\s+/g, " ").trim();
+  const on = [...box.querySelectorAll("input:checked")].map(e => text(e.labels && e.labels[0])).filter(Boolean);
+  const yes = box.querySelector('button[aria-pressed="true"]');
+  const value = yes ? text(yes) : on.length ? on.join("; ")
+    : el.getAttribute("role") === "combobox" ? text(box.querySelector("[class*=single-value], [class*=multi-value]")) || el.value || "" : el.value || "";
+  return {label: box.getAttribute("data-js-label"), kind: box.getAttribute("data-js-left"), value};
+})"""
 
-def fill(page, answers: dict, files: dict[str, Path], why: str = "") -> dict:
-    """Fill what is certain on the open page. {'filled', 'left', 'why' (got the Why text): [labels]}: only what the page still holds
-    a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
+
+def typed(page, org: str = "") -> dict[str, str]:
+    """What the owner filled in on the open form that may be remembered: {question: answer}. An essay that names the
+    company is not."""
+    out = {}
+    for t in page.evaluate(_TYPED):
+        key = learnable(t["label"], t["kind"], org)
+        if key and t["value"].strip() and not (t["kind"] == "long" and _ask(t["value"], org) != _norm(t["value"])):
+            out[key] = t["value"].strip()
+    return out
+
+
+def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: str = "", learned: dict | None = None,
+         org: str = "") -> dict:
+    """Fill what is certain on the open page. {'filled', 'left', 'why' (long texts to read): [labels]}. project: a story for
+    "your biggest achievement" questions; learned: load_learned(). Only what the page still holds a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
     page.wait_for_selector("input[type=file]", state="attached", timeout=30_000)
     page.wait_for_timeout(1500)
     if forbids_ai(page.inner_text("body")):
         raise FormError("This form asks applicants not to use AI, so I left it alone.")
+    project = answers.get("project") or project            # her own words from the Answers page win
     fields = page.evaluate(_SCAN)
     todo, held = fields, set()
     for _ in range(2):
         tried = []
         for f in todo:
             try:
-                if _fill_one(page, f, answers, files, why):
+                if _fill_one(page, f, answers, files, why, project, learned or {}, org):
                     tried.append(f)
             except Exception:                  # noqa: BLE001 - one odd field must not stop the others
                 pass
@@ -234,11 +428,12 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "") -> dict:
         if all(f["n"] in held for f in tried):
             break
     for f in todo:
-        page.evaluate("""n => { const b = document.querySelector(`[data-js-box="${n}"]`);
-                                if (b) b.style.outline = "3px solid orange"; }""", f["n"])
+        page.evaluate("""f => { const b = document.querySelector(`[data-js-box="${f.n}"]`); if (!b) return;
+                                b.style.outline = "3px solid orange";
+                                b.setAttribute("data-js-left", f.kind); b.setAttribute("data-js-label", f.label); }""", f)
     name = lambda f: f["label"] or "(no label)"
     return {"filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo],
-            "why": [name(f) for f in fields if why and f["n"] in held and f["kind"] in ("long", "text") and asks_why(f["label"])]}
+            "why": [name(f) for f in fields if f["n"] in held and (f["kind"] == "long" or (why and f["kind"] == "text" and asks_why(f["label"])))]}
 
 
 KEEP_SECONDS = 20       # a submitted form's "thank you" page stays this long, then its tab closes
@@ -269,7 +464,7 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
             try:
                 page = tabs.new_page()
                 page.goto(form_url(j["url"]), wait_until="domcontentloaded", timeout=60_000)
-                j["report"](fill(page, answers, j["files"], j["why"]))
+                j["report"](fill(page, answers, j["files"], j["why"], j.get("project", ""), load_learned(), j.get("org", "")))
                 waiting[page] = j
             except FormError as e:
                 j["report"]({"error": str(e)})
@@ -277,6 +472,7 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
                 j["report"]({"error": "Couldn't find the application form on the page (it may be closed)."})
         for j in jobs:
             open_one(j)
+        notes: dict = {}                       # tab -> what the owner typed there, as last seen
         done: dict = {}                        # confirmed tab -> when to close it
         try:
             while tabs.pages:
@@ -286,10 +482,12 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
                         if page.is_closed() or not submitted(page):
                             if page.is_closed():
                                 del waiting[page]
+                            else:
+                                notes[page] = typed(page, waiting[page].get("org", "")) or notes.get(page, {})
                             continue
                     except Error:              # between two pages: look again in a second
                         continue
-                    waiting.pop(page)["report"]({"submitted": True})
+                    waiting.pop(page)["report"]({"submitted": True, "typed": notes.pop(page, {})})
                     done[page] = time.monotonic() + KEEP_SECONDS
                     nxt = more() if more else None
                     if nxt:
