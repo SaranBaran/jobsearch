@@ -24,7 +24,7 @@ class Auto(WebBase):
         self.dirs = (Path(self.out.name) / "cvs", Path(self.out.name) / "covers")
         for d in self.dirs:
             d.mkdir()
-        self.started, self.opened, self.cant, self.notes = [], [], {}, []
+        self.started, self.opened, self.cant, self.notes, self.tabs = [], [], {}, [], []
         for p in (mock.patch.object(packet, "out_dirs", lambda: self.dirs),
                   mock.patch.object(scout_profile, "load_profile", lambda *a: PROFILE),
                   mock.patch.object(rundown, "warnings_for", lambda c, it, *a: self.cant.get(it.opportunity_id, [])),
@@ -63,7 +63,7 @@ class Auto(WebBase):
         self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY, prewrite=True,
                               allowed_hosts=("testserver",), packet_runner=runner, rundown_pick=lambda conn, d: [],
                               reply_scan=lambda w: set(), accept_check=lambda *a: [], chat_fn=chat, form_opener=opener,
-                              notify=self.notes.append, postings_dir=self.out.name)
+                              notify=self.notes.append, postings_dir=self.out.name, open_tab=lambda url: self.tabs.append(url))
         return TestClient(self.app, follow_redirects=False)
 
     def finish_threads(self):
@@ -300,7 +300,7 @@ class Auto(WebBase):
         _, oid = self.job(title="Cannot apply", status="ready")
         self.cant[oid] = ["Needs a work permit"]          # its own button still works; the shared one skips it
         c = self.make_client()
-        self.assertIn("Open the next 5 forms, filled in", c.get("/today").text)
+        self.assertIn("Apply to the next 5 of 6", c.get("/today").text)
         self.hold = 0.5                                   # the Chrome window is still open
         c.post("/today/fill-all")
         time.sleep(0.2)
@@ -311,6 +311,40 @@ class Auto(WebBase):
         self.finish_threads()
         self.assertEqual([len(j) for j in self.opened], [5, 1])
         self.assertEqual({self.status(i) for i in ids}, {"ready"})         # opening is not applying
+
+    def test_apply_to_all_opens_both_kinds_and_tells_how_each_job_is_doing(self):
+        for d in self.dirs:
+            (d / "p.docx").write_bytes(b"docx")
+        here, _ = self.job(title="Vision Intern", status="ready")
+        there, oid = self.job(title="Robot Intern", status="ready")
+        url = "https://org-a.wd5.myworkdayjobs.com/x/job/Berlin/Robot-Intern_R123"
+        self.conn.execute("UPDATE opportunities SET url = ? WHERE id = ?", (url, oid))
+        _, oid = self.job(title="Permit Intern", status="ready")
+        self.cant[oid] = ["Needs a work permit"]
+        odd, oid = self.job(title="Odd Site Intern", status="ready")
+        self.conn.execute("UPDATE opportunities SET url = 'https://example.org/job/1' WHERE id = ?", (oid,))
+        self.conn.commit()
+        c = self.make_client()
+        panel = lambda: c.get("/today/apply-all").text
+        for page in (c.get("/today").text, panel()):
+            for text in ("4 jobs to send", "Apply to all 2", "Check first: Needs a work permit", "can&#39;t fill in this site", "extension hasn't connected yet"):
+                self.assertIn(text, page)
+        self.hold = 0.5
+        c.post("/today/fill-all")
+        time.sleep(0.2)
+        self.assertEqual(([j["url"] for j in self.opened[0]], self.tabs), ([URL], [url]))
+        for text in ("Filled in. Check it and press Submit.", "Open in your Chrome: press Apply there", "data-live"):
+            self.assertIn(text, panel())
+        self.assertNotIn("/today/fill-all", panel())                       # nothing left to open
+        self.ext(c, "answers", url + "/apply", text="", fields=[])
+        self.assertIn("The extension is filling it in", panel())
+        self.assertNotIn("hasn't connected", panel())
+        self.opened[0][0]["report"]({"submitted": True})
+        self.assertIn("1 of 4 applied", panel())
+        self.finish_threads()
+        c.post("/today/fill-all")
+        self.assertEqual((len(self.opened), len(self.tabs)), (1, 1))       # a second click opens nothing twice
+        self.assertEqual([self.status(i) for i in (here, there, odd)], ["applied", "ready", "ready"])
 
     def test_a_submitted_form_is_marked_applied_and_the_next_one_opens(self):
         ids = [self.job(title=f"Vision Intern {n}", status="ready")[0] for n in range(6)]

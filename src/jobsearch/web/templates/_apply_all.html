@@ -1,0 +1,13 @@
+{# Apply to all: one button and one line per job. Served alone by /today/apply-all, so Today can keep it up to date in place. #}
+<section id="apply-all" class="card" aria-label="Apply to all"{% if all.live %} data-live{% endif %} data-applied="{{ all.applied }}">
+  <h2>{{ '%d of %d applied' % (all.applied, all.rows|length + all.applied) if all.applied else '%d job%s to send' % (all.rows|length, '' if all.rows|length == 1 else 's') }}</h2>
+  {% if all.n %}<form method="post" action="/today/fill-all"><button class="go">
+    {%- if all.started %}Open the next {{ all.n }}{% elif all.n < all.total %}Apply to the next {{ all.n }} of {{ all.total }}{% elif all.n == 1 %}Apply to 1 job{% else %}Apply to all {{ all.n }}{% endif -%}
+    </button> <span class="muted">opens the forms and fills them in. You check each one and press Submit.</span></form>{% endif %}
+  {% if all.no_extension %}<p class="check">The Chrome extension hasn't connected yet, so forms in your own Chrome stay empty. Open <b>chrome://extensions</b> and press ↻ on “Job search: fill in this form”. Not there? Turn on Developer mode, press “Load unpacked” and choose the folder <b>{{ all.folder }}</b>. Then reload this page.</p>{% endif %}
+  <details{% if all.started %} open{% endif %}><summary>{{ 'The jobs' if all.started else 'See the %d still to send' % all.rows|length }}</summary><ul>
+  {% for r in all.rows %}<li class="{{ r.state }}"><span aria-hidden="true">{{ {'check': '●', 'busy': '…', 'first': '!'}.get(r.state, '○') }}</span>
+    <span><a href="#job-{{ r.id }}">{{ r.title }}</a> · {{ r.org }}
+    <span class="what">{{ r.text }}{% if r.again %} <a href="{{ r.again }}" target="_blank" rel="noopener">Open it again</a>{% endif %}</span></span></li>{% endfor %}
+  </ul></details>
+</section>

@@ -73,6 +73,9 @@
   .daybar i { flex: 1; height: 10px; border-radius: 3px; background: var(--line); } .daybar i.done { background: var(--good); } .daybar i.now { background: var(--now); }
   .queue { display: block; width: 100%; margin: 0; padding: 12px 4px; border: 0; border-top: 1px solid var(--line); border-radius: 0; text-align: left; }
   .queue b, .queue span { display: block; }
+  #apply-all { padding: 18px 24px; } #apply-all h2 { margin-top: 0; } #apply-all ul { list-style: none; margin: 0; padding: 0; }
+  #apply-all li { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); } #apply-all .what { display: block; color: var(--soft); }
+  #apply-all li > :first-child { flex: 0 0 12px; } #apply-all li.check .what, #apply-all li.first .what { color: var(--care); }
   #next { display: none; } .focus #next { display: block; } #next h2 { margin-top: 0; font-size: 19px; }
   .focus .step, .focus .step .pick, .focus .group, .focus .step > h2 { display: none; }
   .focus .step.on, .focus .step.on .pick.current, .focus .done .pick { display: block; }
@@ -144,6 +147,7 @@
 <section id="step-3" class="step">
 {{ note('step-3') }}
 <h2>3. Apply to jobs ({{ s3.count }} today)</h2>
+{% if jobs.submit %}{% include "_apply_all.html" %}{% endif %}
 <form method="post" action="/today/more" onsubmit="this.querySelector('button').textContent = 'Looking for jobs…'"><button>5 more jobs, filled in for me</button>
   <span class="muted">finds them, writes each CV and letter, opens the forms in Chrome. You press Submit.</span></form>
 {% for n in s3.notes %}<p class="warn">{{ n }}</p>{% endfor %}
@@ -190,8 +194,6 @@
 {% endfor %}
 <h3 class="group">3b You submit these ({{ jobs.submit|length }})</h3>
 {% if not jobs.submit %}<p class="empty">Nothing ready yet ✓</p>{% endif %}
-{% if to_open %}<form method="post" action="/today/fill-all"><button>{{ 'Open the next %d forms' % to_open if to_open > 1 else 'Open the form' }}, filled in</button>
-  <span class="muted">one Chrome window, a tab per job; check each one and press Submit yourself. The app marks it applied and opens the next form</span></form>{% endif %}
 {% for key, label in lists %}
 {% set sub = jobs.submit|selectattr('list', 'equalto', key)|list %}
 {% if sub %}<h4 class="group">{{ label }}</h4>{% endif %}
@@ -219,7 +221,7 @@
   <div><a href="/today/job/{{ it.id }}/copy">Answers to copy</a>{% if can_extend(it.url) %} · <a href="{{ it.url }}" target="_blank" rel="noopener">Open the form</a> <span class="muted">the Chrome extension fills it in, you check it and press Submit</span>{% elif not can_fill(it.url) %} <span class="muted">the app can't fill in this site: keep them next to the form</span>{% endif %}</div>
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
-    {% if form.busy %}<p class="muted" data-wait="job-{{ it.id }}">Filling in the form in a new Chrome window… (this page updates by itself)</p>
+    {% if form.busy %}<p class="muted" data-why="job-{{ it.id }}">Filling in the form in a new Chrome window… (this page updates by itself)</p>
     {% else %}<form method="post" action="/today/job/{{ it.id }}/fill"><button{% if not filled %} class="go"{% endif %}>Fill in the form</button>
       <span class="muted">opens Chrome; you check it and press Submit</span></form>{% endif %}
     {% if form.error %}<p class="warn">{{ form.error }}</p>{% endif %}
@@ -288,7 +290,7 @@
         b.type = "button"; b.className = "queue"; sub.className = "muted";
         b.appendChild(document.createElement("b")).textContent = c.dataset.title;
         sub.textContent = c.dataset.sub; b.appendChild(sub);
-        b.addEventListener("click", function () { show(c.closest("section.step"), c, true); });
+        b.addEventListener("click", function () { c = document.getElementById(c.id) || c; show(c.closest("section.step"), c, true); });
       });
       if (move) history.replaceState(null, "", "#" + (card || step).id);
     }
@@ -310,6 +312,34 @@
   })();
 </script>
 <script>
+  // "Apply to all" works without leaving the page, and its lines follow the forms while they are open.
+  (function () {
+    var id = "apply-all";
+    if (!document.getElementById(id)) return;
+    function refresh() {
+      return fetch("/today/apply-all").then(function (r) { return r.ok ? r.text() : Promise.reject(); }).then(function (html) {
+        var old = document.getElementById(id), now = new DOMParser().parseFromString(html, "text/html").getElementById(id);
+        var typed = Array.from(document.querySelectorAll("textarea, input[type=email]")).some(function (t) { return t.value !== t.defaultValue; });
+        if (now.dataset.applied !== old.dataset.applied && !typed) { history.replaceState(null, "", "/today#step-3"); return location.reload(); }   // the lists below change too
+        if (old.dataset.html === html) return;
+        var shut = old.hasAttribute("data-live") && !old.querySelector("details").open;
+        now.dataset.html = html;
+        if (shut) now.querySelector("details").open = false;       // she closed it: it stays closed
+        old.replaceWith(now);
+      }).catch(function () {});                                    // the app is restarting: the next one works
+    }
+    document.addEventListener("submit", function (e) {
+      if (!e.target.closest("#" + id)) return;
+      e.preventDefault();
+      var b = e.target.querySelector("button");
+      b.disabled = true; b.textContent = "Opening the forms\u2026";
+      fetch(e.target.action, {method: "POST"}).catch(function () {}).then(refresh);
+    });
+    setInterval(function () { if (!document.hidden && document.querySelector("#" + id + "[data-live]")) refresh(); }, 3000);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
+  })();
+</script>
+<script>
   // While something is being made (data-wait), look at this page again every 4 seconds. When it is done: reload,
   // or, if she has typed something that isn't saved, only say so.
   (function () {
@@ -327,7 +357,7 @@
             if (card.classList.contains("current")) fresh.classList.add("current");
             card.replaceWith(fresh);
           }
-          else { el.textContent = "A suggestion is ready: reload this page to see it."; el.removeAttribute("data-why"); }
+          else { el.textContent = "Done: reload this page to see it."; el.removeAttribute("data-why"); }
         });
         if (!document.querySelector(busy)) clearInterval(timer);
         document.querySelectorAll("[data-wait]").forEach(function (el) {

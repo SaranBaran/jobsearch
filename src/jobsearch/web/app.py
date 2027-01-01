@@ -84,12 +84,29 @@ def _notify(text: str) -> None:
                     "-e", "end run", text], check=False, capture_output=True, timeout=20)
 
 
+def _open_tab(url: str) -> None:
+    """Open a page in the owner's own Chrome, where the extension is (a web page may open only one tab per click)."""
+    import os
+    import subprocess
+    import sys
+    import webbrowser
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-a", "Google Chrome", url], check=False, capture_output=True, timeout=20)
+        return
+    for base in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        exe = Path(os.environ.get(base) or "-") / "Google/Chrome/Application/chrome.exe"
+        if exe.exists():
+            subprocess.Popen([str(exe), url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+    webbrowser.open(url)
+
+
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
                people_search=None, people_lookup=None, company_about=None, more_jobs=None, discover=None, packet_runner=None, rundown_pick=None,
                reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None,
                labeler=None, board_check=None, postings_dir=None,
-               morning_at=None, notify=None, to_pdf=None, sync=None) -> FastAPI:
+               morning_at=None, notify=None, to_pdf=None, sync=None, open_tab=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -1260,6 +1277,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return RedirectResponse(url, status_code=303)
 
     FORMS_AT_ONCE = 5
+    own_chrome: dict = {}       # rundown item -> its tab in the owner's own Chrome: {'open', 'filling'} | {'error'}
+    ext_seen: dict = {}         # {'yes': True} once the Chrome extension has asked something
     outdated: set = set()       # rows whose open form holds the letter from before her last change
     OLD_LETTER = "You changed the Why: the form open in Chrome has the old letter. Close that tab, then fill in the form again."
     form_state: dict = {}       # rundown item -> what happened to its form: {'busy'} | {'filled', 'left', 'open'} | {'error'}
@@ -1374,6 +1393,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             about = formrules.about_job(c, row["opp"]) if row else None
         finally:
             c.close()
+        ext_seen["yes"] = True
+        if row:
+            own_chrome[row["id"]] = {"open": True, "filling": True}
         name = f"{row['title']} · {row['org']}" if row else ""
         rule = formfill.ai_rule(row["posting_text"] if row else "") or formfill.ai_rule(str(body.get("text") or ""))
         note = "" if isinstance(job, dict) else job[0] if job else \
@@ -1584,6 +1606,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         """The extension's version on disk: when it is newer than the loaded one, the extension loads it by itself."""
         import json
         from ..config import ROOT
+        ext_seen["yes"] = True
         return {"version": json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))["version"]}
 
     @app.post("/ext/file")
@@ -1674,9 +1697,85 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     @app.post("/today/fill-all")
     def job_fill_all():
-        """The next FORMS_AT_ONCE ready forms, each in its own tab. Still one Submit click per job, by her."""
+        """Apply to all: the next FORMS_AT_ONCE forms the app fills in, and as many in her own Chrome for the extension.
+        Still one Submit click per job, by her."""
+        from ..agents import formfill
         n, why_not = _open_next()
+        c = conn()
+        try:
+            rows = rundown.items(c, _day())
+            answers = formfill.load_answers()
+            mine = {it.id: (it.url, _form_job(c, it.id, answers, by_app=False))
+                    for it in _tabs_to_open(rows, _job_warnings(c, rows))[:FORMS_AT_ONCE]}
+        finally:
+            c.close()
+        for i, (url, job) in mine.items():
+            if isinstance(job, tuple):
+                own_chrome[i] = {"error": job[0]}
+                continue
+            try:
+                (open_tab or _open_tab)(url)
+                own_chrome[i] = {"open": True}
+                n += 1
+            except OSError:
+                own_chrome[i] = {"error": "Couldn't open Google Chrome."}
         return _go("/today", "step-3", *(() if n else why_not))
+
+    def _tabs_to_open(jobs, cant: dict) -> list:
+        """Ready rows whose form the Chrome extension fills in, not opened yet, without a "Check first"."""
+        from ..agents import extension
+        return [it for it in jobs["submit"] if it.status == "ready" and extension.works_on(it.url) and it.url.startswith("https://")
+                and not cant.get(it.id) and not own_chrome.get(it.id, {}).get("open")]
+
+    def _apply_all(jobs, cant: dict) -> dict:
+        """What the "Apply to all" panel shows: the button's numbers and one line per job."""
+        from ..agents import extension, formfill
+        from ..config import ROOT
+        rows = []
+        for it in jobs["submit"]:
+            form, tab, again = form_state.get(it.id, {}), own_chrome.get(it.id, {}), None
+            if it.status != "ready":
+                state, text = "first", "Needs you first: " + re.sub(r"^(.+) \1$", r"\1", it.error or "look at the job below")
+            elif form.get("busy"):
+                state, text = "busy", "Filling in the form\u2026"
+            elif form.get("open"):
+                left = len(form.get("left") or [])
+                state, text = "check", f"Filled in, {left} left for you (orange). Check it and press Submit." if left else "Filled in. Check it and press Submit."
+            elif tab.get("open"):
+                state, again = "check", it.url
+                text = "The extension is filling it in, in your Chrome. Check each page." if tab.get("filling") else \
+                    "Open in your Chrome: press Apply there, sign in if it asks."
+            elif cant.get(it.id):
+                w = cant[it.id][0]
+                state, text = "first", f"Probably skip: {w}" if w.startswith("Not summer") else f"Check first: {w}"
+            elif form.get("error") or tab.get("error"):
+                state, text = "first", form.get("error") or tab["error"]
+            elif "filled" in form:
+                state, text = "ready", "You closed this form before sending it."
+            elif formfill.site(it.url):
+                state, text = "ready", "Ready. Opens filled in, in a new window."
+            elif extension.works_on(it.url):
+                state, text = "ready", "Ready. Opens in your Chrome."
+            else:
+                state, text = "first", "The app can't fill in this site: use \u201cAnswers to copy\u201d below."
+            rows.append({"id": it.id, "title": it.title, "org": it.org, "state": state, "text": text, "again": again})
+        rows.sort(key=lambda r: ("busy", "check", "ready", "first").index(r["state"]))
+        a, b = len(_forms_to_open(jobs, cant)), len(_tabs_to_open(jobs, cant))
+        started = any(r["state"] in ("busy", "check") for r in rows)
+        no_ext = not ext_seen and any(it.status == "ready" and extension.works_on(it.url) for it in jobs["submit"])
+        return {"rows": rows, "applied": sum(it.status == "applied" for it in jobs["done"]), "total": a + b, "n": min(a, FORMS_AT_ONCE) + min(b, FORMS_AT_ONCE),
+                "started": started, "live": started or no_ext, "no_extension": no_ext, "folder": str(ROOT / "extension")}
+
+    @app.get("/today/apply-all")
+    def apply_all_panel(request: Request):
+        """The panel alone: Today's script puts it in place while forms are open."""
+        c = conn()
+        try:
+            jobs = rundown.items(c, _day())
+            cant = _job_warnings(c, jobs)
+        finally:
+            c.close()
+        return TEMPLATES.TemplateResponse(request, "_apply_all.html", {"all": _apply_all(jobs, cant)})
 
     def _open_next(only: list | None = None) -> tuple[int, tuple]:
         """Open the next ready forms (only: of these rows): (how many, the message when there are none). Each one she
@@ -1693,6 +1792,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 c.close()
         jobs = ready()
         ok = {i: j for i, j in jobs.items() if isinstance(j, dict)}
+        for i in jobs.keys() - ok.keys():
+            form_state[i] = {"error": jobs[i][0]}
         if not ok:
             return 0, next(iter(jobs.values()), ("No forms to open.",))
         batch = dict(list(ok.items())[:FORMS_AT_ONCE])
@@ -1985,7 +2086,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..agents import extension, formfill
         return _page(request, "today.html", "today", msg, next, nextlabel,
                      {"steps": steps, "jobs": jobs, "made": made, "show_start": show_start,
-                      "dive": dive, "preparing": set(preparing), "waiting": set(waiting), "unwritten": dict(unwritten), "to_open": min(len(_forms_to_open(jobs, cant)), FORMS_AT_ONCE),
+                      "dive": dive, "preparing": set(preparing), "waiting": set(waiting), "unwritten": dict(unwritten), "all": _apply_all(jobs, cant),
                       "forms": form_state, "can_fill": formfill.site, "can_extend": extension.works_on, "org_asks": org_asks, "cant": cant, "no_ai": no_ai,
                       "day": day.isoformat()}, at)
 
