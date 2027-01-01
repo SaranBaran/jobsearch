@@ -385,6 +385,20 @@ class OnThePage(unittest.TestCase):
         self.done(page)                                                        # still the old one: work with it, no loop
         self.assertEqual(self.updates, ["version", "reload", "version"])
 
+    def test_the_apps_own_pages_load_a_newer_version(self):
+        for newer, want in (("9.9", ["version", "reload", "version"]), (None, ["version", "version"])):
+            page, asked = self.browser.new_page(), []
+            self.addCleanup(page.close)
+            page.expose_function("pySend", lambda m: asked.append(m["type"]) or {"update": newer})
+            page.route("**/*", lambda r: r.fulfill(body="<!doctype html><body>Today</body>", content_type="text/html"))
+            page.goto("http://127.0.0.1:8001/today")
+            page.evaluate("window.chrome = {runtime: {sendMessage: m => pySend(m)}}")
+            page.add_script_tag(content=(ROOT / "extension" / "update.js").read_text(encoding="utf-8"))
+            page.wait_for_timeout(500)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")      # she comes back to the tab
+            page.wait_for_timeout(500)
+            self.assertEqual(asked, want)                                               # each version only once
+
     def test_stays_out_of_sign_in_and_other_pages(self):
         for html, url in ((WORKDAY + '<input type="password">', JOB + "/apply"), (WORKDAY, JOB)):
             page = self.open(html, url)
@@ -537,12 +551,12 @@ class ApplyButton(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("2.2", "7e2c3191760a")
+    RELEASED = ("2.3", "bba511529d1f")
 
     def test_every_change_has_a_new_version(self):
         import hashlib
         m = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
-        code = b"".join((ROOT / "extension" / f).read_bytes() for f in ("background.js", "content.js", "apply.js"))
+        code = b"".join((ROOT / "extension" / f).read_bytes() for f in ("background.js", "content.js", "apply.js", "update.js"))
         self.assertEqual((m["version"], hashlib.sha256(code).hexdigest()[:12]), self.RELEASED)
 
     def test_the_id_matches_the_app_and_it_reaches_only_this_computer(self):
