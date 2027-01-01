@@ -85,6 +85,7 @@ class Decide(unittest.TestCase):
                                  ("https://jobs.smartrecruiters.com/other/744", "Vision Intern | SmartRecruiters", ("Other", "Vision Intern")),
                                  ("https://www.amazon.jobs/en/jobs/1/x", "SDE Intern - 2027 - Job ID: 1 | Amazon.jobs", ("Amazon", "SDE Intern - 2027")),
                                  ("https://org-a.jobs.personio.de/job/1", "Vision Intern | Jobs at Org A", ("Org A", "Vision Intern")),
+                                 ("https://www.ycombinator.com/companies/org-a/jobs/x1-y", "Intern at Large at Org A | Y Combinator", ("Org A", "Intern at Large")),
                                  ("https://example.org/job", "Vision Intern", ("", "Vision Intern"))):
             self.assertEqual(_names(url, title), want)
 
@@ -554,6 +555,10 @@ class ApplyButton(unittest.TestCase):
             self.assertEqual((asked, page.locator("#jobsearch-apply").count()), ([], 0), url)
         go("https://org-a.jobs.personio.de/job/1234567")
         self.assertEqual(asked, ["job"])
+        go("https://www.ycombinator.com/companies/org-a")
+        self.assertEqual(asked, [])
+        go("https://www.ycombinator.com/companies/org-a/jobs/47AbCdE-vision-intern")
+        self.assertEqual(asked, ["job"])
         go(f"https://{job}")
         self.assertEqual(asked, ["job"])
         box = page.locator("#jobsearch-apply").bounding_box()
@@ -607,7 +612,7 @@ class ApplyButton(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("2.5", "1bdba9a1eff4")
+    RELEASED = ("2.6", "f82b4297c87f")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

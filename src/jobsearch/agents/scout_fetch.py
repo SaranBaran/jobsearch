@@ -319,7 +319,7 @@ def fetch_posting(url: str, fetcher: Fetcher) -> Posting:
 
 
 def _names(url: str, title: str) -> tuple[str, str]:
-    """(company, job title) from a page's title, on the sites the Chrome extension fills in; else ("", the title)."""
+    """(company, job title) from a page's title, on the sites with the extension's Apply button; else ("", the title)."""
     u = urlsplit(url)
     host, path = (u.hostname or "").lower(), u.path.strip("/").split("/")
     if host == "jobs.smartrecruiters.com":                 # "Org A Vision Intern | SmartRecruiters", at /OrgA/123
@@ -334,6 +334,9 @@ def _names(url: str, title: str) -> tuple[str, str]:
     if re.search(r"\.jobs\.personio\.(com|de)$", host):    # "Vision Intern | Jobs at Org A"
         name, _, org = title.partition(" | Jobs at")
         return org.strip() or _slug_name(host.split(".")[0]), name
+    if host == "www.ycombinator.com" and " at " in title:  # "Vision Intern at Org A | Y Combinator"
+        name, _, org = title.removesuffix(" | Y Combinator").rpartition(" at ")
+        return org, name
     return "", title
 
 

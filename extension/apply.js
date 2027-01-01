@@ -2,7 +2,7 @@
 // letter and opens the form filled in. The owner checks it and presses Submit. "Not interested": the job is never shown again. Nothing is sent to the app before the
 // click except the page's address (to show "applied" on a job she already did).
 (() => {
-  const JOB = /greenhouse\.io\/[^/]+\/jobs\/\d+|ashbyhq\.com\/[^/]+\/[0-9a-f-]{36}|lever\.co\/[^/]+\/[0-9a-f-]{36}|myworkday(jobs|site)\.com\/.*\/job\/|amazon\.jobs\/.*\/jobs\/\d+|\.jobs\.personio\.(com|de)\/job\/\d+|jobs\.smartrecruiters\.com\/[^/]+\/\d+/i;
+  const JOB = /greenhouse\.io\/[^/]+\/jobs\/\d+|ashbyhq\.com\/[^/]+\/[0-9a-f-]{36}|lever\.co\/[^/]+\/[0-9a-f-]{36}|myworkday(jobs|site)\.com\/.*\/job\/|amazon\.jobs\/.*\/jobs\/\d+|\.jobs\.personio\.(com|de)\/job\/\d+|jobs\.smartrecruiters\.com\/[^/]+\/\d+|ycombinator\.com\/companies\/[^/]+\/jobs\/\w+/i;
   // On Workday, Lever, Amazon and Personio the form itself belongs to content.js, with its own panel.
   const formPage = () => /\/(apply|application)(\/|$)/i.test(location.pathname) && !/greenhouse\.io|ashbyhq\.com/.test(location.hostname);
   const send = m => chrome.runtime.sendMessage({...m, at: location.href});

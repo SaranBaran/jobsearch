@@ -23,6 +23,12 @@ def works_on(url: str | None) -> bool:
     return bool(_site(url or ""))
 
 
+def by_hand(url: str | None) -> str | None:
+    """A site where the Apply button makes the CV and letter but the owner fills in the form: it is behind a login."""
+    host = (urlparse(url or "").hostname or "").lower()
+    return "Y Combinator" if host in ("ycombinator.com", "www.ycombinator.com") else None
+
+
 def same_job(stored: str | None, page: str) -> bool:
     """Is the open page this job's application? Same site, and the posting's own id is a part of the page's path."""
     if not stored or _site(stored) is None or _site(stored) != _site(page):

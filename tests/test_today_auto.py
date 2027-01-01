@@ -116,6 +116,17 @@ class Auto(WebBase):
     def ext(self, c, path, url, **body):
         return c.post(f"/ext/{path}", json={"url": url, **body}, headers={"origin": extension.ORIGIN}).json()
 
+    def test_apply_on_a_site_with_a_login_makes_the_letter_and_says_what_is_next(self):
+        url = "https://www.ycombinator.com/companies/org-z/jobs/47AbCdE-robot-intern"
+        new = scout_fetch.Posting(org="Org Z", title="Robot Intern", location="Berlin", text="Build robots.", url=url, source="page")
+        c = self.make_client()
+        with mock.patch.object(scout_fetch, "fetch_posting", return_value=new):
+            self.assertEqual(self.ext(c, "apply", url)["state"], "working")
+            self.finish_threads()
+        r = self.ext(c, "job", url)
+        self.assertEqual((r["state"], r.get("form"), r.get("button"), self.opened, self.tabs), ("ready", None, None, [], []))
+        self.assertIn("sign in", r["text"])
+
     def test_not_interested_on_a_posting(self):
         item, oid = self.job()
         url = "https://jobs.smartrecruiters.com/OrgA/7440001"

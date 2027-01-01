@@ -1460,6 +1460,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..agents import extension
         if r["made"] == "ready" and extension.works_on(r["url"]):
             return {"state": "ready", "text": "CV and letter are ready. The extension fills in the form, you press Submit.", "button": "Open the form", "form": True, "no": True}
+        if r["made"] == "ready" and (site := extension.by_hand(r["url"])):
+            return {"state": "ready", "no": True, "text": f"CV and letter are ready on Today, with your answers to copy. {site} wants you to sign in, so fill in "
+                    "this form yourself: press Apply on this page. Then press \u201cI applied on their site\u201d on Today."}
         if now and now["text"]:
             return {"state": "stopped", "text": now["text"], "button": "Apply", "no": True}
         if r["made"] == "making":
@@ -1592,7 +1595,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         stop = lambda text: {"state": "stopped", "text": text, "button": "Apply", "no": True}
         r = _find_job(c, url)
         if not r:
-            if not (scout_fetch.detect_ats(url) or extension.works_on(url)):
+            if not (scout_fetch.detect_ats(url) or extension.works_on(url) or extension.by_hand(url)):
                 return stop("The app doesn't know this job site.")
             try:
                 p = scout_fetch.fetch_posting(re.sub(r"/(application|apply)/?$", "", url.split("?")[0]) if not re.search(r"gh_jid=", url) else url,

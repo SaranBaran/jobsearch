@@ -116,7 +116,7 @@ MONTHS = {m for m in ("January February March April May June July August Septemb
 COMMON = {"I", "Dear", "Hi", "Hello", "Best", "Warm", "Sincerely", "Thank", "Thanks", "Dr", "Prof", "Mr", "Ms",
           "Mrs", "Mx", "Professor", "As", "My", "Your", "We", "Our", "The", "A", "An", "In", "On", "At", "It",
           "This", "That", "These", "Those", "If", "When", "While", "And", "But", "Or", "So", "Re", "Subject",
-          "To", "From", "For", "With", "By", "Of", "Present", "Team", "Hiring", "Committee"}
+          "To", "From", "For", "With", "By", "Of", "Present", "Team", "Hiring", "Committee", "What"}
 URL_OR_EMAIL = re.compile(r"(https?://\S+|www\.\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)")
 WORD = re.compile(r"[^\W\d_][\w’'-]*")
 NUMBER = re.compile(r"\d[\d,.]*")
