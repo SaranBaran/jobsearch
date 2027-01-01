@@ -214,6 +214,17 @@ def years_required(text: str) -> str | None:
     return None
 
 
+def never_apply(p: dict, profile: dict) -> str | None:
+    """Why this is a job the owner never wants to apply to (profile "never_apply": company names, and phrases in the
+    posting), else None. Where she may work makes no difference here."""
+    never = profile.get("never_apply") or {}
+    if org := hits(p.get("org") or "", never.get("orgs") or []):
+        return f"On your never-apply list: {org[0]}"
+    text = f"{p.get('title') or ''}\n{p.get('text') or ''}"
+    ph = next((x for x in hits(text, never.get("phrases") or []) if not _negated(text, x)), None)
+    return f"On your never-apply list: {_sentence(text, ph)}" if ph else None
+
+
 def screen(p: dict, lst: str, profile: dict, cfg: dict) -> tuple[str, str, list[str]]:
     """('ok' | 'check' | 'skip', the sentence that caused it, notes) for one list."""
     geo = cfg.get("geo") or {}
@@ -226,6 +237,8 @@ def screen(p: dict, lst: str, profile: dict, cfg: dict) -> tuple[str, str, list[
     found: list[tuple[str, str]] = []          # (result, why)
     notes: list[str] = []
 
+    if why := never_apply(p, profile):
+        return "skip", why, []
     if p.get("hires_international") == "no":
         found.append(("skip", "org does not hire internationally (tracker)"))
     if p.get("list_unclear"):

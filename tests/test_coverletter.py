@@ -239,6 +239,14 @@ class Cover(unittest.TestCase):
         self.assertNotIn("web store", tell("Office manager, some robotics."))       # one word is not a topic
         self.assertNotIn("web store", self.auto_why(self.REPLY, "Robotics and rendering", org="Org A", stories_path=stories.with_name("none")))
 
+    def test_a_game_job_gets_the_game_stories_not_the_graphics_ones(self):
+        self.story("approved")
+        stories = Path(self.tmp.name) / "why.yaml"
+        stories.write_text(yaml.safe_dump({"graphics": [{"fact": "lab-story"}], "games": [{"lead": "In game jams, I", "fact": "shop-1"}]}))
+        tell = lambda job: self.auto_why(self.REPLY, job, org="Org A", stories_path=stories)
+        self.assertIn("In game jams, I built a web store in React.", tell("Junior game developer: Unity and C#, mobile games."))
+        self.assertIn("find the parts", tell("Robotics simulation and rendering in C++, some Unity."))
+
     def test_a_broken_why_stories_file_is_named(self):
         stories = Path(self.tmp.name) / "why.yaml"
         for bad in ("graphics: [", "graphics:\n  - {lead: x}", "graphics:\n  - lab-story", "- a"):

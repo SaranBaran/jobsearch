@@ -112,7 +112,7 @@ def make(conn, opp_id: int, *, why: str | None, why_source: str | None, fetcher=
 
 def _make(conn, opp_id: int, *, why, why_source, fetcher, makers, keep_cv) -> Result:
     m = {"cv": _make_cv, "cover": _make_cover, "review": _review, **(makers or {})}
-    opp = conn.execute("SELECT o.*, g.name AS org_name FROM opportunities o "
+    opp = conn.execute("SELECT o.*, g.name AS org_name, g.letter_name FROM opportunities o "
                        "LEFT JOIN organizations g ON g.id = o.org_id WHERE o.id = ?", (opp_id,)).fetchone()
     if opp is None:
         return Result("", None, None, "failed", [f"There is no saved job with id {opp_id}."])
@@ -135,7 +135,7 @@ def _make(conn, opp_id: int, *, why, why_source, fetcher, makers, keep_cv) -> Re
         except CVTooLong as e:             # keep the file; the letter and review still run
             cv = e.path
             extra = [f"CV is {e.pages} pages: edit the plan ({e.plan}) and remake."]
-        cover = m["cover"](job_text=text, name=name, org=opp["org_name"] or "", position=opp["title"] or "",
+        cover = m["cover"](job_text=text, name=name, org=opp["letter_name"] or opp["org_name"] or "", position=opp["title"] or "",
                            why=why, why_source=why_source, laidlaw=laidlaw, conn=conn)
         reports = m["review"](conn=conn, name=name, cv=cv, cover=cover)
     except (tailor.TailorError, coverletter.CoverError, facts.FactBankError, reviewer.ReviewError,

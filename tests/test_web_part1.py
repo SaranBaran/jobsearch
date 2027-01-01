@@ -97,6 +97,29 @@ class TodayJobs(WebBase):
             self.assertEqual(r.headers["location"], "/today#step-3")
         self.assertEqual(self.started, [self.item])
 
+    def test_a_corrected_company_name_makes_its_open_letters_again(self):
+        c = self.client_with(self.runner())
+        name = self.conn.execute("SELECT name FROM organizations WHERE id = ?", (self.org_a,)).fetchone()[0]
+        change = lambda new: c.post(f"/today/job/{self.item}/letter-company", data={"name": new})
+        row = lambda: self.conn.execute("SELECT status, why, why_source FROM rundown_items WHERE id = ?", (self.item,)).fetchone()
+        c.post(f"/today/job/{self.item}/approve", data={"why": f"At {name}, I would build. Not {name}x."})
+        self.assertIn("Company name in the letter: " + name, c.get("/today").text)
+        change(f" {name}   Labs ")
+        self.assertEqual(tuple(row()), ("ready", f"At {name} Labs, I would build. Not {name}x.", "typed"))
+        self.assertEqual(self.started, [self.item] * 2)
+        self.assertIn(f"Company name in the letter: {name} Labs", c.get("/today").text)
+        change(f"{name} Labs")                                     # the same again: nothing to do
+        self.assertEqual(len(self.started), 2)
+        self.conn.execute("UPDATE rundown_items SET why = 'I like it' WHERE id = ?", (self.item,))
+        self.conn.commit()
+        change("")                                                  # back to the saved name, also when the Why does not name it
+        self.assertEqual(len(self.started), 3)
+        self.assertEqual(tuple(self.conn.execute("SELECT name, letter_name FROM organizations WHERE id = ?", (self.org_a,)).fetchone()), (name, None))
+        self.conn.execute("UPDATE rundown_items SET status = 'making' WHERE id = ?", (self.item,))
+        self.conn.commit()
+        self.assertIn("being+made+right+now", change("Other").headers["location"])
+        self.assertIsNone(self.conn.execute("SELECT letter_name FROM organizations WHERE id = ?", (self.org_a,)).fetchone()[0])
+
     def test_web_approve_to_ready(self):
         c = self.client_with(self.runner())
         body = c.get("/today").text

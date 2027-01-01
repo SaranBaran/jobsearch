@@ -202,6 +202,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             return sync_page(request, str(e) or type(e).__name__)
         c = conn()
         try:                        # CVs the other computer had not finished
+            db.migrate(c)           # its database can be from before this computer's code
             left = [r["id"] for r in c.execute("SELECT id FROM rundown_items WHERE status = 'making' ORDER BY started_at")]
         finally:
             c.close()
@@ -946,9 +947,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _jobs_back(msg: str = "", next_href: str = "", next_label: str = ""):
         return _go("/today", "step-3", msg, next_href, next_label)
 
-    def _start(c, item_id: int, why: str, why_source: str | None, only_new: bool = False):
+    def _start(c, item_id: int, why: str, why_source: str | None, only_new: bool = False, remake: bool = False):
         """approve() is the only gate: the runner starts only when it moved the row to 'making'."""
-        if rundown.approve(c, item_id, why, why_source, datetime.now(), only_new=only_new):
+        if rundown.approve(c, item_id, why, why_source, datetime.now(), only_new=only_new, remake=remake):
             if form_state.get(item_id, {}).get("busy") or form_state.get(item_id, {}).get("open"):
                 outdated.add(item_id)
                 form_state[item_id] = {"error": OLD_LETTER}
@@ -972,6 +973,40 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c.close()
         return _jobs_back("Saved: your Why goes into the letter being made now." if making and not same else "")
 
+    @app.post("/today/job/{item_id}/letter-company")
+    def job_letter_company(item_id: int, name: str = Form("")):
+        """She corrects the company's name as letters write it (empty = the saved name again). Every open letter to that
+        company is made again, and the name changes in their Whys too; the Reviewer checks them as always."""
+        here, name = f"job-{item_id}", " ".join(name.split())[:120]
+        c = conn()
+        try:
+            g = c.execute("SELECT g.id, g.name, COALESCE(g.letter_name, g.name) AS now FROM rundown_items i "
+                          "JOIN opportunities o ON o.id = i.opportunity_id JOIN organizations g ON g.id = o.org_id WHERE i.id = ?",
+                          (item_id,)).fetchone()
+            new = name or (g["name"] if g else "")
+            if not g or new == g["now"]:
+                return _go("/today", here)
+            rows = c.execute("SELECT i.id, i.status, i.why, i.why_source FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
+                             "WHERE o.org_id = ? AND i.status IN ('shown', 'making', 'failed', 'ready', 'needs_you')", (g["id"],)).fetchall()
+            if any(r["status"] == "making" for r in rows):
+                return _go("/today", here, f"Not changed yet: a letter to {g['now']} is being made right now. Try again in a minute.")
+            c.execute("UPDATE organizations SET letter_name = ? WHERE id = ?", (None if new == g["name"] else new, g["id"]))
+            # The new name first: "Org" -> "Org Labs" must not turn an "Org Labs" into "Org Labs Labs".
+            old = re.compile(rf"(?<!\w)(?:{re.escape(new)}|{re.escape(g['now'])})(?!\w)")
+            whys = {r["id"]: old.sub(lambda _: new, r["why"] or "") for r in rows}
+            again = [r for r in rows if r["status"] in ("ready", "needs_you") and whys[r["id"]]]
+            for r in rows:
+                if r not in again and whys[r["id"]] != (r["why"] or ""):
+                    c.execute("UPDATE rundown_items SET why = ? WHERE id = ?", (whys[r["id"]], r["id"]))
+            c.commit()
+            for r in again:
+                _start(c, r["id"], whys[r["id"]], r["why_source"], remake=True)
+        finally:
+            c.close()
+        n = len(again)
+        return _go("/today", here, f"Letters to this company now say {new}." + (
+            f" Making {n} letter{'' if n == 1 else 's'} again, about 30 seconds each." if n else ""))
+
     model_lock = threading.Lock()       # one posting at a time: the local model is slow enough already
 
     picked: dict = {}       # rundown item -> [posting text, the model's reply, wordings shown]: a second click needs no model
@@ -986,7 +1021,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         from ..agents import coverletter, tailor
         from ..facts import FactBankError
         from ..config import ROOT, settings
-        r = c.execute("SELECT i.status, i.why, i.why_source, o.id, o.title, o.url, o.posting_text, g.name AS org "
+        r = c.execute("SELECT i.status, i.why, i.why_source, o.id, o.title, o.url, o.posting_text, COALESCE(g.letter_name, g.name) AS org "
                       "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
                       "LEFT JOIN organizations g ON g.id = o.org_id WHERE i.id = ?", (item_id,)).fetchone()
         if not r or r["status"] not in ("shown", "failed", "needs_you"):

@@ -50,6 +50,7 @@ class Item:
     why: str | None = None          # the Why box text (typed or Auto-filled)
     why_source: str | None = None   # 'typed' | 'llm' | None
     first: bool = False             # a company she put first (boards.first)
+    letter_org: str = ""            # the company's name as letters write it
 
 
 def settings_from(profile: dict) -> dict:
@@ -292,13 +293,15 @@ def warnings_for(conn: sqlite3.Connection, it: Item, profile: dict, cfg: dict) -
     """Why she may not be able to apply to this row's job (read from the stored posting)."""
     r = conn.execute("SELECT title, posting_text, location FROM opportunities WHERE id = ?",
                      (it.opportunity_id,)).fetchone()
+    if why := scout.never_apply({"org": it.org, "title": r["title"], "text": r["posting_text"]}, profile):
+        return [why]
     if not (r["posting_text"] or "").strip():
         return ["The app has not read this posting, so check who can apply"]
     return eligible.warnings({"title": r["title"], "text": r["posting_text"], "location": r["location"]},
                              it.list, profile, cfg)
 
 
-_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org, "
+_SELECT = ("SELECT i.*, o.status AS opp_status, o.org_id, o.title, o.location, o.url, o.deadline, o.track, g.name AS org, g.letter_name, "
            "EXISTS (SELECT 1 FROM boards b WHERE b.org_id = o.org_id AND b.first = 1) AS first "
            "FROM rundown_items i JOIN opportunities o ON o.id = i.opportunity_id "
            "LEFT JOIN organizations g ON g.id = o.org_id ")
@@ -310,7 +313,8 @@ def _item(r: sqlite3.Row, day: date) -> Item:
                 deadline=r["deadline"], due_days=_due_days(r["deadline"], day),
                 why_fit=r["why_fit"] or track_label(r["track"]),      # rows from before 013 have no stored line
                 packet_name=r["packet_name"], error=r["error"], first_shown=r["first_shown"],
-                why=r["why"], why_source=r["why_source"], first=bool(r["first"]))
+                why=r["why"], why_source=r["why_source"], first=bool(r["first"]),
+                letter_org=r["letter_name"] or r["org"] or "")
 
 
 def _stale(r: sqlite3.Row, day: date) -> bool:
@@ -383,17 +387,18 @@ def add(conn: sqlite3.Connection, opp_id: int, day: date) -> int:
 
 
 def approve(conn: sqlite3.Connection, item_id: int, why: str, why_source: str | None, now: datetime,
-            only_new: bool = False) -> bool:
+            only_new: bool = False, remake: bool = False) -> bool:
     """shown/failed/needs_you -> making (needs_you = "Remake" with a new why), and ready when the why changed or the last
     change failed. Else False, so a double click or a reload re-post does nothing (the caller starts the background
     packet only when this returns True). One UPDATE, so it is atomic. only_new: the app's own start, for a 'shown' row only.
+    remake: also a ready row whose why is the same (the company's name in the letter changed).
     A ready row keeps its packet_name while 'making': only its letter is made again, and it can go back (finish).
     A why typed while the row is 'making' is stored; finish() then says the packet was made with an old one."""
     allowed = "status = 'shown'" if only_new else ("(status IN ('shown', 'failed', 'needs_you') OR (status = 'ready' AND "
-                                                   "(COALESCE(why, '') != :why OR error IS NOT NULL)))")
+                                                   "(COALESCE(why, '') != :why OR error IS NOT NULL OR :remake)))")
     cur = conn.execute("UPDATE rundown_items SET packet_name = CASE status WHEN 'ready' THEN packet_name END, status = 'making', "
                        f"why = :why, why_source = :src, started_at = :now, error = NULL WHERE id = :id AND {allowed}",
-                       {"why": why, "src": why_source, "now": now.isoformat(timespec="seconds"), "id": item_id})
+                       {"why": why, "src": why_source, "now": now.isoformat(timespec="seconds"), "id": item_id, "remake": remake})
     if not cur.rowcount and not only_new:
         conn.execute("UPDATE rundown_items SET why = ?, why_source = ? WHERE id = ? AND status = 'making' AND COALESCE(why, '') != ?",
                      (why, why_source, item_id, why))

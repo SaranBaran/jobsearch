@@ -85,6 +85,13 @@ class PacketTest(unittest.TestCase):
             r = self.run_make(oid, keep_cv=True, makers={**self.makers(), "cover": broken})
         self.assertEqual((r.verdict, letter.read_text()), ("failed", "old"))
 
+    def test_the_letter_uses_the_corrected_company_name_and_the_files_keep_theirs(self):
+        oid = self.opp()
+        before = self.run_make(oid).name
+        self.conn.execute("UPDATE organizations SET letter_name = 'Lab X'")
+        r = self.run_make(oid)
+        self.assertEqual(([c[1]["org"] for c in self.calls if c[0] == "cover"], r.name), (["Lab X / ETH", "Lab X"], before))
+
     def test_one_needs_you_is_needs_you(self):
         self.reports = [report("pass"), report("needs_you", "Unknown number 40%", "Name not in facts")]
         r = self.run_make(self.opp())

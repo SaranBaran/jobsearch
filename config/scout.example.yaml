@@ -37,3 +37,5 @@ rundown:
   target_share: {summer: 0.5, long: 0.4}
   min_fit: 0.3
   deadline_days: 14
+# Jobs never to pick or apply to: company names, and phrases in the posting.
+# never_apply: {orgs: ["Example Corp"], phrases: ["tobacco company"]}

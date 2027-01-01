@@ -169,6 +169,7 @@ def _story(block: Block, text: dict[str, str]) -> str:
 # "Your proudest project": the owner's own project texts (facts "project-story-<kind>"); most job words wins, ties: first.
 _PROJECT_KINDS = {
     "learning": ["machine learning", "deep learning", "language model", "llm", "nlp", "ai safety", "security", "neural", "reinforcement"],
+    "games": ["game", "gameplay", "game design", "game develop", "game studio", "mobile game", "unity", "unreal", "godot"],
     "graphics": ["graphics", "rendering", "3d", "computer vision", "perception", "robot", "simulation", "geometry", "game", "opengl", "c++"],
     "rights": ["human rights", "humanitarian", "osint", "open source investigation", "war crimes", "forensic", "torture", "refugee",
                "investigative", "international law", "armed conflict"],
@@ -366,7 +367,8 @@ def make(job_text: str, out_path: Path, *, org: str, position: str, why: str | N
 
     # Work authorization is checked per employer, never assumed (hard rule 6).
     if conn is not None:
-        row = conn.execute("SELECT id FROM organizations WHERE lower(name)=lower(?)", (org.strip(),)).fetchone()
+        row = conn.execute("SELECT id FROM organizations WHERE lower(name) = lower(?1) OR lower(letter_name) = lower(?1) "
+                           "ORDER BY lower(name) = lower(?1) DESC", (org.strip(),)).fetchone()
         if row:
             res.warnings = tracker.can_contact(conn, row["id"]).warnings
         else:

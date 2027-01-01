@@ -43,5 +43,19 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("example", out.getvalue().lower())
 
 
+class NeverApply(unittest.TestCase):
+    PROFILE = {"never_apply": {"orgs": ["Example Arms"], "phrases": ["defense contractor"]}}
+
+    def test_a_company_or_a_phrase_on_the_list_is_skipped_wherever_she_may_work(self):
+        from jobsearch.agents import scout
+        why = lambda **p: scout.screen(p, "summer", self.PROFILE, {})[:2]
+        self.assertEqual(why(org="Example Arms Inc", title="Intern"), ("skip", "On your never-apply list: Example Arms"))
+        self.assertEqual(why(org="Org A", title="Intern", text="Hi. We are a defense contractor. Join."),
+                         ("skip", "On your never-apply list: We are a defense contractor."))
+        for text in ("Compensation for paid military service", "We are not a defense contractor."):
+            self.assertEqual(why(org="Org A", title="Intern", text=text)[0], "ok", text)
+        self.assertIsNone(scout.never_apply({"org": "Example Arms"}, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

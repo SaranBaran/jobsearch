@@ -213,6 +213,9 @@
   {% if it.status == 'ready' %}<details><summary>Your Why{{ ' (the app wrote it: read it before you submit)' if it.why_source == 'llm' }}</summary>
     <form method="post" action="/today/job/{{ it.id }}/approve"><textarea name="why">{{ it.why or '' }}</textarea>
       <button>Save my change</button> <span class="muted">makes the letter again, about 30 seconds</span></form></details>{% endif %}
+  <details><summary>Company name in the letter: {{ it.letter_org }}</summary>
+    <form method="post" action="/today/job/{{ it.id }}/letter-company"><input name="name" value="{{ it.letter_org }}" maxlength="120" aria-label="Company name in the letter">
+      <button>Change it</button> <span class="muted">makes your open letters to this company again, about 30 seconds each</span></form></details>
   <div><a href="/today/job/{{ it.id }}/copy">Answers to copy</a>{% if can_extend(it.url) %} · <a href="{{ it.url }}" target="_blank" rel="noopener">Open the form</a> <span class="muted">the Chrome extension fills it in, you check it and press Submit</span>{% elif not can_fill(it.url) %} <span class="muted">the app can't fill in this site: keep them next to the form</span>{% endif %}</div>
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
