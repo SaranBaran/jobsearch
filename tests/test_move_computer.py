@@ -6,6 +6,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 from jobsearch import config, keys
 from scripts import pack_windows, restore_data
@@ -59,6 +60,9 @@ class Move(unittest.TestCase):
         with mock.patch.object(keys, "WINDOWS", True), mock.patch.object(keys, "_win_read", return_value="k") as r:
             self.assertEqual(keys.read("s", "a"), "k")
         r.assert_called_once_with("s:a")
+
+    def test_time_zones_are_known(self):
+        self.assertEqual(str(ZoneInfo("Europe/Berlin")), "Europe/Berlin")     # Windows needs the tzdata package
 
     @unittest.skipUnless(keys.WINDOWS, "Windows only")
     def test_windows_password_store(self):

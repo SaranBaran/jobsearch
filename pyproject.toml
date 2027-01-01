@@ -19,6 +19,7 @@ dependencies = [
   "python-docx",
   "openpyxl",
   "pyyaml",
+  "tzdata; sys_platform == 'win32'",      # time zones, which Windows lacks (approved 2027-01-01)
   "playwright",      # fills application forms in the installed Chrome (approved 2026-12-30)
 ]
 
