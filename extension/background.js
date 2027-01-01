@@ -11,7 +11,9 @@ async function ask(path, body) {
 chrome.runtime.onMessage.addListener((m, sender, send) => {
   (async () => {
     // The page's address comes from Chrome, not from the message.
-    const url = sender.url;
+    let url = sender.url;
+    const form = /^(https:\/\/jobs\.smartrecruiters\.com\/)oneclick-ui\/company\/([^/]+)\//.exec(url);
+    if (form && /^\d+$/.test(m.posting || "")) url = `${form[1]}${form[2]}/${m.posting}/apply`;       // see content.js
     if (m.type === "version") {                    // did the files on this computer change since Chrome loaded them?
       const v = (await (await ask("version", {})).json()).version;
       return {update: v !== chrome.runtime.getManifest().version ? v : null};

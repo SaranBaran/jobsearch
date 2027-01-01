@@ -1,5 +1,5 @@
 """The app's side of the Chrome extension (folder extension/): it fills in forms the app does not open itself (Workday,
-Lever, Amazon, Personio), in the owner's own Chrome, while the owner signs in, checks and presses Submit.
+Lever, Amazon, Personio, SmartRecruiters), in the owner's own Chrome, while the owner signs in, checks and presses Submit.
 
 The extension sends the questions it sees; every answer is decided here, with the same rules as formfill (rule 1: only
 approved answers, no guessing). The extension never gets the whole list of answers, only those a page asks for."""
@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlparse
 from . import formfill as ff, formrules
 
 ORIGIN = "chrome-extension://aeceolgkmoighjmggbcmfgejlainnffa"      # set by "key" in extension/manifest.json
-SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co", "jobs.personio.com", "jobs.personio.de")
+SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co", "jobs.personio.com", "jobs.personio.de", "jobs.smartrecruiters.com")
 
 
 def _site(url: str) -> str | None:

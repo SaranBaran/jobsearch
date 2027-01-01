@@ -1,15 +1,35 @@
 // Fills in the questions on this page of a job application. It presses Next only when nothing required is left, after a
 // countdown the owner can stop. It never presses Submit, never signs in, and never changes a box that already holds something. What it cannot answer gets an orange line.
 (() => {
-  const applying = () => /\/(apply|application)(\/|$)/i.test(location.pathname);
+  const SMART = location.hostname === "jobs.smartrecruiters.com";        // its boxes are inside shadow roots
+  const applying = () => (SMART ? /^\/oneclick-ui\// : /\/(apply|application)(\/|$)/i).test(location.pathname);
+  // document.querySelectorAll, closest and activeElement that also see into shadow roots.
+  function all(selector, root = document) {
+    if (!SMART) return [...root.querySelectorAll(selector)];
+    const out = [];
+    for (const e of root.querySelectorAll("*")) { if (e.matches(selector)) out.push(e); if (e.shadowRoot) out.push(...all(selector, e.shadowRoot)); }
+    return out;
+  }
+  function above(el, selector) {
+    for (let e = el; e; e = e.getRootNode().host) { const hit = e.closest(selector); if (hit) return hit; }
+    return null;
+  }
+  function active() {
+    let e = document.activeElement;
+    while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+    return e;
+  }
   const text = e => (e ? e.innerText || e.textContent || "" : "").replace(/\s+/g, " ").trim();
   const shown = e => e.getClientRects().length > 0;
   const wait = ms => new Promise(r => setTimeout(r, ms));
-  const BOX = "[data-automation-id^='formField-'], .application-question, fieldset, [role=group][aria-labelledby], .form-group, .field, [class*=DynamicForm_fieldWrapper], [class*=DynamicForm_halfWidth]";     // (the last two: Personio)
+  const BOX = "[data-automation-id^='formField-'], .application-question, fieldset, [role=group][aria-labelledby], .form-group, .field, [class*=DynamicForm_fieldWrapper], [class*=DynamicForm_halfWidth], spl-input, spl-textarea, [data-test=resume-upload]";     // (DynamicForm: Personio, the last three: SmartRecruiters)
   // Boxes where you type and then choose from a list: typed text alone counts for nothing there.
   const SEARCH = "[role=combobox], [aria-autocomplete=list], [data-automation-id=searchBox], [data-automation-id=multiSelectContainer] input, #location-input";
   // Personio's own boxes whose label alone does not say what is asked ("First", "Last", "Available from").
   const PERSONIO = {"field-first_name": "First name*", "field-last_name": "Last name*", "field-available_from": "Availability to start*"};
+  // SmartRecruiters' own boxes, by id: the labels are in the language of the posting.
+  const SMARTS = {"first-name-input": "First name*", "last-name-input": "Last name*", "email-input": "Email*", "confirm-email-input": "Email*",
+                  "linkedin-input": "LinkedIn", "website-input": "Website", "hiring-manager-message-input": "Why do you want to join us?"};
   const NOT_CHOSEN = /^(select( one|\.\.\.| \.\.\.|…)?|choose.*|please select.*|--.*)?$/i;
   const seen = new WeakSet();                      // each question is tried once; after that it is hers
   const NEXT = /^(next|continue|save (and|&) continue)$/i;       // the whole text of the button, nothing else
@@ -20,6 +40,10 @@
   const byIds = ids => (ids || "").split(/\s+/).map(i => text(document.getElementById(i))).filter(Boolean).join(" ");
   function question(el, box, group) {
     if (/\.jobs\.personio\.(com|de)$/.test(location.hostname) && PERSONIO[el.id]) return PERSONIO[el.id];
+    if (SMART) {
+      const known = SMARTS[el.id] || (el.type === "file" && "CV*") || (el.type === "tel" && "Phone*") || (above(el, "[data-test=location-autocomplete]") && "Location*");
+      if (known) return known;
+    }
     const own = box && box.querySelector("legend, .application-label");
     if (own && text(own)) return text(own);
     if (box && box.matches("[aria-labelledby]")) return byIds(box.getAttribute("aria-labelledby"));
@@ -31,9 +55,11 @@
   // The questions on the page that were not tried yet: [{el, box, kind, label, ...}].
   function scan() {
     const out = [], groups = new Map();
-    for (const el of document.querySelectorAll("input, textarea, select, button[aria-haspopup=listbox]")) {
+    for (const el of all("input, textarea, select, button[aria-haspopup=listbox]")) {
       if (seen.has(el) || el.disabled || el.readOnly || el.closest("#jobsearch-panel")) continue;
-      const type = el.type, box = el.closest(BOX);
+      const type = el.type, box = above(el, BOX);
+      // Not the box that reads a CV to fill in the form, nor the photo, nor the country list next to the phone number.
+      if (SMART && (type === "file" ? !above(el, "[data-test=resume-upload]") : el.tagName === "BUTTON" && above(el, "spl-phone-field"))) continue;
       if (["hidden", "submit", "button", "password", "search", "reset", "image"].includes(type) && el.tagName !== "BUTTON") continue;
       if (type === "file" ? !(box && shown(box)) : !shown(el) && !(["radio", "checkbox"].includes(type) && box && shown(box))) continue;
       if (/^dateSection(Day|Year)/.test(el.dataset.automationId || "") && box && box.querySelector("[data-automation-id^=dateSectionMonth]")) { seen.add(el); continue; }      // filled with the month
@@ -47,6 +73,7 @@
       const f = {el, box: box || el.parentElement, label: question(el, box, false), max: el.maxLength > 0 ? el.maxLength : 0, tel: type === "tel", number: type === "number"};
       f.kind = type === "file" ? "file" : el.tagName === "SELECT" || el.tagName === "BUTTON" ? "menu" : el.tagName === "TEXTAREA" ? "long"
         : /^dateSection/.test(el.dataset.automationId || "") ? "date" : el.matches(SEARCH) ? "search" : "text";
+      f.check = SMART && f.tel;                    // the country next to the number may be wrong: she looks at it
       if (el.tagName === "SELECT") f.options = [...el.options].map(text);
       const hint = f.box && f.box.querySelector("[id$=-description], .description");
       f.hint = text(hint);
@@ -84,7 +111,14 @@
     el.blur();
   }
 
-  const send = m => chrome.runtime.sendMessage(m);
+  // A SmartRecruiters form has a code in its address, not the posting's number. The posting's own page has both: note them there.
+  const code = address => (/\/oneclick-ui\/company\/[^/]+\/publication\/([0-9a-f-]{36})/i.exec(address) || [])[1];
+  if (SMART && /^\/[^/]+\/\d+/.test(location.pathname)) {
+    const codes = new Set([...document.querySelectorAll("a[href*='/oneclick-ui/']")].map(a => code(a.href)).filter(Boolean));
+    if (codes.size === 1) localStorage.setItem("jobsearch-" + [...codes][0], location.pathname.split("/")[2].match(/^\d+/)[0]);
+  }
+  const posting = () => SMART && code(location.pathname) ? localStorage.getItem("jobsearch-" + code(location.pathname)) || "" : "";
+  const send = m => chrome.runtime.sendMessage({...m, posting: posting()});
   const ask = async fields => {
     const r = await send({type: "answers", text: (document.body.innerText || "").slice(0, 200000),
       fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, required: required(f), tel: !!f.tel, number: !!f.number, searched: !!f.searched, options: f.options}))});
@@ -95,7 +129,7 @@
   async function menu(f) {                         // a menu made of a button: its options exist only while it is open
     f.el.click();
     let offered = [];
-    for (let i = 0; i < 20 && !offered.length; i++) { await wait(100); offered = [...document.querySelectorAll("[role=option]")].filter(shown); }
+    for (let i = 0; i < 20 && !offered.length; i++) { await wait(100); offered = all("[role=option]").filter(shown); }
     f.options = offered.map(text);
     const a = offered.length ? (await ask([f])).answers[0] : null;
     if (a && a.pick) offered[a.pick[0]].click();
@@ -119,7 +153,7 @@
       let a = null;
       for (let i = 0; i < 15 && !(a && a.pick) && !chosen(); i++) {        // the first list can still be the unfiltered one
         await wait(200);
-        const now = [...document.querySelectorAll("[role=option], .dropdown-results > div")].filter(shown);     // (the second: Lever)
+        const now = all("[role=option], .dropdown-results > div").filter(shown);     // (the second: Lever)
         if (!now.length) { if (picked) break; continue; }
         if (now.map(text).join() === offered.map(text).join()) continue;
         offered = now;
@@ -159,8 +193,8 @@
 
   // ---- her own answers: what she typed or changed is sent to the app when a page is finished, for the next form
   addEventListener("click", e => {
-    const b = e.target.closest && e.target.closest("button, input[type=submit], a[role=button]");
-    if (!b || !applying() || !/\b(next|continue|submit|save|review|apply|send)\b/i.test(text(b) || b.value || "")) return;
+    const b = e.target.closest && e.target.closest("button, input[type=submit], a[role=button], spl-button");
+    if (!b || !applying() || !/\b(next|continue|submit|save|review|apply|send|suivant|envoyer)\b/i.test(text(b) || b.value || "")) return;
     const mine = onPage.filter(f => f.el.isConnected && f.was !== undefined && value(f) && value(f) !== f.was);
     if (!mine.length) return;
     send({type: "typed", fields: mine.map(f => ({label: f.label, kind: f.kind, value: value(f)}))});
@@ -170,7 +204,7 @@
   // ---- she pressed Submit and the site says it arrived: the tracker says applied
   const SENT = "jobsearch-submitted";
   addEventListener("click", e => {
-    const b = e.isTrusted && applying() && e.target.closest && e.target.closest("button, input[type=submit], a[role=button]");
+    const b = e.isTrusted && applying() && e.target.closest && e.target.closest("button, input[type=submit], a[role=button], spl-button");
     if (b && /\bsubmit\b/i.test(text(b) || b.value || "")) sessionStorage.setItem(SENT, Date.now());
   }, true);
   setInterval(async () => {
@@ -271,16 +305,16 @@
       for (const f of fields) for (const e of f.all || [f.el]) seen.add(e);
       const put_in = [];
       for (const [i, f] of fields.entries()) {
-        if (holds(f) || f.el === document.activeElement) continue;                          // hers, or she is typing
+        if (holds(f) || f.el === active()) continue;                          // hers, or she is typing
         if (r.answers[i]) { try { await put(f, r.answers[i]); } catch (e) { /* one odd field must not stop the others */ } }
         put_in.push(f);
       }
       await wait(800);
       for (const f of put_in) {
-        if (f.sent || holds(f)) filled++;
+        if ((f.sent || holds(f)) && !f.check) filled++;
         else if (f.box) { left++; f.box.style.outline = "3px solid orange"; }
       }
-      for (const f of fields) f.was = f.el === document.activeElement ? "" : value(f);
+      for (const f of fields) f.was = f.el === active() ? "" : value(f);
       onPage.push(...fields);
       // Boxes the app is still writing an answer for: look at them again in a while.
       const later = (r.writing || []).map(i => fields[i]).filter(f => f && !holds(f));

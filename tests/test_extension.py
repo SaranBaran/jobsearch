@@ -224,6 +224,31 @@ PERSONIO = """<form><fieldset><div role="group" aria-labelledby="nl"><span id="n
 <button type="submit" onclick="window.sent=1; return false">Submit Application</button></fieldset></form>"""
 
 
+def _spl(tag, id_, label, control, extra=""):
+    return f'<{tag} id="{id_}" {extra}><template shadowrootmode="open"><label for="{id_}">{label}</label>{control}</template></{tag}>'
+
+
+def _box(id_, label, kind="text"):
+    return _spl("spl-input", id_, label, f'<input id="{id_}" type="{kind}">')
+
+
+# A SmartRecruiters form in French: every box is inside a shadow root, the place and the phone two levels deep.
+SMART_CODE = "00000000-aaaa-4bbb-8ccc-000000000001"
+SMART = "".join([
+    '<spl-dropzone data-test="apply-with-resume-container"><template shadowrootmode="open"><label>Choisissez un fichier</label><input id="auto" type="file"></template></spl-dropzone>',
+    _box("first-name-input", "Pr\u00e9nom*"), _box("last-name-input", "Nom*"), _box("email-input", "E-mail*", "email"), _box("confirm-email-input", "Confirmez votre e-mail*", "email"),
+    """<spl-autocomplete data-test="location-autocomplete"><template shadowrootmode="open"><spl-input id="c"><template shadowrootmode="open">
+<label for="c">Ville*</label><input id="c" role="combobox" oninput="const l = this.getRootNode().host.getRootNode().querySelector('div');
+l.innerHTML = this.value ? '<p role=option>Springfield, OH, United States</p><p role=option>Springfield, RI, United States</p>' : '';
+for (const o of l.children) o.onclick = () => { this.value = o.innerText; l.innerHTML = '' }"></template></spl-input><div></div></template></spl-autocomplete>""",
+    """<spl-phone-field><template shadowrootmode="open"><button role="combobox" aria-haspopup="listbox" aria-label="Code pays">+33</button>"""
+    + _box("t", "Num\u00e9ro de t\u00e9l\u00e9phone", "tel") + "</template></spl-phone-field>",
+    _box("facebook-input", "Facebook"),
+    '<div data-test="resume-upload-container"><spl-dropzone data-test="resume-upload"><template shadowrootmode="open"><label>Choisissez un fichier</label><input id="cv" type="file"></template></spl-dropzone></div>',
+    _spl("spl-textarea", "hiring-manager-message-input", "Qu'est-ce qui vous am\u00e8ne ?", '<textarea id="hiring-manager-message-input"></textarea>'),
+    '<spl-button onclick="window.nexts = 1"><template shadowrootmode="open"><button><slot></slot></button></template>Suivant</spl-button>'])
+
+
 class OnThePage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -314,6 +339,39 @@ class OnThePage(unittest.TestCase):
         self.assertEqual([a["which"] for a in self.asked if a["type"] == "file"], ["cv", "letter"])
         self.assertIn("orange", page.evaluate("document.querySelector('#odd').style.outline"))       # that box, not the whole form
         self.assertEqual(page.evaluate("[document.querySelector('fieldset').style.outline, window.sent || 0]"), ["", 0])
+
+    def test_smartrecruiters_page(self):
+        with mock.patch.dict(ANSWERS, last_name="Example", phone="+1 (000) 555-0100", city="Springfield", location="Springfield, RI, United States"):
+            page = self.open(SMART, f"https://jobs.smartrecruiters.com/oneclick-ui/company/OrgA/publication/{SMART_CODE}")
+            self.done(page)
+        # Playwright looks into shadow roots by itself.
+        self.assertEqual([page.input_value(s) for s in ("input#first-name-input", "input#last-name-input", "input#email-input", "input#confirm-email-input",
+                                                        "input#c", "input#t", "input#facebook-input", "textarea")],
+                         ["Alex", "Example", "alex@example.org", "alex@example.org", "Springfield, RI, United States", "+1 (000) 555-0100", "", "I like meshes."])
+        self.assertEqual([page.locator(s).evaluate("e => e.files.length") for s in ("#auto", "#cv")], [0, 1])
+        orange = page.locator("spl-input, spl-textarea, spl-dropzone").evaluate_all("all => all.filter(e => e.style.outline).map(e => e.id)")
+        self.assertEqual(orange, ["t", "facebook-input"])                       # the phone: she checks the country next to it
+        self.assertIsNone(page.evaluate("window.nexts || null"))
+
+    def test_smartrecruiters_form_knows_its_posting(self):
+        link = "https://jobs.smartrecruiters.com/oneclick-ui/company/OrgA/publication/" + SMART_CODE
+        page = self.open(f'<a href="{link}">Apply</a>', "https://jobs.smartrecruiters.com/orga/7440001-research-intern")
+        self.assertEqual(page.evaluate(f"localStorage.getItem('jobsearch-{SMART_CODE}')"), "7440001")
+        page = self.open(f'<a href="{link}">A</a><a href="{link[:-1]}2">B</a>', "https://jobs.smartrecruiters.com/orga/7440002")
+        self.assertEqual(page.evaluate("localStorage.length"), 0)               # two forms: which one is unknown
+
+    def test_smartrecruiters_address_for_the_app(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.evaluate("""() => { window.urls = []; window.fetch = async (a, o) => { urls.push(JSON.parse(o.body).url); return {ok: true, json: async () => ({})} };
+          window.chrome = {runtime: {onMessage: {addListener: f => { window.hear = f }}}} }""")
+        page.add_script_tag(content=(ROOT / "extension" / "background.js").read_text(encoding="utf-8"))
+        form = f"https://jobs.smartrecruiters.com/oneclick-ui/company/OrgA/publication/{SMART_CODE}"
+        urls = page.evaluate("""async form => { for (const [url, posting] of [[form, "7440001"], [form, ""], [form, "../x"], ["https://jobs.lever.co/a/1/apply", "7440001"]])
+          await new Promise(r => hear({type: "answers", posting}, {url}, r)); return urls }""", form)
+        self.assertEqual(urls, ["https://jobs.smartrecruiters.com/OrgA/7440001/apply", form, form, "https://jobs.lever.co/a/1/apply"])
+        job = "https://jobs.smartrecruiters.com/orga/7440001"
+        self.assertEqual([ext.same_job(job, u) for u in urls], [True, False, False, False])
 
     def test_a_newer_version_reloads_itself_once(self):
         self.newer = "9.9"
@@ -479,7 +537,7 @@ class ApplyButton(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("2.1", "612d5dc1c96e")
+    RELEASED = ("2.2", "7e2c3191760a")
 
     def test_every_change_has_a_new_version(self):
         import hashlib
