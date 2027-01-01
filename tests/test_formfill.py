@@ -570,5 +570,18 @@ class Fill(unittest.TestCase):
         self.assertNotIn(".submit(", src)
 
 
+class Learned(unittest.TestCase):
+    def test_answers_saved_and_read_at_the_same_time_are_all_kept(self):
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        from jobsearch.agents import formfill
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(8) as pool:
+            p = Path(tmp) / "learned.yaml"
+            jobs = [pool.submit(f) for n in range(40) for f in (lambda n=n: formfill.learn({f"q{n}": "a"}, p), lambda: formfill.load_learned(p))]
+            for j in jobs:
+                j.result()
+            self.assertEqual(len(formfill.load_learned(p)), 40)
+
+
 if __name__ == "__main__":
     unittest.main()

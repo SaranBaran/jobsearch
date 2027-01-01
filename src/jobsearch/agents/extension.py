@@ -1,5 +1,5 @@
 """The app's side of the Chrome extension (folder extension/): it fills in forms the app does not open itself (Workday,
-Lever, Amazon), in the owner's own Chrome, while the owner signs in, checks and presses Submit.
+Lever, Amazon, Personio), in the owner's own Chrome, while the owner signs in, checks and presses Submit.
 
 The extension sends the questions it sees; every answer is decided here, with the same rules as formfill (rule 1: only
 approved answers, no guessing). The extension never gets the whole list of answers, only those a page asks for."""
@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlparse
 from . import formfill as ff, formrules
 
 ORIGIN = "chrome-extension://aeceolgkmoighjmggbcmfgejlainnffa"      # set by "key" in extension/manifest.json
-SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co")
+SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co", "jobs.personio.com", "jobs.personio.de")
 
 
 def _site(url: str) -> str | None:
@@ -27,7 +27,7 @@ def same_job(stored: str | None, page: str) -> bool:
     """Is the open page this job's application? Same site, and the posting's own id is a part of the page's path."""
     if not stored or _site(stored) is None or _site(stored) != _site(page):
         return False
-    if "workday" in _site(stored) and urlparse(stored).hostname.lower() != (urlparse(page).hostname or "").lower():
+    if re.search("workday|personio", _site(stored)) and urlparse(stored).hostname.lower() != (urlparse(page).hostname or "").lower():
         return False                                     # two companies can use the same number
     parts = lambda u: [unquote(p) for p in urlparse(u).path.split("/") if p]
     ids = [p for p in parts(stored) if p not in ("apply", "application") and re.search(r"\d", p)]

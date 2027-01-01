@@ -72,6 +72,13 @@ class Decide(unittest.TestCase):
         tell = lambda f: ext.reply(f, {"school": "Example University"}, learned={}, why="", project="", org="")
         self.assertEqual((tell(f), tell({**f, "searched": True})), ({"pick": [1]}, None))       # the rest may still be loading
 
+    def test_personio_jobs(self):
+        job = "https://org-a.jobs.personio.com/job/1234567"
+        self.assertTrue(ext.works_on(job) and ext.works_on(job.replace(".com", ".de")))
+        self.assertTrue(ext.same_job(job, job + "/apply?language=en"))
+        for other in (job.replace("org-a", "org-b"), job.replace("1234567", "1234568")):
+            self.assertFalse(ext.same_job(job, other + "/apply"), other)
+
     def test_files(self):
         for label, want in (("Resume/CV", {"file": "cv"}), ("Cover Letter", {"file": "letter"}), ("Transcript", {"file": "transcript"}), ("Portfolio", None)):
             self.assertEqual(self.ask(q(label, "file")), want)
@@ -206,6 +213,17 @@ LEVER = """<form><ul><li class="application-question"><label><div class="applica
 </ul><button type="submit">Submit application</button></form>"""
 
 
+PERSONIO = """<form><fieldset><div role="group" aria-labelledby="nl"><span id="nl">Name* (required)</span>
+<div class="DynamicForm_halfWidth__a"><label for="field-first_name">First</label><input id="field-first_name" type="text"></div>
+<div class="DynamicForm_halfWidth__a"><label for="field-last_name">Last</label><input id="field-last_name" type="text"></div></div>
+<div class="DynamicForm_halfWidth__a"><div class="DynamicForm_fieldWrapper__b"><label for="field-available_from">Available from* (required)</label><input id="field-available_from" type="text"></div></div>
+<div class="DynamicForm_halfWidth__a"><div class="DynamicForm_fieldWrapper__b" id="odd"><label for="o">Mother's maiden name</label><input id="o" type="text"></div></div>
+<div role="group" aria-labelledby="c1"><div id="c1">CV* (required)</div><button type="button">Add file</button><input id="cv" type="file" style="display:none"></div>
+<div role="group" aria-labelledby="c2"><div id="c2">Cover letter (Optional)</div><button type="button">Add file</button><input id="letter" type="file" style="display:none"></div>
+<div role="group" aria-labelledby="c3"><div id="c3">Other (Optional)</div><button type="button">Add file</button><input id="other" type="file" style="display:none"></div>
+<button type="submit" onclick="window.sent=1; return false">Submit Application</button></fieldset></form>"""
+
+
 class OnThePage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -285,6 +303,17 @@ class OnThePage(unittest.TestCase):
         self.assertTrue(page.is_checked("[name=c][value=Yes]"))
         self.assertEqual(page.input_value("select"), "Female")
         self.assertEqual(page.evaluate("document.querySelector('[name=resume]').files.length"), 1)
+
+    def test_personio_page(self):
+        with mock.patch.dict(ANSWERS, last_name="Example", availability="May 15, 2027"):
+            page = self.open(PERSONIO, "https://org-a.jobs.personio.com/job/1234567/apply")
+            self.done(page)
+        self.assertEqual([page.input_value(s) for s in ("#field-first_name", "#field-last_name", "#field-available_from", "#o")],
+                         ["Alex", "Example", "May 15, 2027", ""])
+        self.assertEqual([page.evaluate(f"document.querySelector('#{i}').files.length") for i in ("cv", "letter", "other")], [1, 1, 0])
+        self.assertEqual([a["which"] for a in self.asked if a["type"] == "file"], ["cv", "letter"])
+        self.assertIn("orange", page.evaluate("document.querySelector('#odd').style.outline"))       # that box, not the whole form
+        self.assertEqual(page.evaluate("[document.querySelector('fieldset').style.outline, window.sent || 0]"), ["", 0])
 
     def test_a_newer_version_reloads_itself_once(self):
         self.newer = "9.9"
@@ -438,6 +467,8 @@ class ApplyButton(unittest.TestCase):
         for url in ("https://jobs.lever.co/org-a", f"https://{job}/apply"):         # no single job; the form itself
             go(url)
             self.assertEqual((asked, page.locator("#jobsearch-apply").count()), ([], 0), url)
+        go("https://org-a.jobs.personio.de/job/1234567")
+        self.assertEqual(asked, ["job"])
         go(f"https://{job}")
         self.assertEqual(asked, ["job"])
         box = page.locator("#jobsearch-apply").bounding_box()
@@ -448,7 +479,7 @@ class ApplyButton(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("2.0", "532fd7270c63")
+    RELEASED = ("2.1", "612d5dc1c96e")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

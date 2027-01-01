@@ -5,9 +5,11 @@
   const text = e => (e ? e.innerText || e.textContent || "" : "").replace(/\s+/g, " ").trim();
   const shown = e => e.getClientRects().length > 0;
   const wait = ms => new Promise(r => setTimeout(r, ms));
-  const BOX = "[data-automation-id^='formField-'], .application-question, fieldset, [role=group][aria-labelledby], .form-group, .field";
+  const BOX = "[data-automation-id^='formField-'], .application-question, fieldset, [role=group][aria-labelledby], .form-group, .field, [class*=DynamicForm_fieldWrapper], [class*=DynamicForm_halfWidth]";     // (the last two: Personio)
   // Boxes where you type and then choose from a list: typed text alone counts for nothing there.
   const SEARCH = "[role=combobox], [aria-autocomplete=list], [data-automation-id=searchBox], [data-automation-id=multiSelectContainer] input, #location-input";
+  // Personio's own boxes whose label alone does not say what is asked ("First", "Last", "Available from").
+  const PERSONIO = {"field-first_name": "First name*", "field-last_name": "Last name*", "field-available_from": "Availability to start*"};
   const NOT_CHOSEN = /^(select( one|\.\.\.| \.\.\.|…)?|choose.*|please select.*|--.*)?$/i;
   const seen = new WeakSet();                      // each question is tried once; after that it is hers
   const NEXT = /^(next|continue|save (and|&) continue)$/i;       // the whole text of the button, nothing else
@@ -17,6 +19,7 @@
 
   const byIds = ids => (ids || "").split(/\s+/).map(i => text(document.getElementById(i))).filter(Boolean).join(" ");
   function question(el, box, group) {
+    if (/\.jobs\.personio\.(com|de)$/.test(location.hostname) && PERSONIO[el.id]) return PERSONIO[el.id];
     const own = box && box.querySelector("legend, .application-label");
     if (own && text(own)) return text(own);
     if (box && box.matches("[aria-labelledby]")) return byIds(box.getAttribute("aria-labelledby"));

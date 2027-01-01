@@ -10,6 +10,7 @@ owner chose on the Answers page. Anything without a clear answer is left alone a
 from __future__ import annotations
 
 import re
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -350,25 +351,30 @@ def to_keep(typed: list[dict], answers: dict, org: str = "") -> dict[str, str]:
     return out
 
 
+_learned_lock = threading.RLock()     # answers are saved from several threads; Windows refuses to replace a file while it is read
+
+
 def load_learned(path: Path | None = None) -> dict[str, str]:
     p = Path(path or learned_path())
-    return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+    with _learned_lock:
+        return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
 
 
 def learn(new: dict[str, str], path: Path | None = None, forget: bool = False) -> None:
     """Add or change remembered answers; with forget, an empty answer removes its question."""
     p = Path(path or learned_path())
-    data = load_learned(p)
-    for k, v in new.items():
-        if str(v or "").strip():
-            data[k] = str(v).strip()
-        elif forget:
-            data.pop(k, None)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text("# Answers you typed into application forms, used again for the same question. Edit on the Answers page.\n"
-                   + yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    tmp.replace(p)
+    with _learned_lock:
+        data = load_learned(p)
+        for k, v in new.items():
+            if str(v or "").strip():
+                data[k] = str(v).strip()
+            elif forget:
+                data.pop(k, None)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text("# Answers you typed into application forms, used again for the same question. Edit on the Answers page.\n"
+                       + yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        tmp.replace(p)
 
 
 # ---------------------------------------------------------------- the browser
