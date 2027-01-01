@@ -166,7 +166,22 @@ python -m jobsearch people add-recruiter "Name" --org "Org" --url <profile you f
   search links. You open them, pick someone, and add them with `add-recruiter`.
 - Never: sending, fetching LinkedIn, guessing emails. OpenAlex requests carry no email or personal data.
 
-## Chrome extension: fill in Workday, Amazon and Lever forms (`extension/`)
+## Move to a Windows computer
+`python scripts/pack_windows.py` writes `jobsearch-windows.zip` with everything that is not on GitHub (push the code first).
+On Windows, unzip it and run `setup.cmd`: it installs Git, Python, Chrome, LibreOffice and Ollama, downloads the code, puts your
+data in place, downloads the largest Qwen4 that fits the memory, and starts the app now and at every login. By hand: the two keys
+(asked in a window, saved in Credential Manager) and the Chrome extension (Chrome allows "Load unpacked" only by hand).
+One computer's own settings go in `config/settings.local.toml`; restart with `scripts/windows_app.ps1 restart`.
+
+## The local model
+`ollama create qwen4-small -f config/qwen4.Modelfile` makes the model named in `config/settings.toml` ([llm] `model`): Qwen4, small
+enough for 16 GB of memory (about 11 GB in use while it writes). On a tighter computer: `ollama pull qwen3.5:4b` and set `model = "qwen3.5:4b"`.
+
+## Chrome extension: an Apply button, and Workday, Amazon and Lever forms (`extension/`)
+On a Greenhouse, Ashby, Lever, Workday or Amazon posting it shows an **Apply** button. One click saves the job, writes the Why,
+CV and letter, and opens the form filled in. You check it and press Submit; when the site confirms it, the tracker says applied.
+The same button is on the app's own job page.
+
 For sites the app does not open itself. It runs in your own Chrome, asks the app on this computer (port 8001) for each
 answer, and types it in on every page. You sign in and press Submit. When nothing
 required is left on a page it presses Next after 6 seconds; click anywhere to stop it. What it can't answer gets an orange outline.

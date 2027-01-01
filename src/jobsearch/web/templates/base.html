@@ -1,41 +1,95 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{% block title %}Job search{% endblock %}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{% block title %}Job search{% endblock %}</title>
+<script>
+  // Light or dark: her choice, else the Mac's.
+  (function () {
+    var t = null; try { t = localStorage.getItem("theme"); } catch (e) {}
+    document.documentElement.dataset.theme = t || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  })();
+</script>
 <style>
-  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 1200px; padding: 0 1rem; color: #1a1a1a; }
-  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin: 1.5rem 0 .4rem; }
-  .muted { color: #777; }
-  nav.main { margin-bottom: 1rem; } nav.main a { margin-right: 1.2rem; color: #1a1a1a; }
-  nav.main a.on { font-weight: 700; text-decoration: none; }
-  .note, .flash { background: #fff7e6; border: 1px solid #f0d9a8; padding: .5rem .8rem; border-radius: 6px; }
-  .card { border: 1px solid #ddd; border-radius: 8px; padding: .7rem 1rem; background: #fafafa; }
-  .card ul { margin: .3rem 0 0; padding-left: 1.1rem; }
-  .digest { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
-  .pick { border: 1px solid #ddd; border-radius: 8px; padding: .8rem 1rem; margin: 1rem 0; background: #fafafa; }
-  .pick.done { opacity: .6; } .tag { display: inline-block; padding: 0 7px; margin-right: 4px; border-radius: 10px; background: #eef; font-size: .85em; }
-  .warn { color: #991b1b; font-weight: 600; } textarea { width: 100%; height: 14rem; font: 13px/1.4 ui-monospace, monospace; }
-  table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
-  .status { padding: 1px 8px; border-radius: 10px; background: #eef; font-size: .85em; }
-  .warm { color: #b45309; font-weight: 600; }
-  .tabs a { margin-right: 1rem; } .tabs a.on { font-weight: 700; text-decoration: none; color: #1a1a1a; }
-  .ok { color: #166534; } .check { color: #b45309; } .skip { color: #991b1b; }
-  .why { font-size: .85em; color: #555; } tr.skipped td { opacity: .55; }
-  .suggest { border: 1px solid #b6d4f5; border-radius: 6px; padding: .4rem .8rem; margin: .5rem 0; }
-  .suggest .hit { margin: .3rem 0; }
-  section.step { margin-bottom: 1.6rem; } section.step > h2 { margin-top: 1.4rem; }
-  .empty { color: #888; margin: .2rem 0; } details.done { margin: .4rem 0 0; color: #555; }
-  form.inline { display: inline; } button { cursor: pointer; margin-right: .4rem; } input { padding: .25rem; }
+  @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400 700; font-display: swap; src: url(/static/atkinson-latin-ext.woff2) format("woff2");
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C4, U+2C60-2C7F, U+A720-A7FF; }
+  @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400 700; font-display: swap; src: url(/static/atkinson-latin.woff2) format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  :root { color-scheme: light; --ground: #e6ecf4; --sheet: #ffffff; --ink: #14233f; --soft: #4d5b76; --line: #c6d0df; --act: #2145c7; --onact: #ffffff;
+    --now: #ffc53d; --good: #1f7a5c; --care: #8a4300; --carebg: #fff0d6; --bad: #a11a1a; }
+  :root[data-theme=dark] { color-scheme: dark; --ground: #111b2f; --sheet: #1c2942; --ink: #eef3fb; --soft: #aebbd2; --line: #3a4967; --act: #a9bfff; --onact: #111b2f;
+    --good: #6fd3ad; --care: #ffce8a; --carebg: #3c2f1c; --bad: #ffaba3; }
+  body { font: 17px/1.5 "Atkinson Hyperlegible Next", Verdana, sans-serif; margin: 0; background: var(--ground); color: var(--ink); }
+  header.top { background: var(--sheet); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; } main.wrap { padding-top: 24px; padding-bottom: 64px; }
+  nav.main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 22px; padding: 8px 0; }
+  nav.main a { padding: 11px 0; color: var(--soft); text-decoration: none; } nav.main a:hover { color: var(--ink); }
+  nav.main a.on { color: var(--ink); font-weight: 700; box-shadow: inset 0 -3px var(--now); }
+  nav.main form { margin-left: auto; display: flex; flex: 0 1 380px; } nav.main input { flex: 1; width: 0; min-width: 0; margin: 4px 6px 4px 0; } nav.main .theme { margin: 0; }
+  nav.main form + .theme { margin-left: 0; } nav.main .theme { margin-left: auto; }
+  h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; } h2 { font-size: 21px; line-height: 1.3; margin: 32px 0 8px; } h3 { font-size: 18px; margin: 24px 0 6px; } h4 { margin: 18px 0 4px; }
+  a { color: var(--act); } a:hover { color: var(--ink); }
+  :focus-visible { outline: 3px solid var(--now); outline-offset: 2px; }
+  .muted, .why, .empty { color: var(--soft); } .empty { margin: 4px 0; }
+  .ok { color: var(--good); } .check { color: var(--care); } .skip { color: var(--bad); }
+  .pick .check, .pick .warn { color: var(--care); font-weight: 500; margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: var(--carebg); }
+  .warn { color: var(--bad); font-weight: 700; } .warm { color: var(--care); font-weight: 700; }
+  .note, .flash { background: var(--carebg); color: var(--care); padding: 10px 14px; border-radius: 8px; }
+  .pick, .card { background: var(--sheet); border-radius: 12px; padding: 24px 28px; margin: 14px 0; box-sizing: border-box; }
+  .pick.done { opacity: .75; } .pick .title { font-size: 25px; line-height: 1.25; margin: 0 0 4px; }
+  .tag, .status { display: inline-block; padding: 1px 10px; margin: 2px 4px 2px 0; border-radius: 10px; background: var(--ground); font-size: 15px; white-space: nowrap; }
+  button, input, select, textarea { font: inherit; color: inherit; } input[type=checkbox] { width: 18px; height: 18px; vertical-align: -3px; }
+  button, .go { box-sizing: border-box; min-height: 44px; padding: 8px 16px; margin: 4px 6px 4px 0; border: 1px solid var(--soft); border-radius: 8px; background: none; cursor: pointer; }
+  a.go { display: inline-block; text-decoration: none; }
+  .go, a.go:hover { background: var(--act); border-color: var(--act); color: var(--onact); font-weight: 700; }
+  .pick button:not(.go) { border-color: transparent; padding: 8px 10px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+  input:not([type=checkbox]), select { box-sizing: border-box; max-width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--soft); border-radius: 8px; background: var(--sheet); }
+  textarea { display: block; box-sizing: border-box; width: 100%; min-height: 5rem; max-height: 34rem; field-sizing: content; margin: 6px 0; padding: 12px 14px; border: 1px solid var(--soft); border-radius: 8px; background: var(--ground); line-height: 1.6; }
+  textarea[readonly] { border: 0; padding: 0; margin: 16px 0; background: none; max-width: 66ch; max-height: none; resize: none; font-size: 18px; }
+  table { border-collapse: separate; border-spacing: 0; width: 100%; background: var(--sheet); border-radius: 12px; overflow: clip; }
+  th, td { text-align: left; padding: 11px 16px; vertical-align: top; } td { border-top: 1px solid var(--line); overflow-wrap: break-word; } tr.skipped td { opacity: .7; }
+  tr.sel td { background: color-mix(in srgb, var(--now) 22%, var(--sheet)); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; } .tabs a { padding: 9px 16px; border: 1px solid var(--soft); border-radius: 22px; color: var(--ink); text-decoration: none; }
+  .tabs a.on { background: var(--ink); border-color: var(--ink); color: var(--sheet); font-weight: 700; }
+  .suggest { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; margin: 8px 0; } .suggest .hit { margin: 5px 0; }
+  .digest { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .desk { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; } .desk > :first-child { flex: 999 1 540px; min-width: 0; } .desk > aside { flex: 1 1 280px; min-width: 0; }
+  summary { cursor: pointer; padding: 8px 0; } details.done { margin-top: 16px; color: var(--soft); } form.inline { display: inline; }
+  @media (max-width: 700px) { nav.main form { flex-basis: 100%; min-width: 0; } table { display: block; overflow-x: auto; } .pick { padding: 20px; } .scroll { overflow-x: auto; } }
 </style></head><body>
-<nav class="main">
+<header class="top"><div class="wrap"><nav class="main" aria-label="Pages">
   <a href="/today" class="{{ 'on' if nav == 'today' }}">Today</a>
   <a href="/status" class="{{ 'on' if nav == 'status' }}">Status</a>
+  <a href="/tracker" class="{{ 'on' if nav == 'tracker' }}">Tracker</a>
   <a href="/jobs" class="{{ 'on' if nav == 'jobs' }}">Jobs</a>
   <a href="/lookup" class="{{ 'on' if nav == 'lookup' }}">Look up</a>
-  <a href="/people" class="{{ 'on' if nav == 'people' }}">People</a>
+  <a href="/people?show=new" class="{{ 'on' if nav == 'people' }}">People</a>
   <a href="/answers" class="{{ 'on' if nav == 'answers' }}">Answers</a>
   {% if nav != 'lookup' %}<form class="inline" method="post" action="/lookup" onsubmit="this.querySelector('button').textContent = 'Looking… (up to 30 seconds)'">
     <input name="place" size="34" maxlength="200" required placeholder="Look up a company or lab: jobs + people"><button>Look up</button></form>{% endif %}
-</nav>
+  <button type="button" class="theme" id="theme">Light / dark</button>
+</nav></div></header>
+<main class="wrap">
 {# A message aimed at a Today section (at=...) shows there instead (today.html). #}
 {% if msg and not at %}<p class="note">{{ msg }}{% if next %} <a href="{{ next }}">{{ nextlabel or 'Open' }}</a>{% endif %}</p>{% endif %}
 {% block content %}{% endblock %}
+</main>
+<script>
+  document.getElementById("theme").addEventListener("click", function () {
+    var t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem("theme", t); } catch (e) {}
+  });
+  // Copy a stored message to the clipboard (she pastes it into LinkedIn herself). A card's first button hands the
+  // blue "do this next" look to its second one (data-first, data-then) and shows what to do now (data-hint).
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-copy]"), f = e.target.closest("[data-first]");
+    function handOver() {
+      if (!f) return;
+      var card = f.closest(".pick"), then = card.querySelector("[data-then]"), hint = card.querySelector("[data-hint]");
+      if (then) { f.classList.remove("go"); then.classList.add("go"); }
+      if (hint) hint.hidden = false;
+    }
+    var from = b && document.getElementById(b.dataset.copy);
+    if (!from) return handOver();
+    if (from.value !== undefined) navigator.clipboard.writeText(from.value).then(function () { b.textContent = "Copied ✓"; handOver(); });
+  });
+</script>
 </body></html>

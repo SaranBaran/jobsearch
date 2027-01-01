@@ -89,10 +89,12 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
         return {"file": which} if which else None
     room = int(f.get("max") or 0)
     fits = lambda text: not 0 < room < len(text)
-    if why and kind in ("long", "text") and ff.asks_why(label):
+    if why and (kind in ("long", "text") and ff.asks_why(label) or kind == "long" and ff.asks_about_her(label) and not ff.known(learned, label, org)):
         return {"text": why} if fits(why) else None
-    known = learned.get(ff._ask(label, org))
+    known = ff.known(learned, label, org)
     answer, q = ff._question(ff._label(f), answers)
+    if mine := learned.get(ff._for_org(label, org)):      # what she typed for this company, word for word
+        answer, q = None, {}
     if q.get("required") and not f.get("required"):
         return None                                       # an agreement the form does not insist on is the owner's
     if kind in ("menu", "choice"):
@@ -105,7 +107,7 @@ def reply(f: dict, answers: dict[str, str], *, learned: dict[str, str], why: str
         return {"pick": picks} if picks else None
     if answer and not ff.says_enough(label, answer):
         answer = None
-    if f.get("number"):
+    if f.get("number") and not mine:
         answer = formrules.as_number(label, q, answer, answers)
     elif kind == "text":
         answer = formrules.in_words(q, answer, answers)

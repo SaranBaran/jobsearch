@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 
+from .. import keys
+from ..config import ROOT
 from .people import own_text, school_link, team_words
 from .people_pages import LINKEDIN_IN
 
@@ -19,6 +21,8 @@ API = "https://api.tavily.com/search"
 SERVICE = "jobsearch-tavily"
 ADD_KEY = ("Add your Tavily key first: in the terminal run "
            "security add-generic-password -s jobsearch-tavily -a tavily -w   (then paste the key when asked)")
+if keys.WINDOWS:
+    ADD_KEY = "Add your Tavily key first: in the project folder run  .venv\\Scripts\\python.exe -m jobsearch.keys tavily"
 
 
 class NoKey(Exception):
@@ -40,14 +44,10 @@ class Hit:
 
 def get_key(run=subprocess.run) -> str:
     """The Tavily key from the Keychain. Captured, never printed; errors carry no secret."""
-    try:
-        r = run(["security", "find-generic-password", "-s", SERVICE, "-a", "tavily", "-w"],
-                capture_output=True, text=True)
-    except OSError:
-        raise NoKey(ADD_KEY) from None
-    if r.returncode != 0 or not (r.stdout or "").strip():
+    key = keys.read(SERVICE, "tavily", run)
+    if not key:
         raise NoKey(ADD_KEY)
-    return r.stdout.strip()
+    return key.strip()
 
 
 def _post(url: str, body: str, headers: dict, timeout: int) -> dict:
@@ -263,3 +263,33 @@ def lookup_hits(conn, org_id: int) -> list[Hit] | None:
     """The people of an earlier look-up, or None when the place was never looked up."""
     r = conn.execute("SELECT people_json FROM lookups WHERE org_id = ?", (org_id,)).fetchone()
     return [Hit(**h) for h in json.loads(r["people_json"])] if r else None
+
+
+# ---------- what a company works on (for "I am interested in X, especially ..."; only on her click) ----------
+
+def _grounded(phrase: str, text: str) -> bool:
+    """Every longer word of the phrase is in the text (by its first five letters), so nothing is made up."""
+    low = text.lower()
+    return all(w[:5] in low for w in re.findall(r"[a-z0-9]{4,}", phrase.lower()))
+
+
+def about_company(org: str, role: str, ask, *, key_fn=get_key, http=_post) -> tuple[str, str]:
+    """(what the company works on, the page that says so), or ("", "") when nothing usable was found. ask(messages): the
+    local model, which only picks words out of the search results. Never LinkedIn; one Tavily search."""
+    key = key_fn()
+    body = json.dumps({"query": f'"{org}" {role} what the organization works on'.replace("  ", " "), "search_depth": "basic",
+                       "max_results": 5, "exclude_domains": ["linkedin.com"]})
+    data = http(API, body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, 20)
+    found = [(r.get("url") or "", f"{r.get('title') or ''}. {r.get('content') or ''}"[:1200]) for r in data.get("results") or []]
+    found = [(u, t) for u, t in found if u.startswith("http") and org.lower() in t.lower()]
+    if not found:
+        return "", ""
+    prompt = (ROOT / "prompts" / "company_interest.txt").read_text(encoding="utf-8")
+    reply = ask([{"role": "system", "content": prompt},
+                 {"role": "user", "content": f"Organization: {org}\n\n" + "\n\n".join("Result: " + t for _, t in found)}])
+    m = re.search(r"^\W*(?:INTEREST:\s*)?(its\b.+)", reply or "", re.IGNORECASE | re.MULTILINE)
+    phrase = m.group(1).strip().strip('."') if m else ""
+    if not 3 <= len(phrase.split()) <= 18:
+        return "", ""
+    url = next((u for u, t in found if _grounded(phrase, t)), "")      # one page must say all of it
+    return ("its" + phrase[3:], url) if url else ("", "")

@@ -103,6 +103,23 @@ class PickTest(unittest.TestCase):
                 self.add(lst, "target", final=0.9 - i * 0.01)
                 self.add(lst, "generic", final=0.8 - i * 0.01)
 
+    def test_five_more_on_top_only_forms_the_app_can_fill(self):
+        self.fill()
+        self.pick(date(2027, 1, 4))
+        self.conn.execute("UPDATE opportunities SET track = 'other'")
+        before = self.conn.execute("SELECT count(*) FROM rundown_items").fetchone()[0]
+        more = lambda: rundown.more(self.conn, date(2027, 1, 4), {}, {}, 5, rank_fn=self.fake_rank)
+        self.assertEqual(more(), [])                       # example.org is no form the app knows
+        free = [r["id"] for r in self.conn.execute("SELECT id FROM opportunities WHERE id NOT IN (SELECT opportunity_id FROM rundown_items) ORDER BY id")]
+        for i in free[:7]:
+            self.conn.execute("UPDATE opportunities SET url = ? WHERE id = ?", (f"https://job-boards.greenhouse.io/x/jobs/{i}", i))
+        got = [self.conn.execute("SELECT opportunity_id, added FROM rundown_items WHERE id = ?", (i,)).fetchone() for i in more()]
+        self.assertEqual(len(got), 5)
+        self.assertTrue(all(r["added"] == 1 and r["opportunity_id"] in free[:7] for r in got))
+        self.assertEqual(len(more()), 2)                   # the second click takes what is left, never the same job
+        self.pick(date(2027, 1, 4))                        # and the day's own picks don't change
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM rundown_items").fetchone()[0], before + 7)
+
     def test_season_counts(self):
         rc = rundown.settings_from({})
         self.assertEqual(rundown.season_counts(date(2027, 1, 10), rc), (7, 3))

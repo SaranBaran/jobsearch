@@ -93,7 +93,7 @@ class Choosing(OutreachBase):
         t = self.text(r)
         self.assertNotIn("Subject:", t)
         self.assertIn("never visits it", t)
-        self.assertTrue(t.rstrip().endswith("Pat Example"))     # short signature
+        self.assertNotIn("Pat Example", t)     # LinkedIn shows the name itself
 
     def test_org_only_inquiry(self):
         r = self.run_draft(None, org_id=self.ngo, why="Your recent report on detention was important")

@@ -32,7 +32,8 @@ class WebBase(TodayBase):
                    "signature": "Sig", "signature_html": "", "reply_to": [], "bcc": ""}
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: day,
                          send_kw=send_kw, reply_check=reply or self.reply, allowed_hosts=allowed_hosts,
-                         rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set())
+                         rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set(),
+                         accept_check=lambda conn, today: [])       # never the real mailbox
         return TestClient(app, follow_redirects=False)
 
     def shown_hash(self, c, pick_id):
@@ -274,7 +275,7 @@ class TodayButtons(WebBase):
         self.conn.commit()
         c = self.make()
         page = c.get("/today").text
-        self.assertIn("4. People", page)
+        self.assertIn("4. Reach out", page)
         self.assertIn("New people", page)
         self.assertNotIn("From Dive deeper", page)    # empty sub-groups collapse (no dive or chain picks here)
         self.assertNotIn("Follow-ups due", page)

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Tracker{% endblock %}
+{% macro when(n) %}{{ 'today' if n == 0 else 'tomorrow' if n == 1 else 'in %d days' % n if n > 0 else 'overdue by %d day%s' % (-n, '' if n == -1 else 's') }}{% endmacro %}
+{% macro count(n, word, words) %}{{ n }} {{ word if n == 1 else words }}{% endmacro %}
+{% block content %}
+{% set here = '/tracker?show=' ~ show ~ ('&q=' ~ q|urlencode if q else '') %}
+<style>
+  .co { background: var(--sheet); border-radius: 12px; margin: 10px 0; } .co > summary { display: grid; grid-template-columns: 1.3fr 1.2fr 1.5fr; gap: 4px 20px; padding: 16px 20px; color: var(--ink); cursor: pointer; }
+  .co > summary b { font-size: 18px; } .co > div { padding: 0 20px 20px; } .co h3 { margin: 16px 0 4px; }
+  .who { border-top: 1px solid var(--line); padding: 14px 0; display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px 28px; }
+  .log { list-style: none; margin: 0; padding: 0; } .log li { display: grid; grid-template-columns: 7em 1fr; } .co blockquote { white-space: pre-line; margin: 8px 0; padding-left: 14px; border-left: 3px solid var(--line); }
+  @media (max-width: 700px) { .co > summary, .who { grid-template-columns: 1fr; } }
+</style>
+<h1>Tracker</h1>
+<p class="muted">Every company you applied to or contacted. The nearest follow-up is on top. Click a company to see its jobs, people and messages.</p>
+<p class="tabs">{% for key, label, n in tabs %}<a href="/tracker?show={{ key }}{{ '&q=' ~ q|urlencode if q }}" class="{{ 'on' if key == show }}">{{ label }} {{ n }}</a>{% endfor %}</p>
+<form method="get" action="/tracker"><input type="hidden" name="show" value="{{ show }}"><input name="q" value="{{ q }}" size="40" placeholder="Search company, person or job"> <button>Search</button>
+  <span class="muted">{{ count(rows|length, 'company', 'companies') }}</span></form>
+{% for x in rows %}
+<details class="co" id="co-{{ x.id or 0 }}"{% if q and rows|length < 4 %} open{% endif %}>
+  <summary><span><b>{{ x.name }}</b>{% if x.country %}<br><span class="muted">{{ x.country }}</span>{% endif %}</span>
+    <span>{{ count(x.jobs|length, 'job applied', 'jobs applied') }}, {{ count(x.people|length, 'person', 'people') }}<br><span class="muted">Last step {{ x.last or 'unknown' }}</span></span>
+    <span>{% if x.next_at %}<span class="{{ 'warn' if x.days < 0 }}">{{ x.next }}</span><br><span class="muted">{{ x.next_at }}, {{ when(x.days) }}</span>{% else %}<span class="muted">Nothing planned</span>{% endif %}</span></summary>
+  <div>
+  {% if x.interest %}<p>What interests you: {{ x.interest }}</p>{% endif %}
+  {% if x.id %}<p class="muted">Hires international students: {{ {'yes': 'yes', 'no': 'no'}.get(x.visa, 'not checked yet') }}</p>{% endif %}
+  {% if x.notes %}<p class="muted">{{ x.notes }}</p>{% endif %}
+  <h3>Jobs</h3>
+  {% for j in x.jobs %}<div><a href="/jobs/{{ j.id }}">{{ j.title }}</a> <span class="status">{{ j.state }}</span> <span class="muted">Applied {{ j.applied_on }}{% for m in j.interviews %}, interview {{ m }}{% endfor %}</span></div>
+  {% else %}<p class="muted">You haven't applied here yet.</p>{% endfor %}
+  <h3>People</h3>
+  {% for p in x.people %}
+  <div class="who"><div><a href="/people/{{ p.id }}"><b>{{ p.name }}</b></a> <span class="status">{{ p.stage }}</span>
+      {% if p.role %}<br><span class="muted">{{ p.role }}</span>{% endif %}{% if p.email and '@' in p.email %}<br><span class="muted">{{ p.email }}</span>{% endif %}
+      <form method="post" action="/people/{{ p.id }}/followup"><input type="hidden" name="back" value="{{ here }}">
+        <label>Next follow-up<br><input type="date" name="date" value="{{ p.follow_up or '' }}"></label> <button>Save</button></form>
+      {% if p.status == 'sent' %}<form class="inline" method="post" action="/people/{{ p.id }}/replied"><input type="hidden" name="back" value="{{ here }}"><button>They replied</button></form>{% endif %}</div>
+    <div>{% if p.log %}<ul class="log">{% for e in p.log %}<li><span class="muted">{{ e.at }}</span><span>{{ e.what }}</span></li>{% endfor %}
+      {% if p.follow_up %}<li><span class="muted">{{ p.follow_up }}</span><span>Follow-up planned</span></li>{% endif %}</ul>{% else %}<span class="muted">Not contacted yet</span>{% endif %}
+      {% if p.message %}<details><summary>The message you sent</summary><blockquote>{{ p.message }}</blockquote></details>{% endif %}
+      {% if p.notes %}<p class="muted">{{ p.notes }}</p>{% endif %}</div></div>
+  {% else %}<p class="muted">Nobody yet. Use Look up to find people here.</p>{% endfor %}
+  </div>
+</details>
+{% else %}<p class="empty">No company here. Pick another group or clear the search.</p>{% endfor %}
+{% endblock %}

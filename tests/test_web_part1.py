@@ -19,15 +19,15 @@ class NavAndRedirects(WebBase):
 
     def test_every_page_has_nav(self):
         c = self.client()
-        for path in ("/today", "/status", "/jobs", "/people"):
+        for path in ("/today", "/status", "/jobs", "/people?show=new"):
             body = c.get(path).text
-            for href in ("/today", "/status", "/jobs", "/people"):
+            for href in ("/today", "/status", "/jobs", "/people?show=new"):
                 self.assertIn(f'href="{href}"', body, (path, href))
 
     def test_applied_button_renamed(self):
         body = self.client().get(f"/jobs/{self.opp}").text
         self.assertIn("✓ I applied on their site", body)
-        self.assertIn("The app doesn't apply for you here.", body)
+        self.assertIn("only if you submitted somewhere else", body)
         self.assertNotIn(">I applied<", body)
 
     def test_message_carries_next_link(self):
@@ -87,7 +87,7 @@ class TodayJobs(WebBase):
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: date(2027, 1, 4),
                          allowed_hosts=("testserver",), packet_runner=runner, people_search=search,
                          discover=lambda conn, org: None, rundown_pick=lambda conn, day: [],
-                         reply_scan=lambda wanted: set())
+                         reply_scan=lambda wanted: set(), accept_check=lambda conn, today: [])
         return TestClient(app, follow_redirects=False)
 
     def test_web_approve_twice_starts_once(self):
@@ -138,7 +138,7 @@ class TodayJobs(WebBase):
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: date(2027, 1, 4),
                          allowed_hosts=("testserver",), packet_runner=self.runner(), chat_fn=chat_fn,
                          discover=lambda conn, org: None, rundown_pick=lambda conn, day: [],
-                         reply_scan=lambda wanted: set(), **kw)
+                         reply_scan=lambda wanted: set(), **{"accept_check": lambda conn, today: [], **kw})
         self.app = app
         return TestClient(app, follow_redirects=False)
 
@@ -171,6 +171,12 @@ class TodayJobs(WebBase):
         page = c.get("/today").text
         self.assertIn(f"The role studies meshes at Org A. {self.HERS}</textarea>", page)
         self.assertIn(f'/today/job/{self.item}/autofill', page)
+
+    def test_autofill_asks_once_more_when_the_answer_is_unusable(self):
+        self.local_llm()
+        replies = ["", "The role studies meshes."]
+        self.client_chat(lambda messages: replies.pop(0)).post(f"/today/job/{self.item}/autofill")
+        self.assertEqual(self.stored(), (f"The role studies meshes. {self.HERS}", "llm"))
 
     def test_autofill_without_llm(self):
         import httpx
@@ -554,7 +560,7 @@ class TodaySteps(WebBase):
         at = [body.index(f'id="step-{n}"') for n in range(1, 5)]
         self.assertEqual(at, sorted(at))
         self.assertNotIn("Auto-submit", body)
-        self.assertIn("1. Replied to you", self.step(body, 1))
+        self.assertIn("1. Answer replies", self.step(body, 1))
         self.assertIn("Start today", body)
 
     def test_empty_step_collapses(self):
@@ -605,15 +611,16 @@ class TodaySteps(WebBase):
                           "VALUES (?, 200, 'person', ?, ?, 'chain')", (self.DAY.isoformat(), pid, self.org_a))
         self.conn.commit()
         body = self.client_with().get("/today").text
-        self.assertEqual(body.count("Zed Unique"), 1)
+        self.assertEqual(body.count('data-title="Zed Unique"'), 1)          # one card
         self.assertIn("Zed Unique", self.step(body, 2))
 
     def test_copy_button_present(self):
         pid = self.connected("Cora Copy")
-        s2 = self.step(self.client_with().get("/today").text, 2)
+        page = self.client_with().get("/today").text
+        s2 = self.step(page, 2)
         self.assertIn(f'data-copy="msg-{pid}"', s2)
         self.assertIn(f'id="msg-{pid}"', s2)
-        self.assertIn("navigator.clipboard.writeText", s2)
+        self.assertIn("navigator.clipboard.writeText", page)
         self.assertIn("✓ I sent it on LinkedIn", s2)
 
     def test_reply_row_and_buttons(self):
@@ -738,7 +745,7 @@ class TodaySteps(WebBase):
         self.assertEqual(body.count("Zebra 42"), 1)
         s3 = self.step(body, 3)
         self.assertIn('Zebra 42 <a href="/scout">Open jobs</a>', s3)
-        self.assertLess(s3.index("Zebra 42"), s3.index("Jobs ("))        # top of the section
+        self.assertLess(s3.index("Zebra 42"), s3.index("Apply to jobs ("))        # top of the section
         # Other pages keep the top banner.
         self.assertIn("Zebra 42", self.client_with().get("/status?msg=Zebra+42&at=step-3").text)
 
@@ -761,7 +768,7 @@ class TodaySteps(WebBase):
         self._pick("Rhea Requested", self.DAY.isoformat(), li_request_at=self.DAY.isoformat())
         self._pick("Opal Open", self.DAY.isoformat())
         s4 = self.step(self.client_with().get("/today").text, 4)
-        self.assertIn("People (1)", s4)
+        self.assertIn("Reach out (1)", s4)
         done = s4[s4.index("Done today"):]
         self.assertIn("Rhea Requested", done)
         self.assertNotIn("Rhea Requested", s4[:s4.index("Done today")])
@@ -771,7 +778,7 @@ class TodaySteps(WebBase):
         self._pick("Ezra Earlier", "2027-01-02", li_request_at="2027-01-02")
         s4 = self.step(self.client_with().get("/today").text, 4)
         self.assertNotIn("Still open from earlier", s4)
-        self.assertIn("People (0)", s4)
+        self.assertIn("Reach out (0)", s4)
 
     def test_job_list_failure_shows_in_step3_with_start_again(self):
         """Item 6: the job list failure is a line in step 3 and Start today comes back."""
@@ -807,7 +814,7 @@ class TodaySteps(WebBase):
         self.conn.commit()
         c = self.client_with()
         s3 = self.step(c.get("/today").text, 3)
-        self.assertIn("Jobs (1 today)", s3)
+        self.assertIn("Apply to jobs (1 today)", s3)
         self.assertIn("3a Decide", s3)
         self.assertIn("You always press Submit.", s3)
         c.post(f"/today/job/{item}/skip")

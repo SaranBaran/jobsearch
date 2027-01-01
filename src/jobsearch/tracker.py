@@ -189,6 +189,15 @@ def can_contact(conn, org_id: int | None, person_id: int | None = None, today: d
 
 # ---------- digest queries ----------
 
+def set_followup(conn, person_id: int, due_at) -> None:
+    """She picks the next follow-up date with someone herself; None = no follow-up planned."""
+    conn.execute("UPDATE follow_ups SET done = 1 WHERE person_id = ? AND done = 0", (person_id,))
+    if due_at:
+        org = conn.execute("SELECT org_id FROM people WHERE id = ?", (person_id,)).fetchone()
+        add_followup(conn, due_at, person_id, org["org_id"], "date you chose")
+    conn.commit()
+
+
 def followups_due(conn, today: date | None = None, within_days: int = 0) -> list[sqlite3.Row]:
     cutoff = ((today or date.today()) + timedelta(days=within_days)).isoformat()
     return conn.execute(

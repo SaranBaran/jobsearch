@@ -718,20 +718,24 @@ def _expire(conn, today: date) -> None:
     conn.commit()
 
 
-def _org_held(conn, org_id: int, today: date | None = None) -> bool:
+def _org_held(conn, org_id: int, today: date | None = None, but: int = 0) -> bool:
     """An unsent pick of a person or recruiter holds its org (a "find a recruiter" task does not). So does a
     LinkedIn request that is still waiting (not accepted yet and under 21 days old), and an accepted request
-    whose message is not sent yet. Dismissed people ("Never") hold nothing."""
+    whose message is not sent yet, and a new connection with a message ready. Dismissed people ("Never") hold nothing.
+    but: a person who does not count (nobody is held up by themselves)."""
+    from .linkedin_flow import new_connections
+    if any(p["org_id"] == org_id and p["id"] != but and p["li_message_path"] for p in new_connections(conn, today or date.today())):
+        return True
     if conn.execute("""SELECT 1 FROM daily_picks WHERE org_id = ? AND status = 'open'
-                       AND kind IN ('person', 'recruiter')""", (org_id,)).fetchone():
+                       AND kind IN ('person', 'recruiter') AND coalesce(person_id, 0) != ?""", (org_id, but)).fetchone():
         return True
     cutoff = ((today or date.today()) - timedelta(days=21)).isoformat()
-    return conn.execute("""SELECT 1 FROM people p WHERE p.org_id = ? AND coalesce(p.pool, '') != 'dismissed'
-                           AND p.li_request_at IS NOT NULL
+    return conn.execute("""SELECT 1 FROM people p WHERE p.org_id = ? AND p.id != ? AND coalesce(p.pool, '') != 'dismissed'
+                           AND p.li_request_at IS NOT NULL AND p.skipped_at IS NULL
                            AND ((p.li_accepted_at IS NULL AND p.li_request_at > ?)
                                 OR (p.li_accepted_at IS NOT NULL AND NOT EXISTS (
                                     SELECT 1 FROM events e WHERE e.person_id = p.id AND e.type = 'sent'
-                                    AND e.at >= p.li_accepted_at)))""", (org_id, cutoff)).fetchone() is not None
+                                    AND e.at >= p.li_accepted_at)))""", (org_id, but, cutoff)).fetchone() is not None
 
 
 def open_earlier(conn, today: date) -> list:
@@ -858,11 +862,13 @@ def _why_from_evidence(person, never_say: list[str], cfg: dict | None = None,
     return outreach.EVIDENCE_WHY.format(title=clean_title(best["quote"])), "evidence"
 
 
-def _draft_pick(conn, pick_id: int, person, cfg: dict, draft_kw: dict, today: date) -> bool:
-    """Draft one pick. False when the drafter blocked it (the caller refills the slot)."""
+def _draft_pick(conn, pick_id: int | None, person, cfg: dict, draft_kw: dict, today: date, *,
+                channel: str | None = None, kind: str | None = None) -> bool:
+    """Draft one pick. False when the drafter blocked it (the caller refills the slot). pick_id None: a message for a
+    new connection, which has no pick. channel / kind: instead of what the person's email and role suggest."""
     from . import outreach
     profile = outreach.load_profile(draft_kw.get("profile_path"))
-    channel = "email" if outreach.valid_email(person["email"]) else "linkedin"
+    channel = channel or ("email" if outreach.valid_email(person["email"]) else "linkedin")
     warm = warm_signals(json.loads(person["evidence_json"] or "[]"), cfg)
     shared = next((s for s, _ in sorted(warm.items(), key=lambda kv: -kv[1]) if s in profile.shared), None)
     org_row = conn.execute("SELECT name FROM organizations WHERE id = ?", (person["org_id"],)).fetchone() \
@@ -874,7 +880,7 @@ def _draft_pick(conn, pick_id: int, person, cfg: dict, draft_kw: dict, today: da
     if job:                                              # Dive Deeper: you applied to this job
         applied_for = job["title"]
         laidlaw = bool(job["laidlaw"]) and "summer" in (job["lists"] or "").split(",")
-    r = outreach.draft(conn, person["id"], channel=channel, shared=shared, why=why, why_source=why_source,
+    r = outreach.draft(conn, person["id"], kind=kind, channel=channel, shared=shared, why=why, why_source=why_source,
                        today=today, applied_for=applied_for, laidlaw=laidlaw, **draft_kw)
     if r.blocked:
         return False
@@ -898,6 +904,23 @@ def _draft_pick(conn, pick_id: int, person, cfg: dict, draft_kw: dict, today: da
     src = {k: draft_kw[k] for k in ("facts_path", "profile_path", "templates") if draft_kw.get(k)}
     reviewer_fix.safe_loop(conn, r.path, check_pages=False, suggest=False, **src)
     return True
+
+
+def connection_blocked(conn, person, today: date) -> str:
+    """Why a new connection gets no message now; "" when they can have one."""
+    if person["org_id"] and _org_held(conn, person["org_id"], today, but=person["id"]):
+        return "another message to this place is still waiting"
+    check = tracker.can_contact(conn, person["org_id"], person["id"], today)
+    return "" if check.ok else check.reasons[0]
+
+
+def write_connection_messages(conn, cfg: dict, today: date, draft_kw: dict) -> None:
+    """A drafted LinkedIn message for everyone connected who has none and may have one. Nothing is sent."""
+    from .linkedin_flow import connected_back, new_connections
+    for p in [*connected_back(conn), *new_connections(conn, today)]:
+        if not p["li_message_path"] and not connection_blocked(conn, p, today):
+            _draft_pick(conn, None, p, cfg, draft_kw, today, channel="linkedin",
+                        kind=None if p["org_id"] else "informational")      # the other kinds name a company
 
 
 def _fill_slot(conn, cfg: dict, day: date, slot: int, used_orgs: set, draft_kw: dict) -> None:
@@ -1020,7 +1043,11 @@ def skip(conn, pick_id: int, cfg: dict, *, never: bool = False, today: date | No
         raise ValueError(f"no pick with id {pick_id}")
     newest = conn.execute("SELECT max(id) FROM daily_picks WHERE date = ? AND slot = ?",
                           (pick["date"], pick["slot"])).fetchone()[0]
-    if pick["status"] != "open" or pick["id"] != newest or not pick["person_id"]:
+    if pick["status"] == "open" and not pick["person_id"]:      # a task ("find a recruiter at X"): only closed
+        conn.execute("UPDATE daily_picks SET status = 'not_now' WHERE id = ?", (pick_id,))
+        conn.commit()
+        return conn.execute("SELECT * FROM daily_picks WHERE id = ?", (pick_id,)).fetchone()
+    if pick["status"] != "open" or pick["id"] != newest:
         # Already handled (double click, re-submit, or sent): change nothing.
         return conn.execute("SELECT * FROM daily_picks WHERE id = ?", (newest,)).fetchone()
     conn.execute("UPDATE daily_picks SET status = ? WHERE id = ?", ("never" if never else "not_now", pick_id))

@@ -231,7 +231,7 @@ class TodayPage(TodayBase):
         r = self.client().get("/today")
         self.assertEqual(r.status_code, 200)
         self.assertIn("Start today", r.text)
-        self.assertIn("Nothing here is sent", r.text)
+        self.assertIn("Nothing is sent by itself", r.text)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM daily_picks").fetchone()[0], 0)
 
     def test_today_make_and_buttons(self):

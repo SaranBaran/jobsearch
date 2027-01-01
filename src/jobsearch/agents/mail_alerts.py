@@ -18,11 +18,12 @@ import imaplib
 import re
 import sqlite3
 import subprocess
+import sys
 from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
-from .. import tracker
+from .. import keys, tracker
 from . import scout, scout_sources
 from .scout_fetch import (Blocked, FetchError, Posting, normalize_url, parse_ashby, parse_greenhouse,
                           parse_lever)
@@ -52,20 +53,18 @@ class LoginFailed(MailError):
 # ---------- Keychain ----------
 
 def no_password_message(account: str) -> str:
+    if sys.platform == "win32":
+        return f"No Gmail app password saved on this computer for {account}. Save it with: python -m jobsearch.keys gmail"
     return (f"No Gmail app password in the Keychain for {account}. Store it with: "
             f"security add-generic-password -s {SERVICE} -a {account} -w  (it asks for the password)")
 
 
 def get_password(account: str, run=subprocess.run) -> str:
     """The app password from the macOS Keychain. Output is captured, never shown; errors carry no secret."""
-    try:
-        r = run(["security", "find-generic-password", "-s", SERVICE, "-a", account, "-w"],
-                capture_output=True, text=True)
-    except OSError:
-        raise NoPassword(no_password_message(account)) from None
-    if r.returncode != 0 or not (r.stdout or "").strip():
+    password = keys.read(SERVICE, account, run)
+    if not password:
         raise NoPassword(no_password_message(account))
-    return r.stdout.rstrip("\r\n")
+    return password
 
 
 # ---------- IMAP (read-only) ----------

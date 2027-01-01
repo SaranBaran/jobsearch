@@ -53,6 +53,29 @@ class Submitted(unittest.TestCase):
         self.assertEqual(got[1], [{"filled": [], "left": [], "why": []}, {"submitted": True, "typed": {}}])
         self.assertEqual(len(got[2]), 1)
 
+    def test_what_she_typed_is_kept_when_she_closes_the_form_without_submitting(self):
+        got = []
+        from playwright.sync_api import BrowserType, BrowserContext
+        launch, new_page = BrowserType.launch, BrowserContext.new_page
+        html = "<form><div data-js-box=0 data-js-was='' data-js-kind=text data-js-label='Do you drive?'><input data-js-field=0 value=Yes></div><input type=file></form>"
+
+        def fake_page(ctx):
+            page = new_page(ctx)
+            page.route("**/*", lambda r: r.fulfill(body=html, content_type="text/html"))
+            return page
+        read, seen = formfill.typed, []
+
+        def typed(page, *a):
+            seen.append(read(page, *a))
+            if len(seen) == 2:
+                page.close()                       # she closes the tab
+            return seen[-1]
+        with mock.patch.object(BrowserType, "launch", lambda s, **k: launch(s, channel="chrome", headless=True)), \
+                mock.patch.object(formfill, "typed", typed), \
+                mock.patch.object(BrowserContext, "new_page", fake_page), mock.patch.object(formfill, "fill", lambda page, *a: {"filled": []}):
+            formfill.open_and_fill([{"url": "https://jobs.ashbyhq.com/x/1", "files": {}, "why": "", "report": got.append}], {})
+        self.assertEqual(got, [{"filled": []}, {"typed": {"do you drive": "Yes"}}])
+
 
 if __name__ == "__main__":
     unittest.main()

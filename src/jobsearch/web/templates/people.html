@@ -1,17 +1,41 @@
 {% extends "base.html" %}
 {% block title %}People{% endblock %}
 {% block content %}
+{% set here = '/people?show=' ~ show ~ ('&q=' ~ q|urlencode if q else '') %}
 <h1>People</h1>
-<form method="get" action="/people"><input name="q" value="{{ q }}" size="40" placeholder="Search name, company or role"> <button>Search</button></form>
-<p class="muted">{{ rows|length }} people, next follow-up first</p>
+<form method="post" action="/people/connected">
+  <label><b>Who accepted you on LinkedIn?</b> <span class="muted">LinkedIn doesn't email about everyone. One person per line: Name, or Name, Company. Their message is then on Today.</span>
+  <textarea name="names" rows="2" style="min-height: 0; background: var(--sheet)" required></textarea></label> <button class="go">Add and write their messages</button>
+</form>
+<p class="tabs">{% for key, label, n in groups %}<a href="/people?show={{ key }}{{ '&q=' ~ q|urlencode if q }}" class="{{ 'on' if key == show }}">{{ label }} {{ n }}</a>{% endfor %}</p>
+<form method="get" action="/people"><input name="q" value="{{ q }}" size="40" placeholder="Search name, company or role"> <button>Search</button>
+  <span class="muted">{{ rows|length }} people</span></form>
+<div class="desk"><div class="scroll">
 {% if rows %}<table>
-  <tr><th>Person</th><th>Company</th><th>Status</th><th>Last contact</th><th>Next follow-up</th></tr>
+  <tr><th style="width: 46%">Person</th><th>Status</th><th>Next</th></tr>
   {% for p in rows %}
-  <tr><td>{% if p.warm %}<span class="warm">★</span> {% endif %}<a href="/people/{{ p.id }}">{{ p.name }}</a> <span class="muted">{{ p.role or '' }}</span></td>
-    <td>{{ p.org or '-' }}</td><td><span class="status">{{ stage(p) }}</span></td>
-    <td>{{ p.last_contacted or '-' }}</td><td>{{ p.follow_up or '-' }}</td></tr>
+  <tr class="{{ 'sel' if sel and sel.p.id == p.id }}"><td>{% if p.warm %}<span class="warm">★</span> {% endif %}<a href="/people/{{ p.id }}"><b>{{ p.name }}</b></a><br><span class="muted">{{ [p.role, p.org]|select|join(', ') }}</span></td>
+    <td><span class="status">{{ stage(p) }}</span>{% if p.last_contacted %}<br><span class="muted">{{ p.last_contacted }}</span>{% endif %}</td>
+    <td>{% if p.skipped_at %}<a href="{{ here }}&sel={{ p.id }}">Skipped</a>{% elif p.li_message_path and group(p) == 'new' %}<a href="{{ here }}&sel={{ p.id }}">Read and send the message</a>{% elif p.follow_up %}Follow up {{ p.follow_up }}{% elif group(p) == 'waiting' %}<a href="{{ here }}&sel={{ p.id }}">Did they accept?</a>{% endif %}</td></tr>
   {% endfor %}
-</table>{% else %}<p class="empty">Nobody found</p>{% endif %}
+</table>{% else %}<p class="empty">Nobody here. Pick another group or clear the search.</p>{% endif %}
+</div>
+{% if sel %}<aside class="pick" style="margin: 0">
+  <h2 class="title"><a href="/people/{{ sel.p.id }}">{{ sel.p.name }}</a></h2>
+  <div class="muted">{{ [sel.p.role, sel.org]|select|join(', ') or 'Company unknown' }}</div>
+  {% for w in sel.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
+  <p><a href="{{ sel.url or sel.search }}" target="_blank" rel="noopener">{{ 'Open profile' if sel.url else 'Find profile' }}</a></p>
+  {% if sel.p.skipped_at %}<p>Skipped {{ sel.p.skipped_at }}.</p>
+  <form method="post" action="/people/{{ sel.p.id }}/skip"><input type="hidden" name="undo" value="1"><button class="go">Put back on Today</button></form>
+  {% elif group(sel.p) == 'waiting' %}<p>Request sent {{ sel.p.li_request_at }}. Their message shows up on Today when they accept.</p>
+  <form method="post" action="/people/{{ sel.p.id }}/accepted"><button class="go">They accepted</button></form>
+  {% elif sel.message %}<textarea readonly id="msg-{{ sel.p.id }}">{{ sel.message }}</textarea>
+  <p class="ok" data-hint hidden>Copied. Paste it into LinkedIn, then come back.</p>
+  <button type="button" class="go" data-first data-copy="msg-{{ sel.p.id }}">Copy message</button>
+  <form class="inline" method="post" action="/people/{{ sel.p.id }}/messaged"><input type="hidden" name="back" value="{{ here }}"><button data-then>✓ I sent it on LinkedIn</button></form>
+  <form class="inline" method="post" action="/people/{{ sel.p.id }}/skip"><input type="hidden" name="back" value="{{ here }}"><button>Skip</button></form>{% endif %}
+</aside>{% endif %}
+</div>
 <h2>Add person</h2>
 <form method="post" action="/people">
   <input name="name" placeholder="Name" required> <input name="org" placeholder="Organization">

@@ -1,0 +1,3 @@
+Which of these facts about a student answer the question on a job form? Reply with one or two fact numbers only, the best first, like: 3, 5. Reply 0 when none of them answers it.
+===
+A student is answering a question on a job form. Finish this sentence with a concrete thing from the job text, in at most 20 plain words: "I would like to". Reply with the sentence only, in English. Do not say anything about the student's past, skills or feelings.

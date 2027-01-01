@@ -23,7 +23,7 @@ MAX_LINES = 30
 def load_watch(path: Path) -> list[dict]:
     if not Path(path).exists():
         return []
-    data = yaml.safe_load(Path(path).read_text()) or []
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or []
     return [{"url": d["url"], "name": d.get("name") or d["url"]} for d in data if d.get("url")]
 
 
@@ -35,7 +35,7 @@ def add_watch(path: Path, url: str, name: str | None) -> None:
         return
     pages.append({"url": url, "name": name or url})
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(yaml.safe_dump(pages, sort_keys=False, allow_unicode=True))
+    Path(path).write_text(yaml.safe_dump(pages, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
 @dataclass

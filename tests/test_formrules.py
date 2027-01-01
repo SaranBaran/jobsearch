@@ -82,12 +82,18 @@ class Rules(unittest.TestCase):
                     ("What is your current level of study?", ["Undergraduate", "Masters"], "Undergraduate"),
                     ("Please select your highest completed level of education.", ["High School Diploma or GED", "Bachelor's Degree"], "High School Diploma or GED")], required=True)
 
+    def test_nom_next_to_prenom_is_the_last_name(self):
+        ask = lambda *labels: [ff.answer_for(f["label"], {"first_name": "Alex", "last_name": "Example", "full_name": "Alex Example"})
+                               for f in formrules.surname([{"label": x} for x in labels])]
+        self.assertEqual(ask("Prénom*", "Nom*"), ["Alex", "Example"])
+        self.assertEqual(ask("Nom*"), ["Alex Example"])
+
     def test_languages(self):
         cefr, words = ["C2", "C1", "B2", "B1", "A"], ["Basic", "Conversational", "Professional Working Proficiency", "Full Professional Proficiency", "Native/Bilingual"]
         self.check([("How would you describe your german language skills?", cefr, "B1"), ("How would you describe your english language skills?", cefr, "C2"),
                     ("English proficiency level", words, "Full Professional Proficiency"), ("German proficiency level", words, "Conversational"),
                     ("What is your level of English (spoken and written)?", ["Beginner (A1-A2)", "Intermediate (B1-B2)", "Advanced (C1-C2)", "Fluent", "Native"], "Fluent"),
-                    ("What is your level in French?", ["Mother tongue", "Fluent", "Beginner"], None), ("What is your level in French?", ["Fluent", "None"], "None"),
+                    ("What is your level in French?", ["Mother tongue", "Fluent", "Beginner"], "Beginner"), ("What is your level in French?", ["Mother tongue", "Fluent"], None), ("What is your level in French?", ["Fluent", "None"], "None"),
                     ("Are you fluent in Dutch or a native?", YN, "No"), ("Are you fluent in English?", YN, "Yes"), ("Is English your primary language?", YN, None),
                     ("Which languages do you speak?", None, A["languages"]), ("What programming languages do you know?", None, None)])
 

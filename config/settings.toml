@@ -53,7 +53,7 @@ out_dir = "data/drafts"
 season = "Summer 2027"
 call_minutes = "15-20"
 # Word limits for the body (greeting to last line, without closing and signature).
-max_words = {inquiry = 150, informational = 150, applied-lead = 150, linkedin-applied-lead = 120, linkedin-inquiry = 120, linkedin-informational = 100, followup = 80, thank-you = 110, recruiter = 140, linkedin-recruiter = 100}
+max_words = {inquiry = 150, informational = 150, applied-lead = 150, linkedin-applied-lead = 120, linkedin-inquiry = 130, linkedin-informational = 100, followup = 80, thank-you = 110, recruiter = 140, linkedin-recruiter = 100}
 # Never ask a contact if they are hiring (Brown networking guide).
 banned = ["are you hiring", "is your team hiring", "any openings", "job openings", "open positions"]
 # Brown cover letter guide: "avoid flowery or boastful language". Flagged, not removed.
@@ -384,7 +384,8 @@ allow_generic = true
 [llm]
 # Any OpenAI-compatible server (Ollama, LM Studio). Optional: the Scout works without it.
 base_url = "http://localhost:11434/v1"
-model = "qwen2.5:7b"
+model = "qwen4-small"          # made from config/qwen4.Modelfile; "qwen3.5:4b" is as fast and needs far less memory
+reasoning_effort = "none"       # no long thinking before each answer; "" for models without it (qwen2.5)
 strong_model = ""
 api_key_env = "JOBSEARCH_LLM_KEY"
 

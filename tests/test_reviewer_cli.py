@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 from unittest import mock
 
+from jobsearch import llm
 from jobsearch import cli, db
 from jobsearch.agents import outreach, reviewer
 from jobsearch.config import settings
@@ -22,7 +23,8 @@ class CliBase(TodayBase):
                 mock.patch.object(outreach.factbank, "load",
                                   side_effect=lambda path=None, _f=outreach.factbank.load: _f(self.facts)), \
                 contextlib.redirect_stdout(out):
-            code = cli.main(["--db", self.db_path, *args])
+            with mock.patch.object(llm, "chat", side_effect=llm.LLMUnavailable("no model in tests")):     # its notes never block
+                code = cli.main(["--db", self.db_path, *args])
         return code, out.getvalue()
 
     def draft(self, **kw):

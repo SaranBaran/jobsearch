@@ -1,5 +1,5 @@
 Hello $salutation,
 
-My name is $name. $intro ${shared}$credibility $why Would you be open to a brief $call_minutes min chat about research or internship opportunities at $org for $season? I am available $availability.
+$intro ${shared}$credibility $why $interest_org Would you be open to a brief $call_minutes min chat about research or internship opportunities there for $season? I am available $availability.
 
 Thank you for your time.

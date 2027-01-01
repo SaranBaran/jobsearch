@@ -141,9 +141,9 @@ def _words(*parts: str) -> int:
 
 def _blank(reply: str, label: str) -> str:
     """One of the two things the model picked from the posting, ready to go mid-sentence; "" if unusable."""
-    m = re.search(rf"^\W*{label}\W*:\s*(.+)$", reply or "", re.M | re.I)
-    text = _lcfirst(" ".join(m.group(1).split()).strip("\"'*. ")) if m else ""
-    text = text.removeprefix("to ")
+    m = re.search(rf"^\W*{label}\b\W*(\w.*)$", reply or "", re.M | re.I)
+    text = _lcfirst(" ".join(m.group(1).split()).strip("\"'*. ")) if m and not re.match(r"(DETAIL|HELP)\W*:", m.group(1), re.I) else ""
+    text = re.sub(r"\b(?:our|your)\b", "the", text.removeprefix("to "), flags=re.I)     # the posting's "our sales team"
     return "" if _ABOUT_APPLICANT.search(text) or _words(text) > 30 else text
 
 

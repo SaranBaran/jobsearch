@@ -143,11 +143,12 @@ def _fill(places: int, want_t: int, want_g: int, targets: list, generics: list) 
 
 
 def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_fn=scout.rank,
-         fetch=None) -> list[Item]:
+         fetch=None, extra: int = 0) -> list[Item]:
     """Make sure `day` has its rundown rows and return them. Calling it again the same day adds nothing
     that was already counted (rows first shown today count even if decided since).
     fetch(conn, opportunity row) -> posting text: reads a chosen job's missing text before it is shown
-    (None = use stored text only)."""
+    (None = use stored text only).
+    extra: see more()."""
     rcfg = settings_from(profile)
     d = day.isoformat()
     quota = dict(zip(LISTS, season_counts(day, rcfg)))
@@ -160,6 +161,10 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
                           (d, d)):
         if not _stale(r, day) and not r["added"]:
             used[r["list"]].append(r)
+
+    if extra:                  # on top of what is there, in the season's proportion
+        summer = round(extra * quota["summer"] / (sum(quota.values()) or 1))
+        quota = {"summer": len(used["summer"]) + summer, "long": len(used["long"]) + extra - summer}
 
     # Eligible new jobs per list, best order first. Lists overlap (a job can be in both), so nothing is removed
     # here; a job summer actually takes is removed from long below.
@@ -186,6 +191,8 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
             due = _due_days(r.deadline, day)
             if due is not None and due < 0:
                 continue                                     # deadline passed
+            if extra and r.id not in fillable:
+                continue
             keep.append(r)
         # Selection is by score, plus FORM_BONUS for near ties; a near deadline only reorders the rows already
         # chosen (_sorted).
@@ -230,7 +237,7 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
             later[L] += [r for r in ranked[L] if bad[L].get(r.id) == "later"]
             ranked[L] = [r for r in ranked[L] if r.id not in bad[L]]
     # Places still empty: the ones with a warning, best first.
-    left = sum(quota.values()) - sum(len(used[L]) + len(chosen[L]) for L in LISTS)
+    left = 0 if extra else sum(quota.values()) - sum(len(used[L]) + len(chosen[L]) for L in LISTS)
     for L in LISTS:
         for r in sorted(later[L], key=lambda r: (-r.final, r.id)):
             if left > 0 and all(r.id != x.id for rows in chosen.values() for x in rows):
@@ -241,10 +248,18 @@ def pick(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, *, rank_
         for r in picked:
             # OR IGNORE: a second Start today running at the same time may have inserted this job already;
             # its row is read back below like any other.
-            conn.execute("INSERT OR IGNORE INTO rundown_items (opportunity_id, list, kind, first_shown, why_fit) "
-                         "VALUES (?, ?, ?, ?, ?)", (r.id, L, _kind(r.kind), d, _why_fit(r)))
+            conn.execute("INSERT OR IGNORE INTO rundown_items (opportunity_id, list, kind, first_shown, why_fit, added) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", (r.id, L, _kind(r.kind), d, _why_fit(r), int(bool(extra))))
     conn.commit()
     return _load(conn, day, rcfg["deadline_days"], scores)
+
+
+def more(conn: sqlite3.Connection, day: date, profile: dict, cfg: dict, n: int, **kw) -> list[int]:
+    """n more jobs on top of the day's picks, only ones the app can prepare to the end: a form it can fill in, no
+    "check first", not a Dive deeper job. Returns the new row ids (fewer when there are not enough)."""
+    last = conn.execute("SELECT coalesce(max(id), 0) FROM rundown_items").fetchone()[0]
+    pick(conn, day, profile, cfg, extra=n, **kw)
+    return [r["id"] for r in conn.execute("SELECT id FROM rundown_items WHERE id > ? AND added = 1 ORDER BY id", (last,))]
 
 
 def _checker(conn: sqlite3.Connection, profile: dict, cfg: dict, fetch):

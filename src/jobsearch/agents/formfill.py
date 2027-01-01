@@ -246,11 +246,19 @@ def asks_why(label: str) -> bool:
     return bool((_WHY.fullmatch(_norm(label or "")) or _WHY_ORG.match(text)) and not _MORE.search(text))
 
 
+_ABOUT = re.compile(r"(please )?((tell us|write|share)( something| a little| a bit| a few words| more)*( about)?|introduce|describe) (you|yourself)|about (you|yourself)")
+
+
+def asks_about_her(label: str) -> bool:
+    """"Tell us about yourself": the Why begins with who she is and what drew her to the job. She reads it before sending."""
+    return bool(_ABOUT.fullmatch(_norm(label or "")))
+
+
 _PROJECT = re.compile(r"technical (achievement|accomplishment)"
-                      r"|\b(describe|tell|share|provide|give|example|what is|what was|what's)\b.{0,60}\b(proud(est)?|impressive|exciting"
+                      r"|\b(describe|tell|share|provide|give|examples?|hearing|what is|what was|what's)\b.{0,60}\b(proud(est)?|impressive|extraordinary|exciting"
                       r"|significant|challenging|ambitious|biggest|favou?rite)\b"
                       r"|\b(project|something)\b.{0,60}\b(proud|impressive|exciting|built)\b", re.I | re.S)
-_DONE = re.compile(r"\b(achievement|accomplishment|projects?|you(['’]ve| have)? (done|built|created|made))\b", re.I)
+_DONE = re.compile(r"\b(achievements?|accomplishments?|projects?|you(['’]ve| have)? (done|built|created|made))\b", re.I)
 _ASKS_MORE = re.compile(r"\b(why|how|differently|learn(ed|t)?|conflict|team ?mates?|mistake|fail\w*|would you|with our team|publications?)\b", re.I)
 
 
@@ -281,6 +289,11 @@ _EACH_TIME = re.compile(r"consent|certify|\bagree|confirm|acknowledge|\bterms\b|
                         r"|\bour\b|motivat|excite|draws you|references?\b", re.I)
 
 
+# Never kept, wherever it is typed: a promise is made anew each time, and numbers that identify her don't belong in a file.
+_PROMISE = re.compile(r"consent|certify|\bagree|confirm|acknowledge|\bterms\b|privacy|signature", re.I)
+_SECRET = re.compile(r"social security|\bssn\b|passport|national (id|insurance)|\btax (id|number)|\biban\b|bank|credit card|password", re.I)
+
+
 def learned_path() -> Path:
     return ROOT / settings.get("forms", {}).get("learned", "data/learned_answers.yaml")
 
@@ -295,13 +308,46 @@ def _ask(label: str, org: str = "") -> str:
 
 
 def learnable(label: str, kind: str, org: str = "") -> str | None:
-    """The key to remember this question under, or None: it is personal, or the answer changes from job to job."""
-    if not _norm(label or "") or kind == "file" or _PERSONAL.search(label) or _THIS_JOB.search(label) \
+    """The key to remember this question under, or None: the answer changes from job to job."""
+    if not _norm(label or "") or kind == "file" or _SECRET.search(label) or _THIS_JOB.search(label) \
             or _EACH_TIME.search(label) or asks_why(label):
         return None
     if _PERMIT.search(label) and not _COUNTRY.search(label):
         return None
     return _ask(label, org)
+
+
+def _for_org(label: str, org: str) -> str:
+    """The key of an answer that only fits one company."""
+    return f"{_ask(label, org)} (for {org})"
+
+
+def known(learned: dict, label: str, org: str = "") -> str | None:
+    """The remembered answer to this question: the one for this company first."""
+    return learned.get(_for_org(label, org)) or learned.get(_ask(label, org))
+
+
+def remember(label: str, kind: str, answer: str, org: str, general: bool) -> None:
+    """Keep an answer the app wrote, so the same box needs no model next time. Editable on the Answers page."""
+    learn({(general and learnable(label, kind, org)) or _for_org(label, org): answer})
+
+
+def to_keep(typed: list[dict], answers: dict, org: str = "") -> dict[str, str]:
+    """What the owner typed or changed on a form ([{label, kind, value}]) as remembered answers. One that changes from job
+    to job, names the company, or differs from her answer on the Answers page is kept for this company only. Not kept:
+    why this job (each job has its own), promises, statements about AI, a work permit without its country."""
+    out = {}
+    for t in typed:
+        label, kind, value = (str(t.get(k) or "").strip() for k in ("label", "kind", "value"))
+        if not value or not _norm(label) or kind == "file" or asks_why(label) or about_her_ai_use(label) or _PROMISE.search(label) \
+                or _SECRET.search(label) or (_PERMIT.search(label) and not _COUNTRY.search(label)):
+            continue
+        key = learnable(label, kind, org)
+        if answer_for(label, answers) is not None or (kind == "long" and _ask(value, org) != _norm(value)):
+            key = None
+        if key or org:
+            out[key or _for_org(label, org)] = value
+    return out
 
 
 def load_learned(path: Path | None = None) -> dict[str, str]:
@@ -410,6 +456,22 @@ def _pick(page, el, answer: str) -> bool:
     return False
 
 
+def _pick_other(page, el) -> bool:
+    """The "Other" of a long list (schools) that does not have the owner's."""
+    for word in ("Other", "Autre"):
+        el.click()
+        el.fill(word)
+        for _ in range(6):
+            page.wait_for_timeout(500)
+            hits = [o for o in page.locator("[role=option]:visible").all() if re.fullmatch(r"\W*(other|autre)\W*", o.inner_text().strip().lower())]
+            if len(hits) == 1:
+                hits[0].click()
+                return True
+    el.fill("")
+    page.keyboard.press("Escape")
+    return False
+
+
 def _choose(el, wanted: list[str]) -> bool:
     """Tick exactly these options of a checkbox / radio question; nothing when one of them is not offered."""
     options = {_norm(o.evaluate("e => e.labels && e.labels[0] ? e.labels[0].innerText : ''")): o
@@ -455,34 +517,36 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
         if path:
             el.set_input_files(str(path))
         return bool(path)
-    if why and f["kind"] in ("long", "text") and asks_why(f["label"]):
+    if why and (f["kind"] in ("long", "text") and asks_why(f["label"]) or f["kind"] == "long" and asks_about_her(f["label"]) and not known(learned, f["label"], org)):
         if 0 < (el.evaluate("e => e.maxLength") or 0) < len(why):
             return False                       # too long for this box: never cut it
         el.fill(why)
         return True
-    known = learned.get(_ask(f["label"], org))
+    known_ = known(learned, f["label"], org)
     answer, q = _question(_label(f), answers)
+    if mine := learned.get(_for_org(f["label"], org)):     # what she typed for this company, word for word
+        answer, q = None, {}
     if q.get("required") and not f.get("required"):
         return False
     if f["kind"] in ("text", "long") and answer and not says_enough(f["label"], answer):
         answer = None
-    if f.get("number"):
+    if f.get("number") and not mine:
         answer = formrules.as_number(f["label"], q, answer, answers)
     elif f["kind"] == "text":
         answer = formrules.in_words(q, answer, answers)
     if f["kind"] == "choice" and answer:
         return _choose_known(el, q, answer)
     if f["kind"] == "choice":
-        return bool(known) and _choose(el, known.split("; "))
+        return bool(known_) and _choose(el, known_.split("; "))
     if f["kind"] == "long":
         ask = f"{f['label']} {f.get('hint', '')}"
-        text = known or answer or (project if asks_project(f["label"], f.get("hint", "")) else "")
+        text = known_ or answer or (project if asks_project(f["label"], f.get("hint", "")) else "")
         room = el.evaluate("e => e.maxLength") or 0
         if not text or 0 < room < len(text) or len(text.split()) > (_word_limit(ask) or 10_000):
             return False
         el.fill(text)
         return True
-    answer = answer or known
+    answer = answer or known_
     if not answer:
         return False
     if f["kind"] == "yesno":
@@ -506,7 +570,7 @@ def _fill_one(page, f: dict, answers: dict, files: dict[str, Path], why: str, pr
             offered[hits[0]].click()
         return True
     if f["kind"] == "combo":
-        return _pick(page, el, answer)
+        return _pick(page, el, answer) or bool(q.get("or_other")) and _pick_other(page, el)
     if f["kind"] == "date" and q.get("month"):
         return False                           # it wants a day, and there is none
     el.fill(answer)
@@ -527,37 +591,62 @@ _HOLDS = """n => {
   return /\\.(docx|pdf)/i.test(box.innerText);
 }"""
 
-# What the questions left for the owner hold now: [{label, kind, value}].
-_TYPED = r"""() => [...document.querySelectorAll("[data-js-left]")].map(box => {
-  const el = box.querySelector("[data-js-field]") || box, text = e => (e ? e.innerText : "").replace(/\s+/g, " ").trim();
+# What a question's box holds now, as text.
+_VALUE = r"""const value = box => {
+  const el = box.matches("[data-js-field]") ? box : box.querySelector("[data-js-field]") || box, text = e => (e ? e.innerText : "").replace(/\s+/g, " ").trim();
   const on = [...box.querySelectorAll("input:checked")].map(e => text(e.labels && e.labels[0])).filter(Boolean);
   const yes = box.querySelector('button[aria-pressed="true"]');
-  const value = yes ? text(yes) : on.length ? on.join("; ")
+  return yes ? text(yes) : on.length ? on.join("; ")
     : el.getAttribute("role") === "combobox" ? text(box.querySelector("[class*=single-value], [class*=multi-value]")) || el.value || "" : el.value || "";
-  return {label: box.getAttribute("data-js-label"), kind: box.getAttribute("data-js-left"), value};
-})"""
+};"""
+# Remember each question on its box, and what the app left in it.
+_MARK = "fields => {" + _VALUE + r"""
+  for (const f of fields) {
+    const b = document.querySelector(`[data-js-box="${f.n}"]`);
+    if (b) { b.setAttribute("data-js-kind", f.kind); b.setAttribute("data-js-label", f.label); b.setAttribute("data-js-was", value(b)); }
+  }
+}"""
+# The boxes that hold something else now: [{label, kind, value}].
+_TYPED = "() => {" + _VALUE + r"""
+  return [...document.querySelectorAll("[data-js-was]")].map(b => ({label: b.getAttribute("data-js-label"), kind: b.getAttribute("data-js-kind"),
+    value: value(b), was: b.getAttribute("data-js-was")})).filter(t => t.value.trim() !== t.was.trim());
+}"""
 
 
-def typed(page, org: str = "") -> dict[str, str]:
-    """What the owner filled in on the open form that may be remembered: {question: answer}. An essay that names the
-    company is not."""
-    out = {}
-    for t in page.evaluate(_TYPED):
-        key = learnable(t["label"], t["kind"], org)
-        if key and t["value"].strip() and not (t["kind"] == "long" and _ask(t["value"], org) != _norm(t["value"])):
-            out[key] = t["value"].strip()
-    return out
+def typed(page, org: str = "", answers: dict | None = None) -> dict[str, str]:
+    """What the owner typed or changed on the open form, as answers to remember."""
+    return to_keep(page.evaluate(_TYPED), answers or {}, org)
+
+
+def _write_one(page, f: dict, write) -> bool:
+    """Let the app write an answer for a box nothing fits: write(f with its limit) -> text or "". What the owner typed
+    there meanwhile stays."""
+    el = page.locator(f'[data-js-field="{f["n"]}"]')
+    try:
+        if f["kind"] in ("yesno", "choice", "combo"):      # "Do you have experience with Docker?": an approved fact says so
+            text = write(f)
+            return bool(text) and _fill_one(page, f, {}, {}, "", "", {_ask(f["label"]): text}, "")
+        text = write({**f, "max": max(el.evaluate("e => e.maxLength || 0"), 0)}) if f["kind"] in ("long", "text") else ""
+        if not text or el.input_value().strip():
+            return False
+        el.fill(text)
+        # Blue = written by the app, to read.
+        page.evaluate("""f => { const b = document.querySelector(`[data-js-box="${f.n}"]`); if (!b) return;
+                                b.style.outline = "3px solid royalblue"; }""", f)
+        return True
+    except Exception:                          # noqa: BLE001 - the box stays hers
+        return False
 
 
 def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: str = "", learned: dict | None = None,
-         org: str = "") -> dict:
+         org: str = "", write=None) -> dict:
     """Fill what is certain on the open page. {'filled', 'left', 'why' (long texts to read): [labels]}. project: a story for
-    "your biggest achievement" questions; learned: load_learned(). Only what the page still holds a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
+    "your biggest achievement" questions; learned: load_learned(); write: see _write_one. Only what the page still holds a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
     page.wait_for_selector("input[type=file]", state="attached", timeout=30_000)
     page.wait_for_timeout(1500)
     no_ai = ai_rule(page.inner_text("body"))              # filled in all the same: the owner is told and checks
     project = answers.get("project") or project            # her own words from the Answers page win
-    fields = page.evaluate(_SCAN)
+    fields = formrules.surname(page.evaluate(_SCAN))
     todo, held = fields, set()
     for _ in range(2):
         tried = []
@@ -577,13 +666,16 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: st
         todo = [f for f in fields if f["n"] not in held]
         if all(f["n"] in held for f in tried):
             break
+    wrote = [f for f in todo if write and _write_one(page, f, write)]
+    held |= {f["n"] for f in wrote}
+    todo = [f for f in todo if f["n"] not in held]
     for f in todo:
         page.evaluate("""f => { const b = document.querySelector(`[data-js-box="${f.n}"]`); if (!b) return;
-                                b.style.outline = "3px solid orange";
-                                b.setAttribute("data-js-left", f.kind); b.setAttribute("data-js-label", f.label); }""", f)
+                                b.style.outline = "3px solid orange"; }""", f)
+    page.evaluate(_MARK, [f for f in fields if f["kind"] != "file"])
     name = lambda f: f["label"] or "(no label)"
     return {"no_ai": no_ai, "filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo],
-            "why": [name(f) for f in fields if f["n"] in held and (f["kind"] == "long" or (why and f["kind"] == "text" and asks_why(f["label"])))]}
+            "why": [name(f) for f in fields if f["n"] in held and (f["kind"] == "long" or f in wrote or (why and f["kind"] == "text" and asks_why(f["label"])))]}
 
 
 KEEP_SECONDS = 20       # a submitted form's "thank you" page stays this long, then its tab closes
@@ -614,7 +706,7 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
             try:
                 page = tabs.new_page()
                 page.goto(form_url(j["url"]), wait_until="domcontentloaded", timeout=60_000)
-                j["report"](fill(page, j.get("answers", answers), j["files"], j["why"], j.get("project", ""), load_learned(), j.get("org", "")))
+                j["report"](fill(page, j.get("answers", answers), j["files"], j["why"], j.get("project", ""), load_learned(), j.get("org", ""), j.get("write")))
                 waiting[page] = j
             except FormError as e:
                 j["report"]({"error": str(e)})
@@ -624,6 +716,10 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
             open_one(j)
         notes: dict = {}                       # tab -> what the owner typed there, as last seen
         done: dict = {}                        # confirmed tab -> when to close it
+
+        def keep(page) -> None:                # closed without a confirmed submit: what she typed is kept all the same
+            if notes.get(page):
+                waiting[page]["report"]({"typed": notes.pop(page)})
         try:
             while tabs.pages:
                 tabs.pages[0].wait_for_timeout(1000)
@@ -631,9 +727,11 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
                     try:
                         if page.is_closed() or not submitted(page):
                             if page.is_closed():
+                                keep(page)
                                 del waiting[page]
                             else:
-                                notes[page] = typed(page, waiting[page].get("org", "")) or notes.get(page, {})
+                                j = waiting[page]
+                                notes[page] = typed(page, j.get("org", ""), j.get("answers", answers)) or notes.get(page, {})
                             continue
                     except Error:              # between two pages: look again in a second
                         continue
@@ -648,3 +746,5 @@ def open_and_fill(jobs: list[dict], answers: dict, more=None) -> None:
                         page.close()
         except Error:
             pass                               # the whole browser was closed
+        for page in waiting:
+            keep(page)

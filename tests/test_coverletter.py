@@ -144,6 +144,13 @@ class Cover(unittest.TestCase):
                     "DETAIL: my degree in law\nHELP: test models", "DETAIL: meshes\nHELP: use my law degree"):
             self.assertEqual(self.auto_why(bad, org="Org A"), "", bad)
 
+    def test_a_usable_answer_is_not_thrown_away_over_one_word(self):
+        """The owner saw "The local model gave no suggestion" because the posting said "our sales team"."""
+        got = self.auto_why("**DETAIL:** the tools for our sales team\nHELP\nbuild and test your builds", org="Org A")
+        self.assertIn("the tools for the sales team", got)
+        self.assertIn("build and test the builds", got)
+        self.assertEqual(self.auto_why("DETAIL:\nHELP: test models", org="Org A"), "")
+
     def test_auto_why_tells_the_short_form_of_a_long_fact(self):
         self.facts.write_text(FACTS.replace("Train segmentation models on 3D mesh datasets.",
             "Train segmentation models on 3D mesh datasets (e.g., scans), collaborating with a team on tools."), encoding="utf-8")

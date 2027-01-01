@@ -1,0 +1,6 @@
+# Qwen4 for a computer with 16 GB of memory: a small build whose big word table stays on the disk (use_mmap).
+# ollama create qwen4-small -f config/qwen4.Modelfile        (downloads 21.8 GB the first time)
+FROM hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ1_M
+PARAMETER use_mmap true
+PARAMETER num_ctx 4096
+PARAMETER num_batch 256

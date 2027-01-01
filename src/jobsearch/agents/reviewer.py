@@ -205,9 +205,9 @@ def _tracker_text(conn, rec: dict) -> str:
             parts += [p["name"], p["role"], p["salutation"], p["org"]]
         parts += [r["at"] for r in conn.execute("SELECT at FROM events WHERE person_id = ?", (pid,))]
     if oid:
-        o = conn.execute("SELECT name FROM organizations WHERE id = ?", (oid,)).fetchone()
+        o = conn.execute("SELECT name, interest FROM organizations WHERE id = ?", (oid,)).fetchone()
         if o:
-            parts.append(o["name"])
+            parts += [o["name"], o["interest"]]
     # Who it was addressed to, as recorded; for a cover letter also the org and position you named
     # (the packet check compares the org with the posting).
     for key in ("to", "salutation", "org", "position", "applied_for"):

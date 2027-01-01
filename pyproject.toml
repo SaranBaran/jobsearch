@@ -26,4 +26,4 @@ dependencies = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-"jobsearch.web" = ["templates/*.html"]
+"jobsearch.web" = ["templates/*.html", "static/*"]

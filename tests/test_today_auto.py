@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from jobsearch import db, tracker
-from jobsearch.agents import coverletter, formfill, packet, reviewer, rundown, scout_profile
+from jobsearch.agents import coverletter, extension, formfill, packet, reviewer, rundown, scout_fetch, scout_profile
 from tests.test_people_score import CFG
 from tests.test_web_c import WebBase
 
@@ -63,7 +63,7 @@ class Auto(WebBase):
         self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY, prewrite=True,
                               allowed_hosts=("testserver",), packet_runner=runner, rundown_pick=lambda conn, d: [],
                               reply_scan=lambda w: set(), accept_check=lambda *a: [], chat_fn=chat, form_opener=opener,
-                              notify=self.notes.append)
+                              notify=self.notes.append, postings_dir=self.out.name)
         return TestClient(self.app, follow_redirects=False)
 
     def finish_threads(self):
@@ -87,6 +87,63 @@ class Auto(WebBase):
         self.assertIsNone(rundown.dive_reason(self.conn, oid, PROFILE))
         tracker.record_event(self.conn, "sent", person_id=ann, at=DAY)
         self.assertIn("Org C", rundown.dive_reason(self.conn, oid, PROFILE))
+
+    def test_apply_on_the_job_page_opens_the_filled_in_form_and_submitting_marks_it_applied(self):
+        oid = tracker.add_opportunity(self.conn, tracker.get_or_create_org(self.conn, "Org A"), "Vision Intern", lists="summer",
+                                      posting_text="We make cameras.", url=URL)
+        self.conn.commit()
+        c = self.make_client()
+        c.post(f"/jobs/{oid}/apply")
+        self.finish_threads()
+        self.finish_threads()                                   # the form window starts from the first thread
+        self.assertEqual(len(self.opened), 1)
+        self.assertEqual(self.opened[0][0]["url"], URL)
+        self.assertEqual(self.conn.execute("SELECT status FROM opportunities WHERE id = ?", (oid,)).fetchone()[0], "new")      # not yet
+        self.opened[0][0]["report"]({"submitted": True})
+        self.assertIn("Applied on 2027-01-04", self.ext(c, "job", URL)["text"])
+        c.post(f"/jobs/{oid}/apply")                            # a second click does nothing
+        self.finish_threads()
+        self.assertEqual(len(self.opened), 1)
+
+    def ext(self, c, path, url, **body):
+        return c.post(f"/ext/{path}", json={"url": url, **body}, headers={"origin": extension.ORIGIN}).json()
+
+    def test_apply_button_saves_a_new_posting_first(self):
+        url = "https://jobs.ashbyhq.com/org-z/11111111-2222-3333-4444-555555555555"
+        new = scout_fetch.Posting(org="Org Z", title="Robot Intern", location="Berlin", text="Build robots.", url=url, ats="ashby",
+                                  external_id=url[-36:], source="ats")
+        with mock.patch.object(scout_fetch, "fetch_posting", return_value=new) as fetch:
+            c = self.make_client()
+            self.assertEqual(self.ext(c, "job", url)["button"], "Apply")
+            self.assertEqual(fetch.call_count, 0)               # nothing is read or saved before her click
+            self.assertEqual(self.conn.execute("SELECT count(*) FROM opportunities WHERE title = 'Robot Intern'").fetchone()[0], 0)
+            self.assertEqual(self.ext(c, "apply", url + "/application?utm_source=x")["state"], "working")
+            self.finish_threads()
+            self.finish_threads()
+            self.ext(c, "apply", url)
+            self.finish_threads()
+            self.finish_threads()
+            self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM opportunities WHERE title = 'Robot Intern'").fetchone()[0], 1)
+        self.assertEqual(len(self.opened), 2)                   # she closed the form without submitting: it opens again
+
+    def test_apply_says_why_it_stopped(self):
+        c = self.make_client()
+        self.assertIn("doesn't know", self.ext(c, "apply", "https://example.org/jobs/1")["text"])
+        with mock.patch.object(scout_fetch, "fetch_posting", side_effect=scout_fetch.FetchError("gone")):
+            self.assertIn("may be closed", self.ext(c, "apply", "https://jobs.ashbyhq.com/org-z/11111111-2222-3333-4444-555555555555")["text"])
+        self.assertEqual(c.post("/ext/apply", json={"url": URL}).status_code, 403)           # only the extension may ask
+        self.assertEqual(self.opened, [])
+
+    def test_a_submit_in_her_own_chrome_marks_it_applied(self):
+        i, oid = self.job(status="ready")
+        lever = "https://jobs.lever.co/org-a/11111111-2222-3333-4444-555555555555"
+        self.conn.execute("UPDATE opportunities SET url = ? WHERE id = ?", (lever, oid))
+        self.conn.commit()
+        c = self.make_client()
+        self.assertEqual(self.ext(c, "submitted", lever + "/thanks", text="Please fill in the form"), {"applied": False})
+        self.assertEqual(self.ext(c, "submitted", lever + "/thanks", text="Thank you for applying!"), {"applied": True})
+        self.assertEqual(self.status(i), "applied")
 
     def test_start_today_readies_every_job_without_a_click(self):
         easy, _ = self.job()
@@ -182,7 +239,7 @@ class Auto(WebBase):
         for d in self.dirs:
             (d / "p.docx").write_bytes(b"docx")
         c = self.make_client()
-        self.hold = 0.5
+        self.hold = 2
         c.post("/today/fill-all")
         time.sleep(0.2)
         self.assertIn("Filled in 1 answers", c.get("/today").text)

@@ -1,0 +1,61 @@
+# Checks on a real Windows computer: the tests, and the whole setup with made-up data.
+name: windows
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "1"
+  PYTHONPATH: src
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q -e . -c scripts/constraints.txt
+      - shell: bash
+        run: |
+          files=$(ls tests/test_*.py | awk "NR % 4 == ${{ matrix.part }}" | sed 's#/#.#; s#\.py$##')
+          python -m unittest $files
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Pack made-up data
+        shell: bash
+        run: |
+          pip install -q -e . -c scripts/constraints.txt
+          mkdir -p data && for n in scout people outreach; do cp config/$n.example.yaml data/$n.yaml; done
+          python -m jobsearch init
+          python scripts/pack_windows.py --out "$RUNNER_TEMP/p.zip" --branch "${{ github.ref_name }}"
+      - name: Run the setup twice (the second time skips what is done)
+        shell: powershell
+        run: |
+          Expand-Archive "$env:RUNNER_TEMP\p.zip" "$env:RUNNER_TEMP\p"
+          foreach ($i in 1..2) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\p\jobsearch-windows\setup.ps1" -Dest "$HOME\jobsearch" -Model qwen3.5:4b -NoWindows
+            if ($LASTEXITCODE -ne 0) { Get-Content "$HOME\jobsearch\data\app.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
+          }
+      - name: Use it
+        shell: powershell
+        run: |
+          foreach ($p in "today", "people", "tracker", "answers") { (Invoke-WebRequest "http://127.0.0.1:8001/$p" -UseBasicParsing).StatusCode }
+          powershell -ExecutionPolicy Bypass -File "$HOME\jobsearch\scripts\windows_app.ps1" restart
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -ExecutionPolicy Bypass -File "$HOME\jobsearch\scripts\windows_app.ps1" stop
+          Start-Sleep 3
+          if (Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue) { "still running"; exit 1 }
+          cd "$HOME\jobsearch"
+          .venv\Scripts\python.exe -c "from jobsearch import llm; from jobsearch.agents import pagecheck, fontmetrics; from pathlib import Path; print(llm.chat([{'role':'user','content':'Say hi'}], timeout=300)); print(pagecheck.page_count(Path('templates/cover_letter.docx'))); assert fontmetrics._font(False, False)"
+          exit $LASTEXITCODE

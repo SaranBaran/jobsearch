@@ -107,6 +107,26 @@ class Api(_Forms):
         self.assertEqual((f.status_code, f.content), (200, b"docx"))
         self.assertEqual(self.post("file", which="../x").status_code, 404)
 
+    def test_typed_answers_are_kept_and_used_again(self):
+        r = self.post("typed", fields=[q("Do you drive?", value="Yes"), q("First Name", value="Sam"), q("I agree to the terms", "choice", value="Yes")])
+        self.assertEqual(r.json(), {"kept": 2})
+        self.assertEqual(formfill.load_learned(), {"do you drive": "Yes", "first name (for Org A)": "Sam"})
+        self.assertEqual(self.post(fields=[q("Do you drive?"), q("First Name")]).json()["answers"], [{"text": "Yes"}, {"text": "Sam"}])
+        self.assertEqual(self.post("typed", headers={}, fields=[]).status_code, 403)
+
+    def test_a_box_nothing_fits_is_written_in_the_background(self):
+        import time
+        from jobsearch.agents import formwrite
+        with mock.patch.object(formwrite, "write", return_value=("I built a mesh tool.", True)):
+            r = self.post(fields=[q("First Name"), q("Which tools have you built?", "long"), q("What salary do you want?", "long")]).json()
+            self.assertEqual((r["answers"], r["writing"]), ([{"text": "Alex"}, None, None], [1]))
+            for _ in range(50):
+                if formfill.load_learned():
+                    break
+                time.sleep(0.1)
+        r = self.post(fields=[q("Which tools have you built?", "long")]).json()
+        self.assertEqual((r["answers"], r["writing"]), ([{"text": "I built a mesh tool."}], []))
+
     def test_current_company_fits_the_open_job(self):
         formfill.save_answers({"company": "Center C", "company_rights": "Group R"})
         self.assertEqual(self.post(fields=[q("Current company")]).json()["answers"], [{"text": "Center C"}])
@@ -205,29 +225,39 @@ class OnThePage(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
 
+    writing = 0             # how many more times the app says it is still writing the long box
     newer = None            # the version the app has, when it is newer than the loaded one
 
     def open(self, html, url=JOB + "/apply/applyManually"):
         """The page with content.js on it; the app's side is ext.reply itself."""
         page = self.browser.new_page()
         self.addCleanup(page.close)
-        self.asked, self.updates = [], []
+        self.asked, self.updates, self.typed, self.sent = [], [], [], []
 
         def send(raw):
             m = json.loads(raw)
             if m["type"] in ("version", "reload"):
                 self.updates.append(m["type"])
                 return {"update": self.newer}
+            if m["type"] == "submitted":
+                self.sent.append(m["text"])
+                return {"applied": True}
+            if m["type"] == "typed":
+                self.typed.append({f["label"]: f["value"] for f in m["fields"]})
+                return {"kept": 1}
             self.asked.append(m)
             if m["type"] == "file":
                 return {"name": "cv.pdf", "mime": "application/pdf", "data": "ZG9jeA=="}
+            if self.writing and any(f["label"] == "Which tools have you built?" for f in m["fields"]):
+                self.writing -= 1
+                return {"job": "", "note": "Still writing 1.", "answers": [None], "writing": [0]}
             return {"job": "Research Intern · Org A", "note": "",
-                    "answers": [ext.reply(f, ANSWERS, learned={}, why="I like meshes.", project="", org="Org A") for f in m["fields"]]}
+                    "answers": [ext.reply(f, ANSWERS, learned={"which tools have you built": "A mesh tool."}, why="I like meshes.", project="", org="Org A") for f in m["fields"]]}
         page.expose_function("pySend", send)
         page.route("**/*", lambda r: r.fulfill(body=f"<!doctype html><body>{html}</body>", content_type="text/html"))
         page.goto(url)
         page.evaluate("window.chrome = {runtime: {sendMessage: m => pySend(JSON.stringify(m))}}")
-        page.add_script_tag(content=(ROOT / "extension" / "content.js").read_text(encoding="utf-8"))
+        page.add_script_tag(content=(ROOT / "extension" / "content.js").read_text(encoding="utf-8").replace("}, 20000);", "}, 500);"))
         return page
 
     def done(self, page):
@@ -342,6 +372,40 @@ class OnThePage(unittest.TestCase):
         self.assertEqual((page.input_value("#h"), page.input_value("#c")), ("", ""))
         self.assertEqual(page.locator("[style*=orange]").count(), 2)
 
+    def test_comes_back_to_a_box_the_app_is_still_writing(self):
+        self.writing = 2
+        page = self.open('<div data-automation-id="formField-t"><label for="t">Which tools have you built?</label><textarea id="t"></textarea></div>')
+        page.wait_for_function("document.querySelector('#t').value === 'A mesh tool.'", timeout=15_000)
+        self.done(page)
+        self.assertEqual(page.locator("[style*=orange]").count(), 0)
+        self.assertEqual(len(self.asked), 3)                               # the third time it got its answer
+
+    def test_sends_what_she_typed_or_changed_when_the_page_is_finished(self):
+        page = self.open("""<div data-automation-id="formField-a"><label for="a">First Name</label><input id="a"></div>
+          <div data-automation-id="formField-g"><label for="g">Github</label><input id="g"></div>
+          <div data-automation-id="formField-d"><label for="d">Do you drive?</label><input id="d"></div><button type="button" id="s">Submit</button><button type="button" id="x">Help</button>""")
+        self.done(page)
+        page.fill("#a", "Sam")
+        page.fill("#d", "Yes")
+        page.click("#x")
+        self.assertEqual(self.typed, [])
+        page.click("#s")
+        page.click("#s")
+        page.wait_for_timeout(300)
+        self.assertEqual(self.typed, [{"First Name": "Sam", "Do you drive?": "Yes"}])        # once, and not what the app filled in
+
+    def test_tells_the_app_when_the_site_confirms_her_submit(self):
+        page = self.open("""<div id="f"><div data-automation-id="formField-a"><label for="a">First Name</label><input id="a"></div>
+          <input type="file"><button type="button" id="s">Submit application</button></div>""")
+        self.done(page)
+        page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>Thank you for applying soon.</p>')")
+        page.click("#s")
+        page.wait_for_timeout(1500)
+        self.assertEqual(self.sent, [])                        # the form is still there
+        page.evaluate("document.querySelector('#f').remove()")
+        page.wait_for_timeout(1500)
+        self.assertEqual(len(self.sent), 1)
+
     def test_what_she_changes_is_left_alone(self):
         page = self.open(WORKDAY)
         self.done(page)
@@ -350,14 +414,46 @@ class OnThePage(unittest.TestCase):
         self.assertEqual(page.input_value("#a"), "")
 
 
+class ApplyButton(unittest.TestCase):
+    setUpClass, tearDownClass = classmethod(OnThePage.setUpClass.__func__), classmethod(OnThePage.tearDownClass.__func__)
+
+    def test_shows_on_a_posting_and_starts_only_on_her_click(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        asked = []
+
+        def send(raw):
+            asked.append(json.loads(raw)["type"])
+            return {"state": "working", "text": "Writing"} if asked[-1] == "apply" else {"state": "new", "text": "", "button": "Apply"}
+        page.expose_function("pySend", send)
+        page.route("**/*", lambda r: r.fulfill(body="<!doctype html><body>Job</body>", content_type="text/html"))
+
+        def go(url):
+            asked.clear()
+            page.goto(url)
+            page.evaluate("window.chrome = {runtime: {sendMessage: m => pySend(JSON.stringify(m))}}")
+            page.add_script_tag(content=(ROOT / "extension" / "apply.js").read_text(encoding="utf-8"))
+            page.wait_for_timeout(500)
+        job = "jobs.lever.co/org-a/11111111-2222-3333-4444-555555555555"
+        for url in ("https://jobs.lever.co/org-a", f"https://{job}/apply"):         # no single job; the form itself
+            go(url)
+            self.assertEqual((asked, page.locator("#jobsearch-apply").count()), ([], 0), url)
+        go(f"https://{job}")
+        self.assertEqual(asked, ["job"])
+        box = page.locator("#jobsearch-apply").bounding_box()
+        page.mouse.click(box["x"] + 40, box["y"] + 25)
+        page.wait_for_selector("#jobsearch-apply[data-state=working]", state="attached", timeout=5000)
+        self.assertEqual(asked[:2], ["job", "apply"])
+
+
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("1.7", "72bd72d40bf1")
+    RELEASED = ("2.0", "532fd7270c63")
 
     def test_every_change_has_a_new_version(self):
         import hashlib
         m = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
-        code = b"".join((ROOT / "extension" / f).read_bytes() for f in ("background.js", "content.js"))
+        code = b"".join((ROOT / "extension" / f).read_bytes() for f in ("background.js", "content.js", "apply.js"))
         self.assertEqual((m["version"], hashlib.sha256(code).hexdigest()[:12]), self.RELEASED)
 
     def test_the_id_matches_the_app_and_it_reaches_only_this_computer(self):

@@ -137,7 +137,7 @@ _LANGUAGES = ("english german french dutch spanish italian portuguese arabic chi
 _LEVELS = {"c2": ["c2", "fluent", "full professional", "native/bilingual", "bilingual", "advanced", "proficient"], "c1": ["c1", "advanced", "fluent", "full professional"],
            "b2": ["b2", "upper intermediate", "intermediate", "professional working"], "b1": ["b1", "intermediate", "conversational", "limited working"],
            "a2": ["a2", "beginner", "elementary", "basic"], "a1": ["a1", "beginner", "basic"], "proficient": ["proficient", "advanced"],
-           "native": ["native", "mother tongue", "native/bilingual", "c2", "fluent"], "none": ["none", "no knowledge", "not at all", "no proficiency"]}
+           "native": ["native", "mother tongue", "native/bilingual", "c2", "fluent"], "none": ["none", "no knowledge", "not at all", "no proficiency", "a0", "a1", "beginner", "basic", "elementary"]}
 
 
 def _language(label: str, answers: dict) -> tuple[str | None, dict] | None:
@@ -167,8 +167,32 @@ def _done_by(label: str, answers: dict) -> tuple[str | None, dict] | None:
     return ("Yes" if terms & {(t, year) for t in mine} else None), YESNO
 
 
+def _links(label: str, answers: dict) -> str | None:
+    """One box for all links: "Links" gets every one, "GitHub, LinkedIn or website" the first it names."""
+    lab = re.sub(r"\W+", " ", label.lower()).strip()
+    named = sorted((lab.find(k), k) for k in ("github", "linkedin", "website") if k in lab.split())
+    if lab in ("links", "your links", "relevant links", "links to your work"):
+        return ", ".join(dict.fromkeys(answers[k] for k in ("linkedin", "github", "website") if answers.get(k))) or None
+    if len(named) > 1 and re.search(r"\b(or|url|urls|link|links)\b", lab):
+        mine = list(dict.fromkeys(answers[k] for _, k in named if answers.get(k)))
+        return (mine[0] if re.search(r"\bor\b", lab) else ", ".join(mine)) if mine else None
+    return None
+
+
+def surname(fields: list[dict]) -> list[dict]:
+    """In a French form that also asks for the first name ("Prénom"), "Nom" is the last name, not the whole one."""
+    plain = lambda f: re.sub(r"\W+", "", str(f.get("label") or "").lower())
+    if any(plain(f) in ("prénom", "prénoms") for f in fields):
+        for f in fields:
+            if plain(f) == "nom":
+                f["label"] = str(f["label"]).replace("Nom", "Nom (last name)").replace("NOM", "NOM (last name)")
+    return fields
+
+
 def decide(label: str, answers: dict) -> tuple[str | None, dict] | None:
     """(answer or None, how to find it among options), or None when form_questions.yaml should decide."""
+    if links := _links(label or "", answers):
+        return links, {"id": "links"}
     if (done := _done_by(label or "", answers)) is not None:
         return done
     if re.match(r"\W*will you in the future require (immigration|visa) sponsorship\b", label or "", re.I):
@@ -206,7 +230,7 @@ def match(q: dict, value: str, said: list[str]) -> list[int] | None:
         plain = [i for i, o in enumerate(said) if re.match(r"yes\b", o) and not re.search(r"\b(local|locally|already live)\b", o)]
         return plain or [i for i, o in enumerate(said) if re.match(r"i (would )?need to relocate\b", o) and len(said) > 2]
     if q.get("or_other"):                      # a list of schools without hers: "Other"
-        return [i for i, o in enumerate(said) if re.sub(r"\s*\([^)]*\)$", "", o) == value.lower()] or [i for i, o in enumerate(said) if re.match(r"other\b", o)]
+        return [i for i, o in enumerate(said) if re.sub(r"\s*\([^)]*\)$", "", o) == value.lower()] or [i for i, o in enumerate(said) if re.match(r"\W*(other|autre)\b", o)]
     if q.get("levels"):
         for way in q["levels"]:
             if hits := [i for i, o in enumerate(said) if re.match(re.escape(way) + r"(?!\w)", o)]:

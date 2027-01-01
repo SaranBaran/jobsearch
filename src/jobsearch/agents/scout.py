@@ -482,7 +482,7 @@ def write_posting_file(postings_dir: Path, opp_id: int, p: Posting) -> None:
         return
     postings_dir.mkdir(parents=True, exist_ok=True)
     head = [p.title, p.org, p.location, p.url]
-    (postings_dir / f"{opp_id}.txt").write_text("\n".join(x for x in head if x) + "\n\n" + p.text.strip() + "\n")
+    (postings_dir / f"{opp_id}.txt").write_text("\n".join(x for x in head if x) + "\n\n" + p.text.strip() + "\n", encoding="utf-8")
 
 
 def save_posting(conn: sqlite3.Connection, p: Posting, *, lists: str | None = None,
@@ -686,7 +686,7 @@ def prompt_key(lst: str, profile: dict) -> str:
     """Hash of what shapes an LLM score besides the posting: model, prompt file and your priorities."""
     from ..config import settings
     path = _ROOT / "prompts" / "scout" / f"score_{lst}.txt"
-    template = path.read_text() if path.exists() else ""
+    template = path.read_text(encoding="utf-8") if path.exists() else ""
     model = settings.get("llm", {}).get("model", "")
     return text_hash(f"{model}\n{template}\n{profile.get('priorities', {}).get(lst, '')}")
 
@@ -709,7 +709,7 @@ def llm_pass(conn: sqlite3.Connection, lst: str, profile: dict, cfg: dict, *, to
     from ..config import settings
     chat_fn = chat_fn or llm.chat
     model = settings.get("llm", {}).get("model", "")
-    template = (_ROOT / "prompts" / "scout" / f"score_{lst}.txt").read_text()
+    template = (_ROOT / "prompts" / "scout" / f"score_{lst}.txt").read_text(encoding="utf-8")
     pkey = prompt_key(lst, profile)
     ranked = rank(conn, lst, profile, cfg)
     by_rule = sorted([r for r in ranked if r.screen != "skip"], key=lambda r: -r.rule_score)

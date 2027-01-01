@@ -4,20 +4,23 @@
 {% macro note(where) %}{# the redirect's message, shown where the browser lands (base.html shows it otherwise) #}
 {% if msg and at == where %}<p class="note">{{ msg }}{% if next %} <a href="{{ next }}">{{ nextlabel or 'Open' }}</a>{% endif %}</p>{% endif %}
 {% endmacro %}
+{% macro task(r) %}{% set t = (r.reason or '').split(', then:')[0] %}{{ t[:1]|upper }}{{ t[1:] }}{% endmacro %}
 {% macro card(x) %}
-<div class="pick {{ 'done' if x.row.status != 'open' }}" id="pick-{{ x.row.id }}">
-  <b>{{ x.row.date }} · slot {{ x.row.slot }}</b> <span class="muted">{{ x.row.kind }} · {{ x.row.status }}</span><br>
+<div class="pick {{ 'done' if x.row.status != 'open' }}" id="pick-{{ x.row.id }}" data-title="{{ x.person.name if x.person else task(x.row) }}" data-sub="{{ ('Email' if x.is_email else 'LinkedIn') ~ (', ' ~ x.person.org if x.person.org else '') if x.person else '' }}">
   {% if x.person %}
-    <b><a href="/people/{{ x.person.id }}">{{ x.person.name }}</a></b> · {{ x.person.org or '-' }} · {{ x.person.role or '' }}<br>
+    <h3 class="title"><a href="/people/{{ x.person.id }}">{{ x.person.name }}</a></h3>
+    <div class="muted">{{ [x.person.role, x.person.org]|select|join(', ') }}</div>
     <div class="muted">{% if x.is_email %}Email to {{ x.person.email }}{% else %}No email: LinkedIn{% endif %}</div>
     {% for t in x.tags %}<span class="tag">{{ t }}</span>{% endfor %}
-    {% if x.row.reason %}<div class="muted">why picked: {{ x.row.reason }}</div>{% endif %}
+    {% if x.row.reason %}<div class="muted">Why them: {{ x.row.reason }}{% if x.row.date != day %} (on Today since {{ x.row.date }}){% endif %}</div>{% endif %}
     {% for e in x.evidence %}<div class="muted">· {{ e.signal }}: “{{ e.quote }}”
       {% if e.source == 'candidate' %}(you said){% elif e.url %}(<a href="{{ e.url }}" target="_blank" rel="noopener">source</a>){% endif %}</div>{% endfor %}
   {% else %}
-    <div>{{ x.row.reason or '' }}</div>
+    <h3 class="title">{{ task(x.row) }}</h3>
+    {% if x.row.status == 'open' %}<p class="muted">Search for them, then add who you find under People, or skip it.</p>
+    <form method="post" action="/today/{{ x.row.id }}/not-now"><button class="go">Done or not now</button></form>{% endif %}
   {% endif %}
-  {% for u in x.links %}<div><a href="{{ u }}" target="_blank" rel="noopener">{{ 'Profile' if 'linkedin.com/in/' in u else 'Search' }}</a>
+  {% for u in x.links %}<div><a data-first href="{{ u }}" target="_blank" rel="noopener">{{ 'Profile' if 'linkedin.com/in/' in u else 'Search' }}</a>
     <span class="muted">{{ 'LinkedIn profile (opens in your browser)' if 'linkedin.com/in/' in u else 'Google search (opens in your browser)' }}</span></div>{% endfor %}
   {% if x.draft %}
     {# No email: the LinkedIn message is stored for after they accept; the request itself goes without a note. #}
@@ -32,15 +35,15 @@
   {% endif %}
   {% if x.row.status == 'open' and x.person and not x.is_email %}
     <form class="inline" method="post" action="/today/{{ x.row.id }}/find-email"><button>Look for email</button></form>
-    {% if x.person.li_request_at %}<div>Request sent on {{ x.person.li_request_at }}, waiting for them to accept. Your message appears in step 2, New connections, once they accept.</div>
-    {% else %}<form class="inline" method="post" action="/today/{{ x.row.id }}/requested"><button>I sent the connection request</button></form>{% endif %}
+    {% if x.person.li_request_at %}<div>Request sent on {{ x.person.li_request_at }}, waiting for them to accept. Your message appears under Message connections once they accept.</div>
+    {% else %}<form class="inline" method="post" action="/today/{{ x.row.id }}/requested"><button class="go" data-then>I sent the connection request</button></form>{% endif %}
   {% endif %}
   {% if x.row.status == 'open' and x.person and not x.person.email %}
     <form method="post" action="/today/{{ x.row.id }}/email"><input name="email" type="email" placeholder="their email (only if you know it)">
       <button>Save email and redraft</button></form>
   {% endif %}
   {% if x.row.status == 'open' and x.person and x.draft and x.is_email and x.verdict in ('pass', 'pass_with_ok') %}
-    <form class="inline" method="post" action="/today/{{ x.row.id }}/send"><input type="hidden" name="draft_hash" value="{{ x.draft_hash }}"><button>Approve &amp; send</button></form>
+    <form class="inline" method="post" action="/today/{{ x.row.id }}/send"><input type="hidden" name="draft_hash" value="{{ x.draft_hash }}"><button class="go">Approve &amp; send</button></form>
   {% endif %}
   {% if x.row.status == 'open' and x.person %}
     <form class="inline" method="post" action="/today/{{ x.row.id }}/not-now"><button>Not now</button></form>
@@ -50,7 +53,8 @@
 {% endmacro %}
 {% macro job_head(it) %}
   {% if it.first %}<span class="tag">★ Put first by you</span>{% endif %}
-  <b>{{ it.title }}</b> · {{ it.org }}{% if it.location %} <span class="muted">· {{ it.location }}</span>{% endif %}
+  <h3 class="title">{{ it.title }}</h3>
+  <span class="muted">{{ it.org }}{% if it.location %}, {{ it.location }}{% endif %}</span>
   {% if it.due_days is not none and 0 <= it.due_days <= 14 %}<span class="tag">{{ 'due today' if it.due_days == 0 else 'due in %d day%s' % (it.due_days, '' if it.due_days == 1 else 's') }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
 {% endmacro %}
@@ -59,25 +63,43 @@
 {% macro better_skip(it) %}{% for w in cant.get(it.id, []) if w.startswith('Not summer') %}<div class="warn">Probably skip: {{ w }}</div>{% endfor %}{% endmacro %}
 {% set lists = [('summer', 'Summer'), ('long', 'Long-term')] %}
 {% set s1, s2, s3, s4 = steps[1], steps[2], steps[3], steps[4] %}
-<h1>Today · {{ day }}</h1>
-<p class="muted">Go top to bottom. Nothing here is sent by the app, except one email at a time when you click
-“Approve &amp; send”.</p>
+{% set bar = [(1, 'Answer replies', s1.rows|length, s1.done|length), (2, 'Message connections', s2.rows|length, s2.done|length),
+              (3, 'Apply to jobs', s3.count, s3.done|length), (4, 'Reach out', s4.count, s4.done|length)] %}
+{% set left = bar|sum(attribute=2) %}
+<style>
+  .daybar { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin: 16px -12px 20px; }
+  .daybar a { padding: 10px 12px; border-radius: 8px; color: var(--ink); text-decoration: none; } .daybar a[aria-current] { background: var(--sheet); }
+  .daybar .name { display: flex; justify-content: space-between; gap: 8px; } .daybar .marks { display: flex; gap: 4px; margin-top: 8px; }
+  .daybar i { flex: 1; height: 10px; border-radius: 3px; background: var(--line); } .daybar i.done { background: var(--good); } .daybar i.now { background: var(--now); }
+  .queue { display: block; width: 100%; margin: 0; padding: 12px 4px; border: 0; border-top: 1px solid var(--line); border-radius: 0; text-align: left; }
+  .queue b, .queue span { display: block; }
+  #next { display: none; } .focus #next { display: block; } #next h2 { margin-top: 0; font-size: 19px; }
+  .focus .step, .focus .step .pick, .focus .group, .focus .step > h2 { display: none; }
+  .focus .step.on, .focus .step.on .pick.current, .focus .done .pick { display: block; }
+</style>
+<h1>{% if left %}{{ left }} thing{{ '' if left == 1 else 's' }} left today{% elif show_start %}Start your day{% else %}That’s everything for today{% endif %}</h1>
+<p class="muted">{{ day }}. Nothing is sent by itself: an email goes out only when you press “Approve &amp; send” on that email.</p>
 {% if show_start %}
-  <form method="post" action="/today/start"><button>Start today</button></form>
+  <form method="post" action="/today/start"><button class="go">Start today</button></form>
 {% endif %}
+<nav class="daybar" aria-label="Steps">{% for n, name, open, done in bar %}
+  <a href="#step-{{ n }}"><span class="name"><b>{{ name }}</b> <span class="muted">{{ '%d left' % open if open else 'Done' if done else 'Nothing' }}</span></span>
+    <span class="marks" aria-hidden="true">{% for _ in range(done) %}<i class="done"></i>{% endfor %}{% for _ in range(open) %}<i></i>{% endfor %}{% if not open and not done %}<i></i>{% endif %}</span></a>{% endfor %}
+</nav>
+<div class="desk"><div>
 
 <section id="step-1" class="step">
-{{ note('step-1') }}<h2>1. Replied to you ({{ s1.rows|length }})</h2>
+{{ note('step-1') }}<h2>1. Answer replies ({{ s1.rows|length }})</h2>
 {% if made %}<form class="inline" method="post" action="/today/check"><button>Check Gmail again</button></form>{% endif %}
 {% if s1.mail %}<p><a href="/status#gmail">{{ s1.mail }} suggestion{{ '' if s1.mail == 1 else 's' }} from Gmail</a></p>{% endif %}
 {% for n in s1.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if not s1.rows and not s1.notes %}<p class="empty">No replies waiting ✓</p>{% endif %}
 {% for r in s1.rows %}
-<div class="pick" id="reply-{{ r.h.id }}"><b>{{ r.h.name }}</b> · {{ r.h.org or '-' }} ·
-  <span class="muted">{{ 'replied by email' if r.h.source == 'gmail' else 'you noted they replied' }}</span>
-  {% if r.gmail %}<a href="{{ r.gmail }}" target="_blank" rel="noopener">Open in Gmail</a>{% endif %}
-  <div>
-  <form class="inline" method="post" action="/replies/{{ r.h.id }}/answered"><button>✓ I answered</button></form>
+<div class="pick" id="reply-{{ r.h.id }}" data-title="{{ r.h.name }}" data-sub="{{ r.h.org or '' }}"><h3 class="title">{{ r.h.name }} replied to you</h3>
+  <span class="muted">{{ r.h.org ~ ', ' if r.h.org }}{{ 'replied by email' if r.h.source == 'gmail' else 'you noted they replied' }}</span>
+  <p class="ok" data-hint hidden>Gmail opened in a new tab. Come back when you have answered.</p>
+  <div>{% if r.gmail %}<a class="go" data-first href="{{ r.gmail }}" target="_blank" rel="noopener">Open in Gmail</a>{% endif %}
+  <form class="inline" method="post" action="/replies/{{ r.h.id }}/answered"><button data-then{% if not r.gmail %} class="go"{% endif %}>✓ I answered</button></form>
   <form class="inline" method="post" action="/replies/{{ r.h.id }}/dismiss"><button>Not a reply</button></form>
   </div>
 </div>
@@ -88,34 +110,32 @@
 </section>
 
 <section id="step-2" class="step">
-{{ note('step-2') }}<h2>2. New connections ({{ s2.rows|length }})</h2>
+{{ note('step-2') }}<h2>2. Message connections ({{ s2.rows|length }})</h2>
 {% for n in s2.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if not s2.rows and not s2.notes and not s2.waiting %}<p class="empty">No new connections ✓</p>{% endif %}
-{% if s2.waiting %}<p class="muted">The app only knows from LinkedIn's emails, and those don't always come. Did one of these accept?</p>{% endif %}
+{% if s2.waiting %}<details class="waiting"><summary>Waiting to accept ({{ s2.waiting|length }})</summary><p class="muted">The app only knows from LinkedIn's emails, and those don't always come. Did one of these accept?</p>{% endif %}
 {% for p in s2.waiting %}<div>{{ p.name }} · request sent {{ p.li_request_at }}
-  <form class="inline" method="post" action="/people/{{ p.id }}/accepted"><button>They accepted</button></form></div>{% endfor %}
+  <form class="inline" method="post" action="/people/{{ p.id }}/accepted"><button>They accepted</button></form></div>{% endfor %}{% if s2.waiting %}</details>{% endif %}
 {% for r in s2.rows %}
-<div class="pick" id="conn-{{ r.p.id }}"><b>{{ r.p.name }}</b> · {{ r.org or '-' }} · <span class="muted">accepted {{ r.p.li_accepted_at }}</span>
+<div class="pick" id="conn-{{ r.p.id }}" data-title="{{ r.p.name }}" data-sub="{{ r.org or 'Company unknown' }}">{{ note('conn-%d' % r.p.id) }}<h3 class="title">{{ r.p.name }}</h3>
+  <span class="muted">{{ [r.p.role, r.org]|select|join(', ') or 'Company unknown' }}. Accepted {{ r.p.li_accepted_at }}.</span>
   {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">Open profile</a>
   {% else %}<a href="{{ r.search }}" target="_blank" rel="noopener">Find profile</a> <span class="muted">(Google search, opens in your browser)</span>{% endif %}
   {% for w in r.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
-  <textarea readonly id="msg-{{ r.p.id }}">{{ r.message }}</textarea>
-  <button type="button" data-copy="msg-{{ r.p.id }}">Copy message</button>
-  <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button>✓ I sent it on LinkedIn</button></form>
+  {% if r.message %}<textarea readonly id="msg-{{ r.p.id }}">{{ r.message }}</textarea>
+  <p class="ok" data-hint hidden>Copied. Paste it into LinkedIn, then come back.</p>
+  <button type="button" class="go" data-first data-copy="msg-{{ r.p.id }}">Copy message</button>
+  {% else %}<div class="muted">No message yet: {{ r.blocked or 'click Check Gmail again to write it' }}</div>{% endif %}
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/messaged"><button data-then>✓ I sent it on LinkedIn</button></form>
+  <form class="inline" method="post" action="/people/{{ r.p.id }}/skip"><button>Skip</button></form>
+  <details{% if not r.org %} open{% endif %}><summary>{{ 'Why ' ~ r.org if r.org else 'Add their company' }}</summary>
+    <form method="post" action="/people/{{ r.p.id }}/company">
+      {% if not r.org %}<label>Where do they work? <input name="company" required placeholder="Company or lab"></label>{% endif %}
+      <label>I am interested in {{ r.org or 'it' }}, especially… <textarea name="interest" rows="2" style="min-height: 0" placeholder="what they work on, in a few words">{{ r.interest }}</textarea></label>
+      <button>Save and rewrite the message</button> <button name="research" value="1">Research it for me</button>
+      <span class="muted">{% if r.source %}From <a href="{{ r.source }}" target="_blank" rel="noopener">this page</a>. {% endif %}Research takes up to a minute.</span></form></details>
 </div>
 {% endfor %}
-{% if s2.rows %}
-<script>
-  // Copy a stored message to the clipboard (you paste it into LinkedIn yourself).
-  document.querySelectorAll("button[data-copy]").forEach(function (b) {
-    b.addEventListener("click", function () {
-      navigator.clipboard.writeText(document.getElementById(b.dataset.copy).value).then(function () {
-        b.textContent = "Copied ✓";
-      });
-    });
-  });
-</script>
-{% endif %}
 {% if s2.done %}<details class="done"><summary>Done today ({{ s2.done|length }})</summary>
   {% for p in s2.done %}<div>{{ p.name }} · {{ p.org or '-' }} · <span class="muted">message sent</span></div>{% endfor %}
 </details>{% endif %}
@@ -123,26 +143,28 @@
 
 <section id="step-3" class="step">
 {{ note('step-3') }}
-<h2>3. Jobs ({{ s3.count }} today)</h2>
+<h2>3. Apply to jobs ({{ s3.count }} today)</h2>
+<form method="post" action="/today/more" onsubmit="this.querySelector('button').textContent = 'Looking for jobs…'"><button>5 more jobs, filled in for me</button>
+  <span class="muted">finds them, writes each CV and letter, opens the forms in Chrome. You press Submit.</span></form>
 {% for n in s3.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if s3.count == 0 %}
 <p class="empty">{{ 'No jobs waiting ✓' if made or s3.done else 'No jobs yet — click Start today' }}</p>
 {% else %}
 <p class="muted">The app writes the Why, CV and letter for each job by itself. Change what you want. You always press Submit.</p>
-<h3>3a Decide ({{ jobs.decide|length + jobs.making|length }})</h3>
+<h3 class="group">3a Decide ({{ jobs.decide|length + jobs.making|length }})</h3>
 {% if not jobs.decide and not jobs.making %}<p class="empty">Nothing to decide ✓</p>{% endif %}
 {% for key, label in lists %}
 {% set dec = jobs.decide|selectattr('list', 'equalto', key)|list %}
 {% set mk = jobs.making|selectattr('list', 'equalto', key)|list %}
-{% if dec or mk %}<h4>{{ label }}</h4>{% endif %}
+{% if dec or mk %}<h4 class="group">{{ label }}</h4>{% endif %}
 {% for it in dec %}
 {% if it.id in preparing %}
-<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}{{ job_head(it) }}
+<div class="pick busy" id="job-{{ it.id }}" data-title="{{ it.title }}" data-sub="{{ it.org }}, getting ready">{{ better_skip(it) }}{{ job_head(it) }}
   <div class="muted" data-wait="job-{{ it.id }}">Getting this ready for you: Why, CV + letter… (this page updates by itself)</div>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>
 {% else %}
-<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}{{ job_head(it) }}
+<div class="pick" id="job-{{ it.id }}" data-title="{{ it.title }}" data-sub="{{ it.org }}, decide">{{ better_skip(it) }}{{ job_head(it) }}
   {% if dive.get(it.id) %}<div><span class="tag">Dive deeper: {{ dive[it.id] }}</span></div>{% endif %}
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   <div class="muted">{{ it.why_fit }}</div>
@@ -150,7 +172,7 @@
     <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
     {% if not it.why and it.id in waiting %}<div class="muted" data-why="job-{{ it.id }}">Writing this for you… (it appears by itself)</div>
     {% elif not it.why and unwritten.get(it.id) %}<div class="check">{{ unwritten[it.id] }}</div>{% endif %}
-    <button>Approve</button></form>
+    <button class="go">Approve</button></form>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/autofill">{% if it.why %}<input type="hidden" name="again" value="1">{% endif %}<button>Auto-fill</button></form>
   {% if it.why_source == 'llm' %}<div class="muted">Auto-filled by the local model: check it, and edit if it's off.</div>{% endif %}
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
@@ -158,7 +180,7 @@
 {% endif %}
 {% endfor %}
 {% for it in mk %}
-<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}{{ job_head(it) }}
+<div class="pick{{ ' busy' if it.status == 'making' }}" id="job-{{ it.id }}" data-title="{{ it.title }}" data-sub="{{ it.org }}, {{ 'making CV + letter' if it.status == 'making' else 'did not work' }}">{{ better_skip(it) }}{{ job_head(it) }}
   {{ cannot(it) }}{{ note('job-%d' % it.id) }}
   {% if it.status == 'making' %}<div class="muted" data-wait="job-{{ it.id }}">Making CV + letter… (about 30 seconds, this page updates by itself)</div>
   {% else %}<div class="warn">{{ it.error or 'It did not work.' }}</div>
@@ -166,15 +188,16 @@
 </div>
 {% endfor %}
 {% endfor %}
-<h3>3b You submit these ({{ jobs.submit|length }})</h3>
+<h3 class="group">3b You submit these ({{ jobs.submit|length }})</h3>
 {% if not jobs.submit %}<p class="empty">Nothing ready yet ✓</p>{% endif %}
 {% if to_open %}<form method="post" action="/today/fill-all"><button>{{ 'Open the next %d forms' % to_open if to_open > 1 else 'Open the form' }}, filled in</button>
   <span class="muted">one Chrome window, a tab per job; check each one and press Submit yourself. The app marks it applied and opens the next form</span></form>{% endif %}
 {% for key, label in lists %}
 {% set sub = jobs.submit|selectattr('list', 'equalto', key)|list %}
-{% if sub %}<h4>{{ label }}</h4>{% endif %}
+{% if sub %}<h4 class="group">{{ label }}</h4>{% endif %}
 {% for it in sub %}
-<div class="pick" id="job-{{ it.id }}">{{ better_skip(it) }}<b>{{ it.title }}</b> · {{ it.org }}
+{% set filled = forms.get(it.id, {}).filled is defined %}
+<div class="pick" id="job-{{ it.id }}" data-title="{{ it.title }}" data-sub="{{ it.org }}, {{ 'ready to submit' if it.status == 'ready' else 'needs you' }}">{{ better_skip(it) }}<h3 class="title">{{ it.title }}</h3> <span class="muted">{{ it.org }}</span>
   {% if dive.get(it.id) %}<span class="tag">Dive deeper: {{ dive[it.id] }}</span>{% endif %}
   {% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">Open posting</a>{% endif %} <a href="/jobs/{{ it.opportunity_id }}">Details</a>
   <a href="/today/job/{{ it.id }}/cv">CV</a> (<a href="/today/job/{{ it.id }}/cv?pdf=1">PDF</a>) <a href="/today/job/{{ it.id }}/letter">Letter</a> (<a href="/today/job/{{ it.id }}/letter?pdf=1">PDF</a>)
@@ -186,7 +209,7 @@
     {# Fix the why (or the plan) and make the CV + letter again. #}
     <form method="post" action="/today/job/{{ it.id }}/approve"><label>Why this job?
       <textarea name="why" placeholder="One or two sentences, in your words">{{ it.why or '' }}</textarea></label>
-      <button>Remake</button></form>{% endif %}
+      <button class="go">Remake</button></form>{% endif %}
   {% if it.status == 'ready' %}<details><summary>Your Why{{ ' (the app wrote it: read it before you submit)' if it.why_source == 'llm' }}</summary>
     <form method="post" action="/today/job/{{ it.id }}/approve"><textarea name="why">{{ it.why or '' }}</textarea>
       <button>Save my change</button> <span class="muted">makes the letter again, about 30 seconds</span></form></details>{% endif %}
@@ -194,17 +217,17 @@
   {% set form = forms.get(it.id, {}) %}
   {% if it.status == 'ready' and can_fill(it.url) %}
     {% if form.busy %}<p class="muted" data-wait="job-{{ it.id }}">Filling in the form in a new Chrome window… (this page updates by itself)</p>
-    {% else %}<form method="post" action="/today/job/{{ it.id }}/fill"><button>Fill in the form</button>
+    {% else %}<form method="post" action="/today/job/{{ it.id }}/fill"><button{% if not filled %} class="go"{% endif %}>Fill in the form</button>
       <span class="muted">opens Chrome; you check it and press Submit</span></form>{% endif %}
     {% if form.error %}<p class="warn">{{ form.error }}</p>{% endif %}
     {% if form.filled is defined %}<div class="ok">Filled in {{ form.filled|length }} answers. Check them in the Chrome window.</div>
-      {% if form.why %}<div>The app wrote these from your Why and your stories: {{ form.why|join(', ') }}. Read them there before you submit.</div>{% endif %}
+      {% if form.why %}<div>The app wrote these from your Why and your approved facts: {{ form.why|join(', ') }}. Read them there before you submit (blue = new, saved for next time).</div>{% endif %}
       {% if form.left %}<details open><summary>Left for you ({{ form.left|length }}, outlined in orange)</summary>
         <ul>{% for q in form.left %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}{% endif %}
   {% endif %}
   <form method="post" action="/today/job/{{ it.id }}/applied">
     <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>
-    <button>✓ I applied on their site</button></form>
+    <button{% if it.status == 'ready' and (filled or not can_fill(it.url)) %} class="go"{% endif %}>✓ I applied on their site</button></form>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
 </div>
 {% endfor %}
@@ -217,20 +240,72 @@
 
 <section id="step-4" class="step">
 {{ note('step-4') }}
-<h2>4. People ({{ s4.count }})</h2>
+<h2>4. Reach out ({{ s4.count }})</h2>
 {% for n in s4.notes %}<p class="warn">{{ n }}</p>{% endfor %}
 {% if s4.places %}<p>Who works at: {% for name in s4.places %}<form class="inline" method="post" action="/lookup"><input type="hidden" name="place" value="{{ name }}"><button>{{ name }}</button></form>{% endfor %}
   <span class="muted">finds people in your areas there, Brown alumni and recruiters</span></p>{% endif %}
 {% if not s4.groups %}<p class="empty">No people for today ✓</p>{% endif %}
 {% for label, cards in s4.groups %}
-<h3>{{ label }} ({{ cards|length }})</h3>
-{% if label == 'Still open from earlier' %}<p class="muted">Sent one of these later? Use “I sent the connection request” (LinkedIn) or “Approve &amp; send” (email).</p>{% endif %}
+<h3 class="group">{{ label }} ({{ cards|length }})</h3>
+{% if label == 'Still open from earlier' %}<p class="muted group">Sent one of these later? Use “I sent the connection request” (LinkedIn) or “Approve &amp; send” (email).</p>{% endif %}
 {% for x in cards %}{{ card(x) }}{% endfor %}
 {% endfor %}
 {% if s4.done %}<details class="done"><summary>Done today ({{ s4.done|length }})</summary>
   {% for x in s4.done %}{{ card(x) }}{% endfor %}
 </details>{% endif %}
 </section>
+</div><aside><div id="next"></div><button type="button" id="whole">Show one thing at a time</button></aside></div>
+<script>
+  // One thing at a time: one step and one card show, the rest wait in the list beside it. Without this script (or
+  // with "Show the whole list") the page is the full list, top to bottom.
+  (function () {
+    var body = document.body, steps = Array.from(document.querySelectorAll("section.step")), links = document.querySelectorAll(".daybar a");
+    var next = document.getElementById("next"), whole = document.getElementById("whole"), all = false;
+    try { all = localStorage.getItem("today-whole") === "1"; } catch (e) {}
+    function cards(s) { return Array.from(s.querySelectorAll(".pick")).filter(function (c) { return !c.closest("details.done"); }); }
+    function ready(s) { return cards(s).filter(function (c) { return !c.classList.contains("busy"); }); }
+    function show(step, card, move) {
+      var mine = cards(step), i = mine.indexOf(card), rest = mine.filter(function (c) { return c !== card; }), title = "Next in this step";
+      steps.forEach(function (s, n) {
+        s.classList.toggle("on", s === step);
+        if (s === step) links[n].setAttribute("aria-current", "step"); else links[n].removeAttribute("aria-current");
+        cards(s).forEach(function (c) { c.classList.toggle("current", c === card); });
+      });
+      document.querySelectorAll(".daybar i.now").forEach(function (m) { m.classList.remove("now"); });
+      if (card) links[steps.indexOf(step)].querySelectorAll("i:not(.done)")[i].classList.add("now");
+      if (!rest.length) {
+        title = "After this";
+        steps.forEach(function (s) { if (s !== step) rest = rest.concat(cards(s)); });
+        rest = rest.slice(0, 4);
+      }
+      next.replaceChildren();
+      if (rest.length) next.appendChild(document.createElement("h2")).textContent = title;
+      rest.forEach(function (c) {
+        var b = next.appendChild(document.createElement("button")), sub = document.createElement("span");
+        b.type = "button"; b.className = "queue"; sub.className = "muted";
+        b.appendChild(document.createElement("b")).textContent = c.dataset.title;
+        sub.textContent = c.dataset.sub; b.appendChild(sub);
+        b.addEventListener("click", function () { show(c.closest("section.step"), c, true); });
+      });
+      if (move) history.replaceState(null, "", "#" + (card || step).id);
+    }
+    function pick() {
+      var el = document.getElementById(location.hash.slice(1)), step = el && el.closest("section.step"), card = null;
+      if (step && el !== step && cards(step).includes(el) && (!el.classList.contains("busy") || el.querySelector(".note"))) return show(step, el);
+      // A finished step (or none asked for) moves on to the next one with something to do, unless it has a message.
+      if (!step || (!ready(step).length && !step.querySelector(".note, .step > .warn"))) step = steps.find(function (s) { return ready(s).length; }) || step || steps[0];
+      show(step, ready(step)[0] || cards(step)[0] || null);
+    }
+    function mode() { body.classList.toggle("focus", !all); whole.textContent = all ? "Show one thing at a time" : "Show the whole list"; }
+    links.forEach(function (a, n) { a.addEventListener("click", function (e) {
+      if (all) return;
+      e.preventDefault(); show(steps[n], ready(steps[n])[0] || cards(steps[n])[0] || null, true); }); });
+    whole.addEventListener("click", function () { all = !all; try { localStorage.setItem("today-whole", all ? "1" : "0"); } catch (e) {} mode(); });
+    window.addEventListener("hashchange", pick);
+    pick(); mode();
+    if (!all) window.addEventListener("load", function () { scrollTo(0, 0); });
+  })();
+</script>
 <script>
   // While something is being made (data-wait), look at this page again every 4 seconds. When it is done: reload,
   // or, if she has typed something that isn't saved, only say so.
@@ -245,7 +320,10 @@
           var id = el.dataset.why, card = document.getElementById(id), fresh = now.getElementById(id);
           if (now.querySelector('[data-why="' + id + '"]')) return;
           var box = card.querySelector("textarea");
-          if (fresh && box.value === box.defaultValue && document.activeElement !== box) card.replaceWith(fresh);
+          if (fresh && box.value === box.defaultValue && document.activeElement !== box) {
+            if (card.classList.contains("current")) fresh.classList.add("current");
+            card.replaceWith(fresh);
+          }
           else { el.textContent = "A suggestion is ready: reload this page to see it."; el.removeAttribute("data-why"); }
         });
         if (!document.querySelector(busy)) clearInterval(timer);
@@ -261,7 +339,8 @@
             if (!document.querySelector(busy)) clearInterval(timer);
           } else {
             clearInterval(timer);
-            history.replaceState(null, "", "/today#" + id);
+            var cur = document.querySelector(".focus .pick.current");      // stay on the card she is on
+            history.replaceState(null, "", "/today#" + (cur ? cur.id : id));
             location.reload();
           }
         });

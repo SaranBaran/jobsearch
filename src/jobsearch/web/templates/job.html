@@ -16,8 +16,12 @@
 <p><span class="status">{{ result or job.status }}</span>
   {% if result %}{% for e, label in (('call booked', 'Interview'), ('offer', 'Offer'), ('rejected', 'Rejected')) %}<form class="inline" method="post" action="{{ here }}/result"><input type="hidden" name="back" value="{{ here }}"><input type="hidden" name="etype" value="{{ e }}"><button>{{ label }}</button></form>{% endfor %}{% endif %}</p>
 {% else %}
-<form class="inline" method="post" action="/scout/{{ job.id }}/applied"><button>✓ I applied on their site</button></form>
-<span class="muted">The app doesn't apply for you here. Click this after you submit on the company's site.</span>
+{% if job.url %}<form class="inline" method="post" action="{{ here }}/apply">{% if apply.button %}<button class="go">Apply</button>{% endif %}</form>
+<span class="muted">Writes your CV and letter and opens the form filled in. You check it and press Submit; then it is in your tracker.</span>
+{% if apply.text %}<p{% if apply.state == 'working' %} data-wait="job"{% endif %}>{{ apply.text }}</p>{% endif %}{% endif %}
+{% if apply.state == 'working' %}<script>setTimeout(function () { location.reload(); }, 4000);</script>{% endif %}
+<form method="post" action="/scout/{{ job.id }}/applied"><button>✓ I applied on their site</button>
+<span class="muted">only if you submitted somewhere else</span></form>
 {% endif %}
 {% for kind, label, verdict in files %}<div><a href="/today/job/{{ item.id }}/{{ kind }}">{{ label }}</a>
   <span class="{{ 'ok' if verdict in ('pass', 'pass_with_ok') else 'warn' }}">{{ {'pass': 'passed review', 'pass_with_ok': 'passed review with your OK', 'fail': 'failed review', 'needs_you': 'needs you'}.get(verdict, 'not reviewed since its last change') }}</span></div>{% endfor %}

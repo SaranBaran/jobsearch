@@ -17,6 +17,7 @@ from . import mail_alerts
 from .people import name_variants, same_person
 
 NO_ANSWER_DAYS = 21
+NEW_DAYS = 7              # how long a connection without a noted request stays on Today
 SENDER = "invitations@linkedin.com"
 
 
@@ -71,9 +72,20 @@ def no_answer(conn, today: date) -> list:
 def connected_back(conn) -> list:
     """Accepted, message not sent yet. (A connection without a request noted has no message written.)"""
     return conn.execute(
-        f"SELECT * FROM people WHERE li_accepted_at IS NOT NULL AND li_request_at IS NOT NULL AND {_LIVE} AND NOT EXISTS ("
+        f"SELECT * FROM people WHERE li_accepted_at IS NOT NULL AND li_request_at IS NOT NULL AND {_LIVE} AND skipped_at IS NULL AND NOT EXISTS ("
         "SELECT 1 FROM events e WHERE e.person_id = people.id AND e.type = 'sent' AND e.at >= people.li_accepted_at) "
         "ORDER BY li_accepted_at, id").fetchall()
+
+
+def new_connections(conn, today: date) -> list:
+    """Connected in the last week without a request noted here, and not messaged yet. Someone whose drafted message
+    already waits on Today is left to that one."""
+    return conn.execute(
+        f"SELECT * FROM people WHERE li_accepted_at > ? AND li_request_at IS NULL AND {_LIVE} AND skipped_at IS NULL AND in_tracker = 1 "
+        "AND status IN ('new', 'drafted') AND NOT EXISTS ("
+        "SELECT 1 FROM events e WHERE e.person_id = people.id AND e.type = 'sent' AND e.at >= people.li_accepted_at) "
+        "AND NOT EXISTS (SELECT 1 FROM daily_picks d WHERE d.person_id = people.id AND d.status = 'open') "
+        "ORDER BY li_accepted_at DESC, id", ((today - timedelta(days=NEW_DAYS)).isoformat(),)).fetchall()
 
 
 def parse_accept(from_header: str, subject: str) -> str | None:
@@ -162,28 +174,91 @@ def check_acceptances(conn, today: date, *, fetch=None) -> list[int]:
     orgs = {r[0].lower() for r in conn.execute("SELECT name FROM organizations")}
     out = []
     for day, name, headline in rows:
-        known = [p for p in conn.execute("SELECT * FROM people").fetchall() if name and _same(name, p["name"])]
-        if not name or any(p["li_accepted_at"] for p in known):
-            continue
-        live = [p for p in known if p["pool"] != "dismissed"]
-        waiting = [p for p in live if p["li_request_at"] or (p["in_tracker"] and p["status"] == "drafted" and not p["email"])]
-        hits = waiting or [p for p in live if p["in_tracker"]]
-        if len(hits) == 1:
-            pid = hits[0]["id"]
-            if waiting and not hits[0]["li_request_at"]:
-                mark_requested(conn, pid, day)
-        elif hits or (known and not live):
-            continue
-        else:
-            company = company_of(headline, orgs)
-            if company and company.lower() == name.lower():        # a company's own page
-                continue
-            org = tracker.get_or_create_org(conn, company, in_tracker=1) if company else None
-            pid = tracker.upsert_person(conn, name, org, role=headline or None, relationship="LinkedIn", in_tracker=1)
-        mark_accepted(conn, pid, day)
-        out.append(pid)
+        pid = _connect(conn, day, name, headline, company_of(headline, orgs))
+        if pid:
+            out.append(pid)
     done()
     return out
+
+
+def _known(conn, name: str) -> list:
+    return [p for p in conn.execute("SELECT * FROM people").fetchall() if name and _same(name, p["name"])]
+
+
+def _connect(conn, day, name: str, headline: str, company: str | None) -> int | None:
+    """Note one new connection; None when they are connected already, marked Never, or could be two people."""
+    known = _known(conn, name)
+    if not name or any(p["li_accepted_at"] for p in known):
+        return None
+    live = [p for p in known if p["pool"] != "dismissed"]
+    waiting = [p for p in live if p["li_request_at"] or (p["in_tracker"] and p["status"] == "drafted" and not p["email"])]
+    hits = waiting or [p for p in live if p["in_tracker"]]
+    if len(hits) == 1:
+        pid = hits[0]["id"]
+        if waiting and not hits[0]["li_request_at"]:
+            mark_requested(conn, pid, day)
+    elif hits or (known and not live):
+        return None
+    else:
+        if company and company.lower() == name.lower():        # a company's own page
+            return None
+        org = tracker.get_or_create_org(conn, company, in_tracker=1) if company else None
+        pid = tracker.upsert_person(conn, name, org, role=headline or None, relationship="LinkedIn", in_tracker=1)
+    mark_accepted(conn, pid, day)
+    return pid
+
+
+def skip(conn, person_id: int, today: date) -> None:
+    """"Skip" on a connection: off Today, and their place is free for someone else. They stay on People."""
+    conn.execute("UPDATE people SET skipped_at = ? WHERE id = ?", (today.isoformat(), person_id))
+    conn.commit()
+
+
+def unskip(conn, person_id: int, today: date) -> None:
+    """Back on Today, for another week when no request was noted (new_connections)."""
+    conn.execute("UPDATE people SET skipped_at = NULL, li_accepted_at = CASE WHEN li_accepted_at IS NOT NULL "
+                 "AND li_request_at IS NULL THEN ? ELSE li_accepted_at END WHERE id = ?", (today.isoformat(), person_id))
+    conn.commit()
+
+
+def set_company(conn, person_id: int, company: str, interest: str, source: str = "") -> None:
+    """The company (only when none is known) and what interests her there; the unsent message is then written again."""
+    p = conn.execute("SELECT org_id FROM people WHERE id = ?", (person_id,)).fetchone()
+    org_id = p["org_id"] or (tracker.get_or_create_org(conn, company, in_tracker=1) if company.strip() else None)
+    if org_id:
+        conn.execute("UPDATE organizations SET interest = ?, interest_source = ? WHERE id = ?",
+                     (interest.strip().rstrip(".") or None, source, org_id))
+    conn.execute("UPDATE people SET org_id = ?, li_message_path = NULL WHERE id = ? AND status IN ('new', 'drafted')",
+                 (org_id, person_id))
+    conn.commit()
+
+
+def add_pasted(conn, text: str, today: date) -> str:
+    """People she says connected: one per line, "Name" or "Name, Company". Someone connected already only gets the
+    company that was missing (their unsent message is then written again). Returns what happened, for the page."""
+    added, filled, already, unclear = 0, [], [], []
+    for line in text.splitlines():
+        name, _, company = (x.strip() for x in line.partition(","))
+        if not name:
+            continue
+        old = [p for p in _known(conn, name) if p["li_accepted_at"]]
+        if len(old) == 1 and company and not old[0]["org_id"]:
+            conn.execute("UPDATE people SET org_id = ?, li_message_path = CASE WHEN status IN ('new', 'drafted') "
+                         "THEN NULL ELSE li_message_path END WHERE id = ?",
+                         (tracker.get_or_create_org(conn, company, in_tracker=1), old[0]["id"]))
+            conn.commit()
+            filled.append(name)
+        elif old:
+            already.append(name)
+        elif _connect(conn, today, name, "", company or None):
+            added += 1
+        else:
+            unclear.append(name)
+    said = [f"Added {added}"] if added else []
+    said += [f"company added: {', '.join(filled)}"] if filled else []
+    said += [f"already connected: {', '.join(already)}"] if already else []
+    said += [f"not added: {', '.join(unclear)} (two people with that name, or you chose Never)"] if unclear else []
+    return "; ".join(said) or "Type at least one name"
 
 
 def fetch_people(conn, today: date, *, imap_factory=None, password_fn=None, account=None):

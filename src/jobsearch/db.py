@@ -25,7 +25,7 @@ def migrate(conn: sqlite3.Connection) -> list[str]:
     for f in sorted(MIGRATIONS.glob("*.sql")):
         if f.name in done:
             continue
-        conn.executescript(f.read_text())
+        conn.executescript(f.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO schema_migrations (name) VALUES (?)", (f.name,))
         conn.commit()
         applied.append(f.name)

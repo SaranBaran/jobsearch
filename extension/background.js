@@ -18,6 +18,9 @@ chrome.runtime.onMessage.addListener((m, sender, send) => {
     }
     if (m.type === "reload") return setTimeout(() => chrome.runtime.reload(), 200) && {};
     if (m.type === "answers") return (await ask("answers", {url, text: m.text, fields: m.fields})).json();
+    if (m.type === "job" || m.type === "apply") return (await ask(m.type, {url})).json();
+    if (m.type === "submitted") return (await ask("submitted", {url, text: m.text})).json();
+    if (m.type === "typed") return (await ask("typed", {url, fields: m.fields})).json();
     const r = await ask("file", {url, which: m.which});
     const bytes = new Uint8Array(await r.arrayBuffer());
     let raw = "";

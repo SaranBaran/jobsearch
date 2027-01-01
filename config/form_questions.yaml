@@ -31,7 +31,7 @@
    avoid: [referral, referred, employee, agency, recruiter, recruiting, event, fair, conference, campus, "select one", select]}
 - {id: degree, ask: "Degree (e.g. Bachelor's Degree)", exact: [degree]}
 - {id: discipline, ask: Field of study, match: [field of study], exact: [discipline, major]}
-- {id: school, or_other: true, ask: University, match: [university are you currently, school are you currently, which college did you attend, current school name], exact: [school, university, current university, school or university, college or university, college/university, university name, school name]}
+- {id: school, or_other: true, ask: University, match: [university are you currently, school are you currently, which college did you attend, current school name, your current school], exact: [school, établissement, "établissement d'enseignement", école, université, university, current university, school or university, college or university, college/university, university name, school name]}
 - {id: graduation, month: true, ask: "Graduation, month and year (May 2030)", match: [graduation date, expected graduation, when + graduate, when + graduating], exact: [graduation, to (actual or expected)], not: [year, month, high school]}
 - {id: graduation_month, ask: Graduation month, exact: [graduation month, expected graduation month, end date month]}
 - {id: graduation_year, ask: Graduation year, match: [graduation year, year of graduation, year + graduate], exact: [end date year], not: [high school, final year]}
@@ -48,7 +48,7 @@
 - {id: gpa, decimal: true, required: true, ask: "GPA, only used when a form requires it (3.5)", match: [gpa, cgpa, grade average], not: [graduate, masters, "master's", high school, secondary school]}
 - {id: study_level, ask: "What you study for now", match: [level of study, study level, degree are you currently, degree level + pursuing, highest degree + progress, schooling + in progress, which degree are you pursuing], exact: [current academic degree], options: {Undergraduate: [undergraduate, "bachelor's", bachelor, bachelors]}}
 - {id: end_date, ask: "Latest day you can work until (MM/DD/YYYY)", match: [internship completion date, latest end date, last available date]}
-- {id: months, months: true, ask: "How long you can intern (3 months, June 1 to September 1)", match: [how many months, how long can you, how long are you available, internship duration, duration + internship + commit], not: [start on, able to start, right to work]}
+- {id: months, months: true, ask: "How long you can intern (3 months, June 1 to September 1)", match: [how many months, how long can you, how long are you available, internship duration, duration of the internship, duration of your internship, length of the internship, duration + internship + commit], not: [start on, able to start, right to work]}
 - {id: summer_weeks, yesno: true, ask: "Free full-time for 12 weeks in the summer? (Yes / No)", match: [12 week + summer, 12-week + summer, confirm my availability + summer], not: [start on, fall, spring, authorized, authorised]}
 - {id: full_time_years, decimal: true, ask: "Years of full-time work, without internships (0)", match: [full-time + experience + excluding internships, years + full-time + experience]}
 - {id: other_citizenship, yesno: true, ask: "Do you have, or did you have, another citizenship? (Yes / No)", match: [other + nationality, dual + nationality, dual + citizenship, other + citizenship, other + citizenships], not: [describe, ethnicity]}
@@ -68,7 +68,7 @@
 - {id: salary_ok, yesno: true, ask: "Is the salary a posting names fine? (Yes / No)", match: [align + compensation, align + salary]}
 - {id: sponsorship, fallback: true, yesno: true, ask: "Do you need visa sponsorship, in any country? (Yes / No)", match: [sponsorship, sponsor, require a visa, need a visa], not: [authorized, authorised, authorization, right to work, eligible to work, permitted to work, without]}
 - {id: sponsorship_now, ask: "Do you need visa sponsorship right now? (Yes / No)"}
-- {id: internship_type, ask: "Mandatory or voluntary internship? (Mandatory / Voluntary)", match: [what type of internship, type of internship are you]}
+- {id: internship_type, options: {Voluntary: [voluntary], Mandatory: [mandatory, compulsory]}, ask: "Mandatory or voluntary internship? (Mandatory / Voluntary)", exact: [type of internship, internship type], match: [what type of internship, type of internship are you]}
 - {id: us_unrestricted, ask: "May you work in the United States without sponsorship or limits? (Yes / No)"}
 - {id: other_authorized, ask: "Are you already allowed to work in other countries? (Yes / No)"}
 - {id: consent, yesno: true, agree: true, required: true, ask: "Tick required boxes about privacy and true answers? (Yes / No)",

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, timedelta
+from pathlib import Path
 
 from .. import tracker
 from ..config import settings
@@ -70,6 +71,13 @@ def stage(p) -> str:
     return "connected" if p["li_accepted_at"] else "LinkedIn request sent" if p["li_request_at"] else "not messaged yet"
 
 
+def group(p) -> str:
+    """Which People tab they are on: new (connected, to message), waiting, messaged, replied, or rest (not contacted)."""
+    if p["status"] in _MESSAGED:
+        return "messaged" if p["status"] == "sent" else "replied"
+    return "rest" if p["skipped_at"] else "new" if p["li_accepted_at"] else "waiting" if p["li_request_at"] else "rest"
+
+
 def people(conn: sqlite3.Connection) -> dict[str, list]:
     """Tracker people: 'contacted' (next follow-up first, then latest contact) and 'rest' (not messaged yet)."""
     rows = tracker.list_people(conn)
@@ -77,7 +85,8 @@ def people(conn: sqlite3.Connection) -> dict[str, list]:
     done.sort(key=lambda p: p["last_contacted"] or "", reverse=True)
     done.sort(key=lambda p: (p["follow_up"] is None, p["follow_up"] or ""))
     rest = [p for p in rows if p["status"] not in _MESSAGED]
-    return {"contacted": done, "rest": sorted(rest, key=lambda p: (not p["li_accepted_at"], not p["li_request_at"]))}
+    return {"contacted": done, "rest": sorted(sorted(rest, key=lambda p: p["li_accepted_at"] or p["li_request_at"] or "", reverse=True),
+                                                 key=lambda p: (not p["li_accepted_at"], not p["li_request_at"]))}
 
 
 def job(conn: sqlite3.Connection, opp_id: int) -> dict | None:
@@ -123,3 +132,81 @@ def matches(q: str, *fields) -> bool:
     """Every word of the search is somewhere in the fields."""
     text = " ".join(f or "" for f in fields).lower()
     return all(w in text for w in q.lower().split())
+
+
+# ---- Tracker page: one entry per company ----
+
+def _channel(notes: str | None, by_app: bool) -> str:
+    return "Email" if by_app or "sent by app" in (notes or "") else "LinkedIn message" if "LinkedIn" in (notes or "") else "Message"
+
+
+def _history(conn: sqlite3.Connection, p, drafts: Path) -> tuple[list[dict], str]:
+    """(what happened with this person, oldest first; the last message that was sent, when its text is stored)."""
+    log = [{"at": p["li_request_at"], "what": "LinkedIn request sent"}] if p["li_request_at"] else []
+    log += [{"at": p["li_accepted_at"], "what": "Accepted on LinkedIn"}] if p["li_accepted_at"] else []
+    mails = {r["sent_at"][:10]: r["draft_path"] for r in conn.execute(
+        "SELECT sent_at, draft_path FROM sends WHERE person_id = ? ORDER BY id", (p["id"],))}
+    sent, path = 0, None
+    for e in conn.execute("SELECT type, at, notes FROM events WHERE person_id = ? AND type != 'drafted' ORDER BY at, id", (p["id"],)):
+        if e["type"] == "sent":
+            sent += 1
+            what = _channel(e["notes"], e["at"] in mails) + (" sent" if sent == 1 else f" sent (message {sent})")
+            path = mails.get(e["at"]) or (p["li_message_path"] if what.startswith("LinkedIn") else None)
+        else:
+            what = {"replied": "They replied", "call booked": "Call booked"}.get(e["type"], e["type"].capitalize())
+        log.append({"at": e["at"], "what": what})
+    for r in conn.execute("SELECT found_at, answered_at FROM reply_hits WHERE person_id = ? AND dismissed_at IS NULL", (p["id"],)):
+        if not any(x["what"] == "They replied" for x in log):
+            log.append({"at": r["found_at"][:10], "what": "They replied"})
+        log += [{"at": r["answered_at"][:10], "what": "You answered"}] if r["answered_at"] else []
+    if p["last_contacted"] and not sent:              # imported from her old sheet: a date and a status, no history
+        log.append({"at": p["last_contacted"], "what": "Last contact"})
+    text = ""
+    if path and Path(path).resolve().parent == drafts and Path(path).exists():
+        text = Path(path).read_text(encoding="utf-8", errors="replace").split("-" * 60, 1)[-1].strip()
+    return sorted(log, key=lambda x: x["at"]), text
+
+
+def companies(conn: sqlite3.Connection, day: date, drafts: Path) -> list[dict]:
+    """Every company she applied to or was in touch with: its jobs, everyone she knows there with each step dated, and what
+    comes next. The nearest date first, then the latest contact. People without a company come under "Company unknown"."""
+    apps, people = applications(conn), tracker.list_people(conn)
+    orgs = {r["id"]: r for r in conn.execute("SELECT * FROM organizations")}
+    job_org = {r["id"]: r["org_id"] for r in conn.execute(
+        "SELECT id, org_id FROM opportunities WHERE id IN (SELECT opportunity_id FROM events WHERE type = 'applied')")}
+    touched = {p["org_id"] for p in people if p["status"] in _MESSAGED or p["li_request_at"] or p["li_accepted_at"] or p["follow_up"]}
+    touched |= {job_org[a["id"]] for a in apps}
+    out = []
+    for oid in touched:
+        o, jobs, known, dates = orgs.get(oid), [], [], []
+        for a in apps:
+            if job_org[a["id"]] == oid:
+                meet = [r["starts_at"] for r in conn.execute(
+                    "SELECT starts_at FROM interviews WHERE opportunity_id = ? ORDER BY starts_at", (a["id"],))]
+                dates += [(m, f"Interview: {a['title']}") for m in meet if m[:10] >= day.isoformat()]
+                jobs.append({**a, "interviews": meet})
+        for p in people:
+            if p["org_id"] != oid or (oid is None and not (p["status"] in _MESSAGED or p["li_request_at"] or p["li_accepted_at"])):
+                continue
+            log, text = _history(conn, p, drafts)
+            if p["follow_up"]:
+                dates.append((p["follow_up"], f"Follow up with {p['name']}"))
+            if conn.execute("SELECT 1 FROM reply_hits WHERE person_id = ? AND answered_at IS NULL AND dismissed_at IS NULL", (p["id"],)).fetchone():
+                dates.append((day.isoformat(), f"Answer {p['name']}"))
+            elif group(p) == "new" and p["li_message_path"]:
+                dates.append((day.isoformat(), f"Send {p['name']} your message"))
+            known.append({**dict(p), "stage": stage(p), "log": log, "message": text})
+        known.sort(key=lambda p: (p["follow_up"] is None, p["follow_up"] or "", not p["log"], p["name"]))
+        past = [a["applied_on"] for a in jobs] + [x["at"] for p in known for x in p["log"]]
+        at, what = min(dates, default=(None, ""))
+        days = (date.fromisoformat(at[:10]) - day).days if at else None
+        tags = {"due"} if days is not None and days <= 0 else {"planned"} if at else set()
+        tags |= ({"applied"} if jobs else set()) | ({"messaged"} if any(p["status"] in _MESSAGED for p in known) else set())
+        tags |= {"replied"} if any(p["status"] in _MESSAGED[1:] or x["what"] == "They replied" for p in known for x in p["log"]) else set()
+        tags |= {"none"} if any(p["status"] == "sent" and not p["follow_up"] for p in known) else set()
+        out.append({"id": oid, "name": o["name"] if o else "Company unknown", "country": (o["country"] or "") if o else "",
+                    "interest": (o["interest"] or "") if o else "", "notes": (o["notes"] or "") if o else "",
+                    "visa": o["hires_international"] if o else "unknown", "jobs": jobs, "people": known,
+                    "next_at": at, "next": what, "days": days, "last": max(past, default=""), "tags": tags})
+    out.sort(key=lambda x: x["last"], reverse=True)
+    return sorted(out, key=lambda x: (x["next_at"] is None, x["next_at"] or ""))

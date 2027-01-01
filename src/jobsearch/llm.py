@@ -23,6 +23,8 @@ def chat(messages: list[dict], *, model: str | None = None, client: httpx.Client
     if key:
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": model or cfg.get("model"), "messages": messages, "temperature": 0}
+    if cfg.get("reasoning_effort"):
+        body["reasoning_effort"] = cfg["reasoning_effort"]
     own = client is None
     c = client or httpx.Client(timeout=timeout)
     try:

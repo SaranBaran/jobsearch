@@ -18,6 +18,7 @@ _FONT_DIRS = [
     Path("/System/Library/Fonts/Supplemental"),       # macOS
     Path("/Library/Fonts"),
     Path("/usr/share/fonts/truetype/msttcorefonts"),  # Linux, ttf-mscorefonts
+    Path("C:/Windows/Fonts"),
 ]
 _FILES = {
     (False, False): "Times New Roman.ttf",
@@ -25,6 +26,8 @@ _FILES = {
     (False, True): "Times New Roman Italic.ttf",
     (True, True): "Times New Roman Bold Italic.ttf",
 }
+_WIN_FILES = {(False, False): "times.ttf", (True, False): "timesbd.ttf",
+              (False, True): "timesi.ttf", (True, True): "timesbi.ttf"}
 _FALLBACK_EM = 0.5        # average glyph width as a fraction of the font size
 
 
@@ -90,9 +93,9 @@ class _Font:
 @lru_cache(maxsize=None)
 def _font(bold: bool, italic: bool) -> _Font | None:
     for d in _FONT_DIRS:
-        f = d / _FILES[(bold, italic)]
-        if f.exists():
-            return _Font(f.read_bytes())
+        for name in (_FILES[(bold, italic)], _WIN_FILES[(bold, italic)]):
+            if (d / name).exists():
+                return _Font((d / name).read_bytes())
     return None
 
 

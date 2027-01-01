@@ -4,11 +4,13 @@ Fixed sentences around your facts. Written from `resources/` (Laidlaw cold email
 "Networking and Informational Interviewing"). Edit freely; the drafter never rewrites them.
 
 Format: an optional first line `Subject: ...`, a blank line, then the body. The closing
-("Best regards," / "Warm regards," by tone) and the signature are added by the code.
+("Best regards," / "Warm regards," by tone) and the signature are added by the code (emails only: a LinkedIn message has no name, closing or signature).
 
 Placeholders (`$name`):
 - `$salutation`  what follows "Dear" (stored per person, or default from their role)
 - `$name`, `$intro`, `$laidlaw`  your facts (ids set in data/outreach.yaml), copied verbatim
+- `$interest_org`, `$interest`  "I am interested in <place>, especially ..." (the end is stored per place: typed by you or
+  found by the Research button), the second one also asks about their work
 - `$credibility`  1-2 approved outreach facts that match the recipient, framed as
   "As a <title> at <org>, I <fact>." (the role line too must be an outreach fact, else "I <fact>.")
 - `$shared`  opening line for a shared background (People finder warm signal), from `shared:` in

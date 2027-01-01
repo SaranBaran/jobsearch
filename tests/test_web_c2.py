@@ -30,7 +30,7 @@ class C2Base(WebBase):
         self.conn.execute("UPDATE people SET pool='dismissed' WHERE id=?", (self.ids["Rita"],))
         self.conn.commit()
 
-    def client(self, day=DAY1, accept=None, fetcher=None):
+    def client(self, day=DAY1, accept=None, fetcher=None, **more):
         from fastapi.testclient import TestClient
         from jobsearch.web.app import create_app
         from tests.test_mailer import FakeSMTP
@@ -40,7 +40,7 @@ class C2Base(WebBase):
         app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: day, send_kw=send_kw,
                          reply_check=self.reply, accept_check=accept or (lambda conn, today: []),
                          fetcher=fetcher, allowed_hosts=("testserver",),
-                         rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set())
+                         rundown_pick=lambda conn, d: [], reply_scan=lambda wanted: set(), **more)
         return TestClient(app, follow_redirects=False)
 
     def pick_of(self, name):
@@ -197,7 +197,7 @@ class LinkedInRoutes(C2Base):
         linkedin_flow.mark_requested(self.conn, self.ids["Rob"], DAY1)
         linkedin_flow.mark_accepted(self.conn, self.ids["Rob"], DAY1)
         page = c.get("/today").text
-        self.assertIn("2. New connections", page)
+        self.assertIn("2. Message connections", page)
         self.assertIn("https://www.linkedin.com/in/rob", page)
         self.assertIn("<textarea readonly", page)
         self.assertIn(msg.splitlines()[0].replace("&", "&amp;")[:20] if msg.strip() else "x", page)

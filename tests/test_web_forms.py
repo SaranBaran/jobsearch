@@ -4,7 +4,8 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from jobsearch.agents import formfill, packet, reviewer
+from jobsearch import llm
+from jobsearch.agents import formfill, formwrite, packet, reviewer
 from tests.test_people_score import CFG
 from tests.test_web_c import DAY1, WebBase
 
@@ -26,6 +27,8 @@ class Forms(WebBase):
         for p in (mock.patch.object(packet, "out_dirs", lambda: self.dirs),
                   mock.patch.object(formfill, "answers_path", lambda: self.answers),
                   mock.patch.object(formfill, "transcript_path", lambda: self.answers.with_name("transcript.pdf")),
+                  mock.patch.object(formfill, "learned_path", lambda: self.answers.with_name("learned.yaml")),
+                  mock.patch.object(llm, "chat", mock.Mock(side_effect=llm.LLMUnavailable("no model in tests"))),
                   mock.patch.object(reviewer, "current_status", lambda conn, path: self.verdict)):
             p.start()
             self.addCleanup(p.stop)
@@ -41,6 +44,7 @@ class Forms(WebBase):
         from jobsearch.web.app import create_app
 
         def opener(jobs, answers, more=None):
+            self.job = jobs[0]
             url, files, report, self.why = (jobs[0][k] for k in ("url", "files", "report", "why"))
             self.opened.append((url, answers, files))
             if error:
@@ -83,6 +87,27 @@ class Forms(WebBase):
             self.assertEqual(formfill.load_learned(), {"do you drive": "No"})
             self.assertEqual(formfill.load_answers(), {"full_name": "Alex Example"})
 
+    def test_typed_answers_are_kept_without_a_submit(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        self.click(self.forms_client(result={"typed": {"do you drive": "Yes"}}))
+        self.assertEqual(formfill.load_learned(), {"do you drive": "Yes"})
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")      # not applied
+
+    def test_a_box_nothing_fits_is_written_and_kept(self):
+        formfill.save_answers({"full_name": "Alex Example"})
+        c = self.forms_client()
+        with mock.patch.object(formwrite, "write", return_value=("I built a mesh tool.", True)) as write:
+            box = {"label": "Which tools have you built?", "kind": "long", "hint": "", "max": 900}
+            self.click(c)
+            self.assertEqual(self.job["write"](box), "I built a mesh tool.")
+            self.assertEqual(self.job["write"]({**box, "label": "What salary do you expect?"}), "")       # hers
+            self.assertEqual((write.call_count, write.call_args.kwargs["room"]), (1, 900))
+            write.return_value = ("I would like to test meshes.", False)                               # fits this company only
+            self.job["write"]({**box, "label": "Which of our tools interest you most?"})
+        self.assertEqual(formfill.load_learned(), {"which tools have you built": "I built a mesh tool.",
+                                                   "which of our tools interest you most (for Org A)": "I would like to test meshes."})
+        self.assertEqual(self.job["write"]({**box, "label": "Which tools do you know?"}), "")            # no model: hers, no error
+
     def test_answers_page_offers_menus_for_personal_questions(self):
         c = self.forms_client()
         c.post("/answers", data={"gender": "Woman", "ethnicity": ["Asian", "White"]})
@@ -112,7 +137,7 @@ class Forms(WebBase):
         page = c.get("/today").text
         self.assertIn("Zebra essay", page)
         self.assertEqual(self.why, "I like meshes.")
-        self.assertIn("your stories: Motivation", page)
+        self.assertIn("your approved facts: Motivation", page)
         self.assertEqual(self.conn.execute("SELECT status FROM rundown_items").fetchone()[0], "ready")   # not "applied"
 
     def test_not_opened_when_a_rule_says_no(self):

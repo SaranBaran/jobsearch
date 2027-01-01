@@ -144,12 +144,13 @@ class Recipient:
     tone: str = ""
     context: str = ""         # their role, your pasted notes, org notes: used to pick facts
     is_recruiter: bool = False
+    interest: str = ""           # what interests her about their place (organizations.interest)
 
 
 def load_recipient(conn, person_id: int | None = None, org_id: int | None = None) -> Recipient:
     if person_id:
         p = conn.execute(
-            """SELECT p.*, o.name AS org, o.notes AS org_notes, o.type AS org_type FROM people p
+            """SELECT p.*, o.name AS org, o.interest, o.notes AS org_notes, o.type AS org_type FROM people p
                LEFT JOIN organizations o ON o.id = p.org_id WHERE p.id = ?""", (person_id,)).fetchone()
         if not p:
             raise OutreachError(f"no person with id {person_id} (see: python -m jobsearch list)")
@@ -162,7 +163,7 @@ def load_recipient(conn, person_id: int | None = None, org_id: int | None = None
             email = ""
         return Recipient(person_id, p["org_id"], p["name"], p["org"] or "", p["role"] or "",
                          p["relationship"] or "", email, profile, p["status"],
-                         p["salutation"] or "", p["tone"] or "", ctx, bool(p["is_recruiter"]))
+                         p["salutation"] or "", p["tone"] or "", ctx, bool(p["is_recruiter"]), interest=p["interest"] or "")
     if org_id:
         o = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
         if not o:
@@ -199,11 +200,37 @@ def default_salutation(r: Recipient) -> str:
     last = bare[-1]
     if re.search(r"\bprof(essor|\.)?\b", r.role, re.I):
         return f"Professor {last}"
-    if has_dr or re.search(r"\b(dr\.?|ph\.?d|phd)\b", r.role, re.I):
+    if has_dr or re.search(r"\b(dr\.?|ph\.?d|phd)\b(?!\s+(candidate|student|researcher|fellow)\b)", r.role, re.I):
         return f"Dr. {last}"
     if _SENIOR_ROLE.search(r.role or ""):
         return " ".join(bare)
     return bare[0]
+
+
+_JOB_TITLE = re.compile(r"\b(engineer|developer|designer|researcher|scientist|analyst|architect|manager|director|founder|"
+                        r"lead|head|professor|lecturer|investigator|journalist|editor|artist|technologist|producer|"
+                        r"consultant|recruiter|fellow|president|partner|ceo|cto|coo)\b", re.I)
+
+
+def role_words(r: Recipient) -> str:
+    """The role as it can follow "your role as". It can be a whole LinkedIn headline: only its first part, without the
+    company, and nothing when that part is a list ("A/ B/ C") or, for a new connection, not a job title."""
+    role = re.split(r"\s*[|•·]\s*", r.role.strip())[0]
+    if role.count("/") > 1:
+        return ""
+    if r.org:
+        role = re.split(r"\s*(?:\s[-–—]|@|,|\bat)\s*" + re.escape(r.org), role, flags=re.I)[0].strip()
+    if r.relationship != "LinkedIn":
+        return role
+    return role if _JOB_TITLE.search(role) and not re.match(r"(ex|former|formerly|prev|past)\b", role, re.I) else ""
+
+
+def interest_line(r: Recipient, asks: bool = False) -> str:
+    """"I am interested in <place>, especially <what is stored for it>." asks: also ask about their work there."""
+    if not r.org:
+        return "I would love to hear about your work." if asks else "I am interested in [ORGANIZATION]."
+    line = f"I am interested in {r.org}" + (f", especially {r.interest.rstrip('.')}" if r.interest else "")
+    return line + (", and I would love to hear about your work there." if asks else ".")
 
 
 def choose_kind(r: Recipient, tone: str) -> str:
@@ -534,14 +561,14 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     if res.kind == "informational" and not applied_for:
         use_laidlaw = False          # an informational chat is about their work; the line belongs to an applied job
     typed = {
-        "why": _end(why) if why else (ROLE_WHY.format(role=r.role.strip()) if r.role.strip() else ""),
+        "why": _end(why) if why else (ROLE_WHY.format(role=role_words(r)) if role_words(r) else ""),
         "point": _end(point) if point else "[ONE SPECIFIC POINT FROM THE CALL, e.g. I especially enjoyed hearing about ...]",
         "when": f" {when.strip()}" if when else "",
         "suggestions": f" {suggestions.strip()}" if suggestions else "",
     }
     values = {
         **typed,
-        "salutation": sal, "org": r.org or "[ORGANIZATION]", "shared": shared_line,
+        "salutation": sal, "org": r.org or "[ORGANIZATION]", "interest_org": interest_line(r), "interest": interest_line(r, asks=True), "shared": shared_line,
         "name": usable[profile.name], "intro": _end(usable[profile.intro]),
         "laidlaw": _end(usable[profile.laidlaw]) if profile.laidlaw and use_laidlaw else "",
         "applied": f"I recently applied for the {applied_for} position. " if applied_for else "",
@@ -567,6 +594,8 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
     closing = "Warm regards," if tone == "warm" else "Best regards,"
     short_sig = key.startswith("linkedin") or res.kind in ("followup", "thank-you")
     sig_ids = [profile.name] if short_sig or not profile.signature else profile.signature
+    if res.channel == "linkedin":              # LinkedIn shows who wrote it: no name, closing or signature
+        closing, sig_ids = "", []
     signature = "\n".join(usable[f] for f in sig_ids)
 
     # Self-check: every fact used is in the text, verbatim.
@@ -615,7 +644,7 @@ def draft(conn, person_id: int | None = None, org_id: int | None = None, *, kind
                 + ("  (LinkedIn: open it yourself; the app never visits it)" if res.channel == "linkedin" else ""))
     if subject:
         head.append(f"Subject: {subject}")
-    text = "\n".join(head) + "\n" + "-" * 60 + "\n" + f"{body}\n\n{closing}\n{signature}\n"
+    text = "\n".join(head) + "\n" + "-" * 60 + "\n" + (f"{body}\n\n{closing}\n{signature}\n" if closing else f"{body}\n")
     path.write_text(text, encoding="utf-8")
     rec = {"kind": res.kind, "template": key, "channel": res.channel, "person_id": r.person_id,
            "org_id": r.org_id, "to": to, "subject": subject, "facts": res.facts, "tone": tone,

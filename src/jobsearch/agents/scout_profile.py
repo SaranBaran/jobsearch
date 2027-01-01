@@ -16,7 +16,7 @@ SIGNALS = ("research", "ngo", "track", "location", "converts", "h1b", "big_tech"
 
 
 def _read(path: Path) -> dict:
-    return yaml.safe_load(path.read_text()) or {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
 def load_profile(path: Path | None = None) -> dict:

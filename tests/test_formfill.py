@@ -105,8 +105,8 @@ class Answers(unittest.TestCase):
         self.assertEqual(q("Have you used Example before?"), "have you used us before")
         self.assertEqual(q("Do you have a driving licence?*"), "do you have a driving licence")
         self.assertTrue(q("Are you legally eligible to work in Canada for any employer?", "yesno"))
-        for label in ("Gender", "Which ethnicity(ies) do you identify with?", "Veteran Status", "What is your current age?",
-                      "I have a physical disability:", "Are you Hispanic/Latino?",       # personal: never stored
+        self.assertEqual(q("Veteran Status"), "veteran status")            # she asked to have every answer kept (2026-12-31)
+        for label in ("Social security number", "Passport number",         # never stored
                       "Are you authorized to work where this job is based?", "Do you need sponsorship?",   # differs per job
                       "Can you come to our office four days a week?", "Does this timeline work for you?",
                       "Are you available for a 12 week internship?", "How did you hear about us?", "What are your salary expectations?",
@@ -323,6 +323,50 @@ class Fill(unittest.TestCase):
         r = self.run_on(ASHBY, project="I built a mesh tool.", learned={"technical achievement": "My own words."})
         self.assertEqual(self.js("essay.value"), "My own words.")          # what she wrote before wins
 
+    def test_experience_question_is_ticked_when_a_fact_says_so(self):
+        tick = "".join(f'<input type="radio" name="t" id="t{i}"><label for="t{i}">{o}</label>' for i, o in enumerate(["Yes", "No"]))
+        form = "<form>" + ENTRY.format(label="Do you have experience with Docker?", control=tick) + ENTRY.format(label="Resume", control='<input type="file">') + "</form>"
+        r = self.run_on(form, write=lambda f: "Yes")
+        self.assertEqual((self.js("[t0.checked, t1.checked]"), r["left"], r["why"]), ([True, False], [], ["Do you have experience with Docker?"]))
+        self.assertEqual(self.run_on(form, write=lambda f: "")["left"], ["Do you have experience with Docker?"])
+
+    def test_boxes_nothing_fits_are_written(self):
+        form = "<form>" + "".join(ENTRY.format(label=a, control=b) for a, b in [
+            ("Which tools have you built?", '<textarea id="t" maxlength="500"></textarea>'), ("What was a hard bug?", '<textarea id="h"></textarea>'),
+            ("Resume", '<input type="file">')]) + "</form>"
+        asked = []
+        def write(f):
+            asked.append((f["label"], f["max"]))
+            return "I built a mesh tool." if "tools" in f["label"] else ""
+        with mock.patch.object(ff, "learned_path", lambda: Path(self.tmp.name) / "learned.yaml"):
+            r = self.run_on(form, write=write)
+            self.assertEqual(asked, [("Which tools have you built?", 500), ("What was a hard bug?", 0)])
+            self.assertEqual(self.js("[t.value, h.value]"), ["I built a mesh tool.", ""])
+            self.assertEqual((r["left"], r["why"]), (["What was a hard bug?"], ["Which tools have you built?"]))
+            self.js("t.value = 'I built two.'")
+            self.assertEqual(ff.typed(self.page), {"which tools have you built": "I built two."})     # her change is kept
+            ff.remember("What draws you to our tools?", "long", "I would like to test meshes.", "Org A", False)
+            self.assertEqual(ff.known(ff.load_learned(), "What draws you to our tools?", "Org A"), "I would like to test meshes.")
+            self.assertIsNone(ff.known(ff.load_learned(), "What draws you to our tools?", "Org B"))
+
+    def test_internship_links_and_about_you_boxes(self):
+        """Wording from two real Ashby forms (2026-12-31) whose boxes stayed empty."""
+        radio = "".join(f'<input type="radio" name="t" id="t{i}"><label for="t{i}">{o}</label>' for i, o in enumerate(["Voluntary internship", "Mandatory Internship"]))
+        form = "<form>" + "".join(ENTRY.format(label=a, control=b) for a, b in [
+            ("Duration of the internship", '<input id="d">'), ("Type of Internship", radio), ("Links", '<input id="links">'),
+            ("GITHUB, LINKEDIN OR WEBSITE URL", '<input id="one">'), ("Tell us about yourself", '<textarea id="me"></textarea>'),
+            ("What are some examples of your extraordinary accomplishments?", '<textarea id="best"></textarea>'),
+            ("Tell us about yourself and your salary", '<textarea id="other"></textarea>'), ("Resume", '<input type="file">')]) + "</form>"
+        mine = {"months": "3.5 months (May 15 to September 1)", "internship_type": "Voluntary", "github": "https://github.com/alex",
+                "linkedin": "https://www.linkedin.com/in/alex", "website": "https://github.com/alex"}
+        with mock.patch.dict(ANSWERS, **mine):
+            r = self.run_on(form, "I study meshes.", project="I built a mesh tool.", learned={"type of internship": "Mandatory Internship"})
+        self.assertEqual(self.js("[d.value, t0.checked, t1.checked, links.value, one.value, me.value, best.value]"),
+                         [mine["months"], True, False, "https://www.linkedin.com/in/alex, https://github.com/alex", "https://github.com/alex",
+                          "I study meshes.", "I built a mesh tool."])
+        self.assertEqual(r["left"], ["Tell us about yourself and your salary"])
+        self.assertEqual(r["why"], ["Tell us about yourself", "What are some examples of your extraordinary accomplishments?"])   # to read
+
     def test_personal_answers_in_each_forms_own_words(self):
         tick = lambda kind, name, opts: "".join(f'<input type="{kind}" name="{name}" id="{name}{i}"><label for="{name}{i}">{o}</label>'
                                                 for i, o in enumerate(opts))
@@ -411,7 +455,34 @@ class Fill(unittest.TestCase):
         self.run_on(ASHBY)
         self.js("""() => { essay.value = "Mine."; l1.checked = true; g1.checked = true;
                            document.querySelectorAll('button[data-option=yes]')[1].click(); }""")
-        self.assertEqual(ff.typed(self.page, "Org A"), {"technical achievement": "Mine.", "which locations": "New York"})
+        self.assertEqual(ff.typed(self.page, "Org A"), {
+            "technical achievement": "Mine.", "which locations": "New York", "what gender do you identify as": self.js("g1.labels[0].innerText"),
+            "are you able to work in the office four days per week (for Org A)": "Yes"})     # an office differs per company
+        self.assertEqual(ff.typed(self.page).get("are you able to work in the office four days per week"), None)     # which company? not kept
+
+    def test_her_change_to_a_filled_box_is_kept_for_that_company(self):
+        form = "<form>" + "".join(ENTRY.format(label=a, control=b) for a, b in [
+            ("Email", '<input id="e">'), ("Tell us about yourself", '<textarea id="me"></textarea>'), ("Why Org A?", '<textarea id="w"></textarea>'),
+            ("Resume", '<input type="file">')]) + "</form>"
+        self.run_on(form, "I study meshes.", org="Org A")
+        self.assertEqual(ff.typed(self.page, "Org A", ANSWERS), {})                 # nothing changed: nothing to keep
+        self.js("() => { e.value = 'other@example.org'; me.value = 'I draw meshes.'; w.value = 'My own why.'; }")
+        kept = ff.typed(self.page, "Org A", ANSWERS)
+        self.assertEqual(kept, {"email (for Org A)": "other@example.org", "tell us about yourself": "I draw meshes."})     # a Why belongs to its job
+        self.run_on(form, "I study meshes.", org="Org A", learned=kept)
+        self.assertEqual(self.js("[e.value, me.value]"), ["other@example.org", "I draw meshes."])
+        self.run_on(form, "I study meshes.", org="Org B", learned=kept)
+        self.assertEqual(self.js("[e.value, me.value]"), [ANSWERS["email"], "I draw meshes."])
+
+    def test_what_is_kept_of_what_she_typed(self):
+        keep = lambda label, value="Yes", kind="text", org="Org A": ff.to_keep([{"label": label, "kind": kind, "value": value}], {"salary": "Open"}, org)
+        self.assertEqual(keep("Do you drive?"), {"do you drive": "Yes"})
+        self.assertEqual(keep("What are your salary expectations?", "50000"), {"what are your salary expectations (for Org A)": "50000"})
+        self.assertEqual(keep("Hardest bug?", "Org A has one.", "long"), {"hardest bug (for Org A)": "Org A has one."})
+        for label in ("I agree to the terms", "I confirm this is my own work", "Did you use AI to write your answers?", "Passport number",
+                      "Do you need sponsorship?", "Why do you want to work here?"):
+            self.assertEqual(keep(label), {}, label)
+        self.assertEqual(keep("What is your notice period and start date?", org=""), {})
 
     def test_pdf_shown_by_name_counts_as_attached(self):
         """Ashby empties the file input and shows the file's name instead."""

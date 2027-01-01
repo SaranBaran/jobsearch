@@ -17,11 +17,12 @@ from pathlib import Path
 from ..config import settings
 
 _MAC_APP = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+_WIN_APP = r"C:\Program Files\LibreOffice\program\soffice.com"      # .com waits until the file is written
 
 
 def find_soffice() -> str | None:
     configured = settings.get("tailor", {}).get("soffice")
-    for candidate in (configured, shutil.which("soffice"), shutil.which("libreoffice"), _MAC_APP):
+    for candidate in (configured, shutil.which("soffice"), shutil.which("libreoffice"), _MAC_APP, _WIN_APP):
         if candidate and Path(candidate).exists():
             return candidate
     return None

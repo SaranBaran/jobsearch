@@ -13,7 +13,7 @@
 {% else %}<label>{{ q.ask }}<br><select name="{{ q.id }}"><option value="">(leave it to me)</option>
   {% for o in menu %}<option{{ ' selected' if o in chosen }}>{{ o }}</option>{% endfor %}</select></label>{% endif %}</p>
 {% endfor %}
-{% if learned %}<h2>Remembered from forms you submitted ({{ learned|length }})</h2>
+{% if learned %}<h2>Remembered from forms you filled in ({{ learned|length }})</h2>
 <p class="muted">Used again when another form asks the same question. Empty a box to forget it.</p>
 {% for q, a in learned.items() %}<p><label>{{ q }}<br><input type="hidden" name="question" value="{{ q }}">
   <textarea name="learned" rows="{{ 4 if a|length > 60 else 1 }}" cols="60">{{ a }}</textarea></label></p>

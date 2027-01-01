@@ -63,6 +63,15 @@
     return !!f.el.value.trim();
   }
 
+  // What a question holds, as text (type-to-search boxes and files are not remembered).
+  function value(f) {
+    if (f.kind === "file" || f.kind === "search") return "";
+    if (f.kind === "choice") return f.all.filter(e => e.checked).map(e => text(e.labels && e.labels[0]) || e.value).join("; ");
+    if (f.kind === "menu") return holds(f) ? (f.el.tagName === "SELECT" ? text(f.el.selectedOptions[0]) : text(f.el)) : "";
+    if (f.kind === "date" && parts(f).some(Boolean)) return holds(f) ? parts(f).map(e => e ? e.value.trim() : "").join("/") : "";
+    return f.el.value.trim();
+  }
+
   // The site's own scripts only notice a value set the way a keyboard sets it.
   function type(el, value) {
     const kind = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : el.tagName === "SELECT" ? HTMLSelectElement : HTMLInputElement;
@@ -144,6 +153,33 @@
     }
     type(f.el, a.text);
   }
+
+  // ---- her own answers: what she typed or changed is sent to the app when a page is finished, for the next form
+  addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest("button, input[type=submit], a[role=button]");
+    if (!b || !applying() || !/\b(next|continue|submit|save|review|apply|send)\b/i.test(text(b) || b.value || "")) return;
+    const mine = onPage.filter(f => f.el.isConnected && f.was !== undefined && value(f) && value(f) !== f.was);
+    if (!mine.length) return;
+    send({type: "typed", fields: mine.map(f => ({label: f.label, kind: f.kind, value: value(f)}))});
+    for (const f of mine) f.was = value(f);
+  }, true);
+
+  // ---- she pressed Submit and the site says it arrived: the tracker says applied
+  const SENT = "jobsearch-submitted";
+  addEventListener("click", e => {
+    const b = e.isTrusted && applying() && e.target.closest && e.target.closest("button, input[type=submit], a[role=button]");
+    if (b && /\bsubmit\b/i.test(text(b) || b.value || "")) sessionStorage.setItem(SENT, Date.now());
+  }, true);
+  setInterval(async () => {
+    const at = Number(sessionStorage.getItem(SENT));
+    if (!at || Date.now() - at > 10 * 60000) return;
+    const page = text(document.body);
+    if (!/thank(s| you) for (applying|your application|submitting)|application (has been |was )?(successfully )?(submitted|received)/i.test(page)) return;
+    if ([...document.querySelectorAll("input[type=file], input[name=email]")].some(shown)) return;      // still the form
+    sessionStorage.removeItem(SENT);
+    const r = await send({type: "submitted", text: page.slice(0, 20000)});
+    if (r && r.applied) say("done", "Applied. It is in your tracker.");
+  }, 1000);
 
   // ---- Next
   const buttons = () => [...document.querySelectorAll("button, input[type=submit], a[role=button]")]
@@ -241,7 +277,14 @@
         if (f.sent || holds(f)) filled++;
         else if (f.box) { left++; f.box.style.outline = "3px solid orange"; }
       }
+      for (const f of fields) f.was = f.el === document.activeElement ? "" : value(f);
       onPage.push(...fields);
+      // Boxes the app is still writing an answer for: look at them again in a while.
+      const later = (r.writing || []).map(i => fields[i]).filter(f => f && !holds(f));
+      if (later.length) setTimeout(() => {
+        for (const f of later) if (!holds(f)) { left--; if (f.box) f.box.style.outline = ""; onPage.splice(onPage.indexOf(f), 1); for (const e of f.all || [f.el]) seen.delete(e); }
+        look();
+      }, 20000);
       const summary = (r.note ? r.note + " " : "") + (r.job ? r.job + ": " : "") + `${filled} filled in, ${left} left for you (orange).`;
       say("done", summary + " Check the page, then press Next yourself.");
       if (!r.note) startCountdown(summary);        // a note (no AI, job not ready) means she should look

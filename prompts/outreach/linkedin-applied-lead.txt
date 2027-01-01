@@ -1,3 +1,3 @@
 Hello $salutation,
 
-My name is $name. $intro ${shared}I recently applied for the $applied_title position at $org. $credibility $why $laidlaw Would you be willing to look at my application, or to have a short $call_minutes min call? I am available $availability.
+$intro ${shared}I recently applied for the $applied_title position at $org. $credibility $interest_org $why $laidlaw Would you be willing to look at my application, or to have a short $call_minutes min call? I am available $availability.

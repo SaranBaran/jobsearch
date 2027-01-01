@@ -10,6 +10,7 @@ from urllib.parse import urlencode, urlparse
 
 from fastapi import Body, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import db, tracker
@@ -66,15 +67,24 @@ def morning_due(now: datetime, at: str, last) -> bool:
 
 
 def _notify(text: str) -> None:
-    """A Mac notification (the text is an argument, never part of the script)."""
+    """A notification on the Mac or Windows (the text is an argument, never part of the script)."""
+    import os
     import subprocess
+    import sys
+    if sys.platform == "win32":
+        ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; "
+              "$n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; "
+              "$n.ShowBalloonTip(10000, 'Job search', $env:JOBSEARCH_NOTE, 'Info'); Start-Sleep 8; $n.Dispose()")
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False, capture_output=True, timeout=30,
+                       env={**os.environ, "JOBSEARCH_NOTE": text}, creationflags=subprocess.CREATE_NO_WINDOW)
+        return
     subprocess.run(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "Job search" sound name "Glass"',
                     "-e", "end run", text], check=False, capture_output=True, timeout=20)
 
 
 def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send_kw=None,
                reply_check=None, accept_check=None, fetcher=None, allowed_hosts=(),
-               people_search=None, people_lookup=None, discover=None, packet_runner=None, rundown_pick=None,
+               people_search=None, people_lookup=None, company_about=None, more_jobs=None, discover=None, packet_runner=None, rundown_pick=None,
                reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None,
                labeler=None, board_check=None, postings_dir=None,
                morning_at=None, notify=None, to_pdf=None) -> FastAPI:
@@ -108,9 +118,13 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     `serve --morning`). notify: shows the result, called as notify(text) (default: a Mac notification).
     to_pdf: makes the PDF of a .docx, called as to_pdf(path) -> path or None (off by default: forms get the .docx; the
     serve command passes word_pdf.make).
+    more_jobs: "5 more jobs", called as more_jobs(conn, day, n) -> new row ids (default: rundown.more).
+    company_about: the Research button on a connection, called as company_about(company, role, ask) -> (phrase, page)
+    (default: people_search.about_company; only on her click, rule 2 exception).
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"))       # the font
     extra_hosts = {h.lower() for h in (allowed_hosts or ())}
 
     def host_ok(request: Request) -> bool:
@@ -226,13 +240,14 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         """New LinkedIn connections, from LinkedIn's emails: the tracker is updated and a notification says who."""
         from ..agents import linkedin_flow
         ids = (accept_check or linkedin_flow.check_acceptances)(c, _day())
+        write_messages(c)
         ready = {p["id"] for p in linkedin_flow.connected_back(c)}
         for pid in ids:
             if pid in ready:
                 p = c.execute("SELECT p.name, g.name AS org FROM people p LEFT JOIN organizations g ON g.id = p.org_id WHERE p.id = ?", (pid,)).fetchone()
                 (notify or _notify)(f"{p['name']} ({p['org'] or 'no company'}) accepted your LinkedIn request. Your message for them is on Today.")
         if others := len([p for p in ids if p not in ready]):
-            (notify or _notify)(f"{others} new LinkedIn connection{'s' if others > 1 else ''} added to People.")
+            (notify or _notify)(f"{others} new LinkedIn connection{'s' if others > 1 else ''}. See Message connections on Today.")
 
     def look_at_boards():
         if board_check is not None:
@@ -268,6 +283,35 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     @app.get("/")
     def home():
         return _go("/today")
+
+    @app.get("/tracker")
+    def tracker_page(request: Request, q: str = "", show: str = "", msg: str = "", nxt: str = Query("", alias="next"),
+                     nextlabel: str = ""):
+        """Every company she applied to or contacted: jobs, people, each message with its date, the next follow-up."""
+        from ..agents import status
+        c = conn()
+        try:
+            rows = [x for x in status.companies(c, _day(), _drafts_dir()) if status.matches(
+                q, x["name"], x["country"], *(j["title"] for j in x["jobs"]), *(p["name"] for p in x["people"]))]
+        finally:
+            c.close()
+        tabs = [("", "All"), ("due", "Follow up now"), ("planned", "Follow-up planned"), ("none", "Messaged, no follow-up planned"), ("applied", "Applied"),
+                ("messaged", "Messaged"), ("replied", "Replied")]
+        return _page(request, "tracker.html", "tracker", msg, nxt, nextlabel, {
+            "rows": [x for x in rows if not show or show in x["tags"]], "q": q, "show": show,
+            "tabs": [(k, label, sum(1 for x in rows if not k or k in x["tags"])) for k, label in tabs]})
+
+    @app.post("/people/{person_id}/followup")
+    def person_followup(person_id: int, date: str = Form(""), back: str = Form("")):
+        """The next follow-up with someone: a new date, or none (empty). Nothing is sent."""
+        c = conn()
+        try:
+            if date and not _when(date, ""):
+                return _back(back, "/tracker")
+            tracker.set_followup(c, person_id, date or None)
+        finally:
+            c.close()
+        return _back(back, "/tracker")
 
     @app.get("/status")
     def status_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
@@ -550,6 +594,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             ctx["suggest"] = ps.suggestions(ps.hits_for(c, opp_id), j["org"] or "", j["title"] or "",
                                             j["posting_text"] or j["notes"] or "") if ctx["applied"] else []
             ctx["chains"] = _chain_rows(c, j["org_id"])
+            ctx["apply"] = _apply_state(c, opp_id)
         finally:
             c.close()
         ctx["links"] = [(people.search_label(u), u) for u in link if u.startswith("https://www.google.com/search?q=")]
@@ -665,17 +710,25 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _go("/lookup", org=org_id, msg=f"Added {name}. Their message is on Today.", next_href="/today#step-4", next_label="Open Today")
 
     @app.get("/people")
-    def people_page(request: Request, q: str = "", msg: str = "", next: str = "", nextlabel: str = ""):
+    def people_page(request: Request, q: str = "", show: str = "", sel: int = 0, msg: str = "", nxt: str = Query("", alias="next"), nextlabel: str = ""):
         """Everyone in the tracker, next follow-up first; people not messaged yet at the end."""
         from ..agents import status
         look_at_mail()
         c = conn()
         try:
             got = status.people(c)
+            found = [p for p in got["contacted"] + got["rest"] if status.matches(q, p["name"], p["org"], p["role"], status.stage(p))]
+            tabs = [("new", "To message"), ("waiting", "Waiting"), ("messaged", "Messaged"), ("replied", "Replied"),
+                    ("rest", "Not contacted"), ("", "All")]
+            rows = [p for p in found if not show or status.group(p) == show]
+            # Beside the list: who she clicked, else the first one with a message to send.
+            chosen = next((p for p in rows if p["id"] == sel), None) or next(
+                (p for p in rows if show == "new" and p["li_message_path"]), None)
+            ctx = {"rows": rows, "q": q, "show": show, "group": status.group, "sel": _li_row(c, chosen) if chosen else None,
+                   "groups": [(k, label, sum(1 for p in found if not k or status.group(p) == k)) for k, label in tabs]}
         finally:
             c.close()
-        rows = [p for p in got["contacted"] + got["rest"] if status.matches(q, p["name"], p["org"], p["role"], status.stage(p))]
-        return _page(request, "people.html", "people", msg, next, nextlabel, {"rows": rows, "q": q})
+        return _page(request, "people.html", "people", msg, nxt, nextlabel, ctx)
 
     @app.get("/people/{person_id}")
     def person_page(request: Request, person_id: int, msg: str = "", next: str = "", nextlabel: str = ""):
@@ -826,14 +879,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             path = _Path(p["li_message_path"]).resolve()
             if path.parent == _drafts_dir() and path.exists():
                 text = path.read_text(encoding="utf-8", errors="replace")
-        org = c.execute("SELECT name FROM organizations WHERE id = ?", (p["org_id"],)).fetchone() \
+        org = c.execute("SELECT name, interest, interest_source FROM organizations WHERE id = ?", (p["org_id"],)).fetchone() \
             if p["org_id"] else None
         url = next((u for u in (p["profile_url"], p["email"]) if u and "linkedin.com/in/" in u.lower()), "")
         # No direct /in/ link: a Google search for their profile (built, never fetched).
         search = people.linkedin_search_url(p["name"], org["name"] if org else "")
         warnings, message = _split_draft(text) if text else ([], "")      # Copy copies the message only
+        blocked = "" if message else people.connection_blocked(c, p, _day())
         return {"p": p, "org": org["name"] if org else "", "message": message, "warnings": warnings,
-                "url": url, "search": search}
+                "url": url, "search": search, "blocked": blocked, "interest": (org["interest"] or "") if org else "",
+                "source": (org["interest_source"] or "") if org else ""}
 
     # ---- Today jobs: approve (CV + letter in the background), skip, retry, applied ----
 
@@ -917,6 +972,14 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 return "Auto-fill needs the local model (Ollama) running; type it instead.", "", ""
         try:
             why = coverletter.auto_why(head + text, reply, org=r["org"] or "your organization", turn=turn)
+            if not why and not (known and known[0] == text):       # unusable: ask once more, saying what was wrong
+                reply = ask([{"role": "system", "content": prompt}, {"role": "user", "content": head + coverletter.focus(text)},
+                             {"role": "assistant", "content": reply},
+                             {"role": "user", "content": "Write both lines again, DETAIL: and HELP:, each under 18 words, from the posting. "
+                                                         "Do not use the words I, we, you, candidate or applicant."}])
+                why = coverletter.auto_why(head + text, reply, org=r["org"] or "your organization", turn=turn)
+        except (httpx.HTTPError, llm.LLMUnavailable):
+            return "Auto-fill needs the local model (Ollama) running; type it instead.", "", ""
         except (FactBankError, tailor.TailorError, coverletter.CoverError, OSError) as e:
             return f"Couldn't use your approved facts: {e}", "", ""
         if not why:
@@ -1156,7 +1219,55 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         except Exception:                            # noqa: BLE001 - e.g. a broken fact bank: that box stays hers
             project = ""
         return {"url": r["url"], "files": files, "why": why, "answers": formfill.for_job(answers, r["posting_text"], formrules.about_job(c, r["opp"])), "project": project, "org": r["org"] or "",
+                "write": lambda f: _write_box(f, r["org"] or "", r["posting_text"] or ""),
                 "report": lambda res: _form_result(item_id, res)}
+
+    def _write_box(f: dict, org: str, posting: str) -> str:
+        """An answer for a box nothing fits, from her approved facts (LOCAL model only), and kept for next time."""
+        import httpx
+        from .. import llm
+        from ..agents import formfill, formwrite
+        from ..config import settings
+        if f["kind"] in ("yesno", "choice", "combo", "menu"):
+            return formwrite.experience(f["label"])
+        host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
+        if host not in ("localhost", "127.0.0.1") or not formwrite.writable(f):
+            return ""
+        try:
+            with model_lock:
+                text, general = formwrite.write(f["label"], f.get("hint") or "", org=org, posting=posting, room=int(f.get("max") or 0),
+                                                short=f["kind"] == "text", ask=chat_fn or (lambda m: llm.chat(m, timeout=300)))
+        except (httpx.HTTPError, llm.LLMUnavailable):
+            return ""
+        if text:
+            formfill.remember(f["label"], f["kind"], text, org, general)
+        return text
+
+    ext_boxes: dict = {}        # (company, question) -> "writing", or "no" when nothing could be written
+
+    def _write_for_ext(fields: list[dict], org: str, posting: str) -> list[int]:
+        """The extension can't wait for the model: these boxes are written in the background, and it asks again for the
+        ones (their numbers) that are still being written."""
+        from ..agents import formwrite
+        todo = [f for f in fields if formwrite.writable(f) and (org, f["label"]) not in ext_boxes]
+        ext_boxes.update({(org, f["label"]): "writing" for f in todo})
+        waiting_for = [f["i"] for f in fields if ext_boxes.get((org, f["label"])) == "writing"]     # before any is finished
+
+        def run():
+            for f in todo:
+                text = ""
+                try:
+                    text = _write_box(f, org, posting)
+                finally:
+                    if text:
+                        ext_boxes.pop((org, f["label"]))
+                    else:
+                        ext_boxes[(org, f["label"])] = "no"
+        if todo:
+            t = threading.Thread(target=run, daemon=True)
+            threads.append(t)
+            t.start()
+        return waiting_for
 
     def _ext_job(c, url: str):
         """(row, _form_job result) of the ready job whose application is open in the owner's Chrome, or (None, None)."""
@@ -1169,8 +1280,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     @app.post("/ext/answers")
     def ext_answers(body: dict = Body(...)):
         """The Chrome extension's questions -> an answer or null for each. She presses Next and Submit herself."""
-        from ..agents import extension, formfill, formrules
-        fields = [f for f in body.get("fields") or [] if isinstance(f, dict)][:300]
+        from ..agents import extension, formfill, formrules, formwrite
+        fields = formrules.surname([f for f in body.get("fields") or [] if isinstance(f, dict)][:300])
         c = conn()
         try:
             row, job = _ext_job(c, str(body.get("url") or ""))
@@ -1187,8 +1298,200 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         answers, learned = formfill.for_job(formfill.load_answers(), row["posting_text"] if row else "", about), formfill.load_learned()
         out = [extension.reply(f, answers, learned=learned, why=job.get("why", ""), project=job.get("project", ""),
                                org=job.get("org", ""), code_apart=extension.code_apart(fields)) for f in fields]
+        for i, f in enumerate(fields):               # "Do you have experience with Docker?": yes when an approved fact says so
+            if not out[i] and f.get("kind") in ("menu", "choice") and (yes := formwrite.experience(str(f.get("label") or ""))):
+                out[i] = extension.reply(f, {}, learned={formfill._ask(f["label"]): yes}, why="", project="", org="")
         have = job.get("files", {})
-        return {"job": name, "note": note, "answers": [None if a and "file" in a and a["file"] not in have else a for a in out]}
+        writing = _write_for_ext([{**f, "i": i} for i, (f, a) in enumerate(zip(fields, out)) if not a and f.get("label")],
+                                 job["org"], row["posting_text"] or "") if job else []
+        if writing:
+            note = f"{note} Still writing {len(writing)}, about half a minute each.".strip()
+        return {"writing": writing, "job": name, "note": note, "answers": [None if a and "file" in a and a["file"] not in have else a for a in out]}
+
+    applying: dict = {}         # opportunity -> what "Apply" is doing now, or why it stopped
+
+    def _find_job(c, url: str):
+        """The saved job of this posting's page, or None. The page's own form counts as the posting."""
+        from ..agents import scout_fetch
+        page = re.sub(r"/(application|apply)$", "", scout_fetch.normalize_url(url))
+        ats, key = scout_fetch.detect_ats(url) or (None, {})
+        if key.get("id"):
+            r = c.execute("SELECT id, status FROM opportunities WHERE ats = ? AND external_id = ?", (ats, key["id"])).fetchone()
+            if r:
+                return r
+        r = c.execute("SELECT id, status FROM opportunities WHERE source_url = ? OR url = ? ORDER BY id", (page, page)).fetchone()
+        if r or not key.get("id"):
+            return r
+        # Saved from a list, with other things in its link ("?embed=true").
+        return next((x for x in c.execute("SELECT id, status, url FROM opportunities WHERE url LIKE ? ORDER BY id", (f"%{key['id']}%",))
+                     if scout_fetch.detect_ats(x["url"]) == (ats, key)), None)
+
+    def _apply_state(c, opp_id: int) -> dict:
+        """What the Apply button shows for this job: {state, text, button}."""
+        r = c.execute("SELECT o.status, o.url, i.id AS item, i.status AS made, i.error, (SELECT max(at) FROM events WHERE opportunity_id = o.id "
+                      "AND type = 'applied') AS at FROM opportunities o LEFT JOIN rundown_items i ON i.opportunity_id = o.id WHERE o.id = ?", (opp_id,)).fetchone()
+        now = applying.get(opp_id)
+        if r["at"] or r["made"] == "applied":
+            return {"state": "applied", "text": f"\u2713 Applied{' on ' + r['at'][:10] if r['at'] else ''}. It is in your tracker."}
+        if now and now["busy"]:
+            return {"state": "working", "text": now["text"]}
+        form = form_state.get(r["item"], {})
+        if form.get("busy"):
+            return {"state": "working", "text": "Filling in the form in a new Chrome window\u2026"}
+        if form.get("open"):
+            return {"state": "open", "text": "The form is filled in, in the other Chrome window: check it and press Submit. The tracker then says applied."
+                    + (f" Check first: {now['check']}." if now and now.get("check") else "")}
+        if now and now["text"]:
+            return {"state": "stopped", "text": now["text"], "button": "Apply"}
+        if r["made"] == "making":
+            return {"state": "working", "text": "Writing your CV and letter\u2026"}
+        if r["made"] in ("needs_you", "failed"):
+            return {"state": "stopped", "text": f"Needs you on Today: {r['error'] or 'the CV or letter is not ready'}", "button": "Apply"}
+        return {"state": "new", "text": "", "button": "Apply"}
+
+    def _apply(opp_id: int):
+        """One click: on Today, Why, CV and letter, then the form opens filled in. She presses Submit (rule 1: the forms run
+        a bot check). The job becomes "applied" when the site confirms it."""
+        from ..agents import extension, formfill, packet, scout_fetch
+        from ..agents.scout_profile import load_profile
+        from ..config import settings
+        with applying_lock:
+            if applying.get(opp_id, {}).get("busy"):
+                return
+            applying[opp_id] = {"busy": True, "text": "Writing your CV and letter\u2026 about a minute or two."}
+
+        def go(c) -> str:
+            """Returns why it stopped, or "" when the form is open."""
+            o = c.execute("SELECT * FROM opportunities WHERE id = ?", (opp_id,)).fetchone()
+            if not (o["posting_text"] or "").strip():
+                try:
+                    packet._fetch_text(c, o, fetcher or scout_fetch.Fetcher())
+                except (scout_fetch.FetchError, OSError):
+                    return "I couldn't read this posting, so there is no CV and letter for it."
+            item = rundown.add(c, opp_id, _day())
+            try:
+                it = next(x for k in rundown.items(c, _day()).values() for x in k if x.id == item)
+                applying[opp_id]["check"] = "; ".join(rundown.warnings_for(c, it, load_profile(), settings.get("scout", {})))
+            except Exception:                        # noqa: BLE001 - e.g. a broken profile: Today shows its own warnings
+                pass
+            row = lambda: c.execute("SELECT status, why, why_source, error FROM rundown_items WHERE id = ?", (item,)).fetchone()
+            if row()["status"] in ("shown", "failed") or (row()["status"] == "needs_you" and not row()["why"]):
+                if not row()["why"]:
+                    with model_lock:
+                        problem = _write_why(c, item)
+                    if problem:
+                        return problem[0]
+                _start(c, item, row()["why"], row()["why_source"])
+            for _ in range(20 * 60):                 # at most twenty minutes
+                if row()["status"] != "making":
+                    break
+                time.sleep(1)
+            if row()["status"] != "ready":
+                return f"Needs you on Today: {row()['error'] or 'the CV or letter is not ready'}"
+            if not formfill.site(o["url"]):
+                return ("CV and letter are ready. Open the form on this page: the extension fills it in, you press Submit."
+                        if extension.works_on(o["url"]) else "CV and letter are ready on Today. The app can't fill in this site's form.")
+            answers = formfill.load_answers()
+            job = _form_job(c, item, answers)
+            if isinstance(job, tuple):
+                return job[0]
+            if not (form_state.get(item, {}).get("busy") or form_state.get(item, {}).get("open")):
+                _open_forms({item: job}, answers)
+            return ""
+
+        def run():
+            text = "Something went wrong; look at the job on Today."
+            c = db.connect(db_path)
+            try:
+                text = go(c)
+            finally:
+                c.close()
+                applying[opp_id] = {**applying[opp_id], "busy": False, "text": text}
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
+
+    applying_lock = threading.Lock()
+
+    @app.post("/jobs/{opp_id}/apply")
+    def job_apply(opp_id: int):
+        from fastapi import HTTPException
+        c = conn()
+        try:
+            if not c.execute("SELECT 1 FROM opportunities WHERE id = ?", (opp_id,)).fetchone():
+                raise HTTPException(404)
+            if _apply_state(c, opp_id)["state"] in ("applied", "open"):
+                return _go(f"/jobs/{opp_id}")
+        finally:
+            c.close()
+        _apply(opp_id)
+        return _go(f"/jobs/{opp_id}")
+
+    @app.post("/ext/job")
+    def ext_job(body: dict = Body(...)):
+        """What the Apply button on this posting shows."""
+        c = conn()
+        try:
+            r = _find_job(c, str(body.get("url") or ""))
+            return _apply_state(c, r["id"]) if r else {"state": "new", "text": "", "button": "Apply"}
+        finally:
+            c.close()
+
+    @app.post("/ext/apply")
+    def ext_apply(body: dict = Body(...)):
+        """She pressed Apply on a posting: save the job when it is new, then _apply."""
+        from ..agents import extension, scout, scout_fetch
+        from ..config import ROOT, settings
+        url = str(body.get("url") or "")
+        stop = lambda text: {"state": "stopped", "text": text, "button": "Apply"}
+        c = conn()
+        try:
+            r = _find_job(c, url)
+            if not r:
+                if not (scout_fetch.detect_ats(url) or extension.works_on(url)):
+                    return stop("The app doesn't know this job site.")
+                try:
+                    p = scout_fetch.fetch_posting(re.sub(r"/(application|apply)/?$", "", url.split("?")[0]) if not re.search(r"gh_jid=", url) else url,
+                                                  fetcher or scout_fetch.Fetcher())
+                except (scout_fetch.FetchError, OSError):
+                    return stop("I couldn't read this posting. It may be closed.")
+                if not (p.org and p.title):
+                    return stop("I couldn't read the company or the job title here.")
+                r = {"id": scout.save_posting(c, p, postings_dir=Path(
+                    postings_dir or ROOT / settings.get("scout", {}).get("postings_dir", "data/postings"))).id}
+            if _apply_state(c, r["id"])["state"] not in ("applied", "open"):
+                _apply(r["id"])
+            return _apply_state(c, r["id"])
+        finally:
+            c.close()
+
+    @app.post("/ext/submitted")
+    def ext_submitted(body: dict = Body(...)):
+        """She pressed Submit in her own Chrome and the page now says the application was received."""
+        from ..agents import formfill
+        c = conn()
+        try:
+            row, _ = _ext_job(c, str(body.get("url") or ""))
+            if not row or not formfill._RECEIVED.search(str(body.get("text") or "")):
+                return {"applied": False}
+            rundown.applied(c, row["id"], _day(), dive=False)
+            return {"applied": True}
+        finally:
+            c.close()
+
+    @app.post("/ext/typed")
+    def ext_typed(body: dict = Body(...)):
+        """What she typed or changed on a page of a form in her own Chrome, sent when she presses Next or Submit."""
+        from ..agents import formfill
+        c = conn()
+        try:
+            row, _ = _ext_job(c, str(body.get("url") or ""))
+        finally:
+            c.close()
+        kept = formfill.to_keep([f for f in body.get("fields") or [] if isinstance(f, dict)][:300], formfill.load_answers(), (row["org"] if row else "") or "")
+        if kept:
+            formfill.learn(kept)
+        return {"kept": len(kept)}
 
     @app.post("/ext/version")
     def ext_version():
@@ -1214,10 +1517,12 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     def _form_result(item_id: int, res: dict):
         """What the form window says about this row. Submitted (by her, confirmed by the site) = applied."""
+        if res.get("typed"):                         # her own answers: use them again for the same question
+            from ..agents import formfill
+            formfill.learn(res["typed"])
+            if not res.get("submitted"):
+                return
         if res.get("submitted"):
-            if res.get("typed"):                     # she sent these answers: use them again for the same question
-                from ..agents import formfill
-                formfill.learn(res["typed"])
             c = conn()
             try:
                 rundown.applied(c, item_id, _day(), dive=False)
@@ -1287,9 +1592,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         n, why_not = _open_next()
         return _go("/today", "step-3", *(() if n else why_not))
 
-    def _open_next() -> tuple[int, tuple]:
-        """Open the next ready forms: (how many, the message when there are none). Each one she submits makes room
-        for the next."""
+    def _open_next(only: list | None = None) -> tuple[int, tuple]:
+        """Open the next ready forms (only: of these rows): (how many, the message when there are none). Each one she
+        submits makes room for the next."""
         from ..agents import formfill
         answers = formfill.load_answers()
 
@@ -1297,7 +1602,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             c = conn()
             try:
                 rows = rundown.items(c, _day())
-                return {i: _form_job(c, i, answers) for i in _forms_to_open(rows, _job_warnings(c, rows))}
+                return {i: _form_job(c, i, answers) for i in _forms_to_open(rows, _job_warnings(c, rows)) if only is None or i in only}
             finally:
                 c.close()
         jobs = ready()
@@ -1316,6 +1621,61 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             return None
         _open_forms(batch, answers, more)
         return len(batch), ()
+
+    five = {"busy": False, "lock": threading.Lock()}      # "5 more jobs" is on
+
+    @app.post("/today/more")
+    def today_more():
+        """5 more jobs: found, Why + CV + letter made, forms opened filled in. She checks each and presses Submit
+        (rule 1: these forms run a bot check, so the app never submits them)."""
+        with five["lock"]:
+            if five["busy"]:
+                return _go("/today", "step-3", "Already on it: the 5 jobs are being made.")
+            five["busy"] = True
+        ids: list = []
+        try:
+            c = conn()
+            try:
+                from ..agents import packet, scout_fetch
+                from ..agents.scout_profile import load_profile
+                from ..config import settings
+                web = fetcher or scout_fetch.Fetcher()
+                ids = (more_jobs or (lambda c, day, n: rundown.more(
+                    c, day, load_profile(), settings.get("scout", {}), n,
+                    fetch=lambda conn_, opp: packet._fetch_text(conn_, opp, web))))(c, _day(), 5)
+            finally:
+                c.close()
+        except Exception as e:                       # noqa: BLE001 - YAML, sqlite, ranking errors
+            return _go("/today", "step-3", f"Couldn't look for more jobs ({type(e).__name__}).")
+        finally:
+            five["busy"] = bool(ids)
+        if not ids:
+            return _go("/today", "step-3", "Found no more jobs whose form the app can fill in. New ones come in every morning.")
+        _write_ahead()
+
+        def run():
+            try:
+                c = db.connect(db_path)
+                try:
+                    marks = ",".join("?" * len(ids))
+                    for _ in range(20 * 60):         # at most twenty minutes
+                        if not writing["n"] and not c.execute(
+                                f"SELECT 1 FROM rundown_items WHERE status = 'making' AND id IN ({marks})", ids).fetchone():
+                            break
+                        time.sleep(1)
+                finally:
+                    c.close()
+                # One window at a time: an open one takes the next ready form after each Submit.
+                n = 0 if any(s.get("busy") or s.get("open") for s in form_state.values()) else _open_next(ids)[0]
+                (notify or _notify)(f"{n} of {len(ids)} new forms filled in: check each and press Submit." if n else
+                                    f"{len(ids)} more job{' is' if len(ids) == 1 else 's are'} on Today, under Apply to jobs.")
+            finally:
+                five["busy"] = False
+        t = threading.Thread(target=run, daemon=True)
+        threads.append(t)
+        t.start()
+        return _go("/today", "step-3", f"Added {len(ids)} more job{'' if len(ids) == 1 else 's'}. The app writes each CV and "
+                   "letter, then opens the filled-in forms in Chrome. That takes a few minutes. You check each one and press Submit.")
 
     def _morning():
         """The daily run: Start today, wait until the CVs and letters are made, open the filled-in forms, say so."""
@@ -1466,7 +1826,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             suggestions = len(spotter.open_hits(c))
             hits = [{"h": h, "gmail": _gmail_link(h["from_addr"])} for h in replies.open_hits(c)
                     if first_time(h["person_id"])]
-            connected = [_li_row(c, p) for p in linkedin_flow.connected_back(c) if first_time(p["id"])]
+            connected = [_li_row(c, p) for p in [*linkedin_flow.connected_back(c), *linkedin_flow.new_connections(c, day)]
+                         if first_time(p["id"])]
             invited = linkedin_flow.pending(c, _day())
             def requested(r) -> bool:
                 """A LinkedIn pick whose connection request she sent (waiting to be accepted): done for Today."""
@@ -1526,7 +1887,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             1: {"rows": hits, "done": hits_done,
                 "notes": [f for f in reply_failures if f.startswith("Gmail check failed")], "mail": suggestions},
             2: {"rows": connected, "done": connected_done,
-                "notes": [f for f in reply_failures if f.startswith("LinkedIn check failed")],
+                "notes": [f for f in reply_failures if f.startswith(("LinkedIn check failed", "LinkedIn messages failed"))],
                 "waiting": invited},
             3: {"count": len(jobs["decide"]) + len(jobs["making"]) + len(jobs["submit"]), "done": jobs["done"],
                 "notes": job_fail},
@@ -1570,6 +1931,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         except Exception as e:                       # noqa: BLE001 - LoginFailed, NoPassword, OSError, imaplib.error
             short = str(e) if isinstance(e, mail_alerts.NoPassword) else e.__class__.__name__
             reply_failures.append(f"LinkedIn check failed: {short}")
+        write_messages(c)
+
+    def write_messages(c):
+        """A message for each new connection without one (drafts only). An error becomes a line on Today."""
+        from ..agents import people
+        reply_failures[:] = [f for f in reply_failures if not f.startswith("LinkedIn messages failed")]
+        try:
+            people.write_connection_messages(c, _pcfg(), _day(), draft_kw or {})
+        except Exception as e:                       # noqa: BLE001 - OutreachError, YAML, sqlite
+            reply_failures.append(f"LinkedIn messages failed: {e.__class__.__name__}")
 
     def safe_reply_check(addresses, since):
         """The chain's reply check must never break the page: on any error skip it and say why (no secrets)."""
@@ -1712,16 +2083,16 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         return _go("/today", "step-2")        # their message now waits in step 2, New connections
 
     @app.post("/people/{person_id}/messaged")
-    def person_messaged(person_id: int):
+    def person_messaged(person_id: int, back: str = Form("")):
         from ..agents import linkedin_flow
         c = conn()
         try:
-            p = c.execute("SELECT li_accepted_at, li_request_at, email FROM people WHERE id = ?",
+            p = c.execute("SELECT li_accepted_at, li_request_at, li_message_path, email FROM people WHERE id = ?",
                           (person_id,)).fetchone()
             if not p:
                 return _go("/today", "step-2", "no such person")
             from ..agents import outreach
-            if not p["li_request_at"] and outreach.valid_email(p["email"]):
+            if not p["li_request_at"] and not p["li_message_path"] and outreach.valid_email(p["email"]):
                 # An email pick: it is sent with Approve & send, never logged from the LinkedIn list.
                 return _go("/today", "step-2", "they have an email: use Approve & send")
             if not p["li_accepted_at"]:
@@ -1729,7 +2100,59 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             linkedin_flow.mark_messaged(c, person_id, _day())
         finally:
             c.close()
-        return _go("/today", "step-2")        # the row updates in place
+        return _back(back, "/today", "step-2")        # the row updates in place
+
+    @app.post("/people/{person_id}/skip")
+    def person_skip(person_id: int, back: str = Form(""), undo: str = Form("")):
+        """Skip a connection (off Today, still on People), or put them back."""
+        from ..agents import linkedin_flow
+        c = conn()
+        try:
+            (linkedin_flow.unskip if undo else linkedin_flow.skip)(c, person_id, _day())
+            write_messages(c)                    # someone else at that company may have one now
+        finally:
+            c.close()
+        return _back(back, "/today", "step-2")
+
+    @app.post("/people/{person_id}/company")
+    def person_company(person_id: int, company: str = Form(""), interest: str = Form(""), research: str = Form("")):
+        """Their company and what interests her there, typed or (Research, her click) found on the web. Writes the unsent
+        message again."""
+        import httpx
+        from .. import llm
+        from ..agents import linkedin_flow, outreach, people_search as ps
+        from ..config import settings
+        c, msg, source = conn(), "", ""
+        try:
+            p = c.execute("SELECT p.id, p.org_id, g.name AS org, g.interest, g.interest_source FROM people p "
+                          "LEFT JOIN organizations g ON g.id = p.org_id WHERE p.id = ?", (person_id,)).fetchone()
+            if not p:
+                return _go("/today", "step-2", "no such person")
+            name = p["org"] or company.strip()
+            if not name:
+                return _go("/today", f"conn-{person_id}", "Type where they work first.")
+            if research:
+                host = urlparse(settings.get("llm", {}).get("base_url", "http://localhost:11434/v1")).hostname
+                try:
+                    if not chat_fn and host not in ("localhost", "127.0.0.1"):
+                        raise llm.LLMUnavailable
+                    found, source = (company_about or ps.about_company)(
+                        name, outreach.role_words(outreach.load_recipient(c, person_id)), chat_fn or (lambda m: llm.chat(m, timeout=300)))
+                    msg = "" if found else f"Found nothing clear about {name}. Type what interests you there."
+                except (ps.NoKey, ps.SearchError) as e:
+                    found, msg = "", str(e)
+                except (httpx.HTTPError, llm.LLMUnavailable, OSError):
+                    found, msg = "", "Research needs the local model (Ollama) running. Type it instead."
+                if not found and p["org_id"]:      # nothing new: keep what is there
+                    return _go("/today", f"conn-{person_id}", msg)
+                interest = found
+            elif interest.strip().rstrip(".") == (p["interest"] or ""):
+                source = p["interest_source"] or ""
+            linkedin_flow.set_company(c, person_id, company, interest, source)
+            write_messages(c)
+        finally:
+            c.close()
+        return _go("/today", f"conn-{person_id}", msg)
 
     def safe_pick(c):
         """Today's jobs (step 3). A broken profile or ranking becomes a one-line note, never a crash."""
@@ -1823,7 +2246,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             replies.add_manual(c, person_id, _day())
         finally:
             c.close()
-        return _go(_safe_next(back) or "/status", msg="Added to Today, step 1 (Replied to you).", next_href="/today#step-1",
+        return _go(_safe_next(back) or "/status", msg="Added to Today, under Answer replies.", next_href="/today#step-1",
                    next_label="Open Today")
 
     @app.post("/today/{pick_id}/{action}")
@@ -1861,6 +2284,18 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         finally:
             c.close()
         return _go(f"/people/{pid}")
+
+    @app.post("/people/connected")
+    def people_connected(names: str = Form("")):
+        """New LinkedIn connections she pastes (LinkedIn does not email about everyone), each with a drafted message."""
+        from ..agents import linkedin_flow
+        c = conn()
+        try:
+            said = linkedin_flow.add_pasted(c, names, _day())
+            write_messages(c)
+        finally:
+            c.close()
+        return _go("/today", "step-2", said)
 
     def _every_morning():
         last = None

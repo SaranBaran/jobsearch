@@ -1,0 +1,9 @@
+From the web search results, name the one most specific thing this organization works on. Reply with exactly one line:
+INTEREST: ...
+
+INTEREST completes "I am interested in Shoreline Trust, especially ...". Write a noun phrase of 4 to 14 words that starts with "its". Copy the key words from one result. Not its size, fame, funding, awards or customers, not a general goal.
+
+Use only what the results say. Plain words, no praise, no "I", "my", "you" or "your". No full stop at the end. If the results are about several different organizations or say nothing specific, reply INTEREST: none
+
+Example result: Shoreline Trust records bird calls at night and trains volunteers to label them.
+INTEREST: its night recordings of bird calls labelled by volunteers
