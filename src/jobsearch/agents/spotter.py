@@ -52,6 +52,9 @@ _REJECT = re.compile(r"\bnot (?:be )?(?:mov(?:e|ing)|proceed(?:ing)?|progress(?:
 # "If you are selected, we will schedule an interview": an automatic thank-you, not an invitation.
 _IF = re.compile(r"[^.!?\n]*\b(?:if|should|once|when)\b[^.!?\n]{0,90}\b(?:selected|shortlisted|a match|good (?:fit|match)|suitable"
                  r"|successful|meet the requirements|matches)\b[^.!?\n]*", _F)
+# "If you have not heard from us in 3 weeks, your application was not successful": said to everyone, not a rejection.
+_IF_NOT = re.compile(r"(?:^|(?<=[.!?\n]))\s*(?:if|should)\b[^.!?\n]*(?:\bnot\b|n['\u2019]t\b)[^.!?\n]*", _F)
+_CONTACT = re.compile(r"\b(?:reach out|(?:be|get) in touch|get back to you|contact you|let you know)\b", _F)
 _LATER = re.compile(r"\b(?:get|reach|check|circle|come) (?:back|out|in)\b[^.!?\n]{0,40}\b(?:in|after|next|later|again|once)\b"
                     r"|\bfollow up (?:with me )?(?:in|after|next|later)\b|\bback in (?:the )?office\b", _F)
 
@@ -174,6 +177,12 @@ def _quote(text: str, *patterns) -> str:
     return s if len(s) <= 200 else s[:197] + "..."
 
 
+def _news(text: str) -> str:
+    """The text without "if there is a fit, we will reach out with next steps": every confirmation says that."""
+    return "".join(s for s in re.split(r"(?<=[.!?\n])", text) if not (
+        re.search(r"\bif\b", s, _F) and re.search(r"(?:\bwill|['\u2019]ll)\b", s, _F) and _CONTACT.search(s)))
+
+
 def sort_mail(msg, kn: dict, own: set[str]) -> dict | None:
     """A mail_hits row for an email worth showing, else None. `own` = her own addresses."""
     name, addr = parseaddr(str(msg.get("From", "")))
@@ -194,17 +203,18 @@ def sort_mail(msg, kn: dict, own: set[str]) -> dict | None:
     text = _IF.sub(" ", everything)                      # without "if you are selected ..."
     interview, invite = _INTERVIEW.search(text), _INVITE.search(text) and _TALK.search(text)
     job = _JOB.search(text)
-    rejected = _REJECT.search(everything)
+    rejected = _REJECT.search(_IF_NOT.sub(" ", everything))
+    news = _news(text)                                   # an invitation counts wherever it stands; a mere mention only here
 
     kind = None
     if org or ats or person:
         if ics and not (bulk and not job):
             kind = "unsure" if ics[1] or not (org or ats) else "interview"
-        elif rejected and job:
+        elif rejected and _JOB.search(everything):
             kind = "unsure" if interview and invite and re.search(r"calendly|\byour availab|\breschedul", text, _F) else "rejection"
         elif invite and (job or person) and not (bulk and not ats and not interview):
             kind = "interview"
-        elif interview or (job and re.search(r"\bnext steps?\b|\bassessment\b", text, _F)):
+        elif _INTERVIEW.search(news) or (job and re.search(r"\bnext steps?\b|\bassessment\b", news, _F)):
             kind = None if bulk and not ats else "unsure"
         if kind == "interview" and person and not (org and org["opp"]):
             kind = "unsure"                              # a chat with someone, not tied to an application

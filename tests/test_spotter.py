@@ -43,14 +43,26 @@ INTERVIEWS = [
 ]
 MAYBE = [       # not surely about a job of hers: shown as "not sure", never dropped
     mail("Kim Park <kim@unknown.example>", "Interview availability", "Could you share your availability for an interview?"),
+    mail("Lumen Optics <no-reply@ashbyhq.com>", "Thank you for applying!",
+         "The next step is a short assessment, to see if your skills match.\nIf there is a fit, we will reach out."),
     mail("Kim Park <kim@unknown.example>", "Thursday", "Here is what to expect in your interview for the internship."),
 ]
 REJECTIONS = [
     mail("Lumen Optics <no-reply@greenhouse.io>", "Your application to Lumen Optics", "Unfortunately, we have decided to move forward with other candidates."),
     mail("HR <hr@lumenoptics.example>", "Ihre Bewerbung", "Leider müssen wir Ihnen eine Absage erteilen."),
+    mail("Lumen Optics <no-reply@ashbyhq.com>", "Thanks for your interest in Lumen Optics!",
+         "We are not moving forward with your application, but we will reach out if a suitable role opens."),
     mail("Lumen Optics <no-reply@greenhouse.io>", "Application update", "After the interview stage, we will not be moving forward with your application."),
 ]
 NOTHING = [
+    # Automatic confirmations
+    *(mail("Lumen Optics Hiring Team <no-reply@ashbyhq.com>", "Thank you for applying to Lumen Optics", f"Hi Alex,\nThank you for applying.\n{x}") for x in (
+        "If your qualifications align with our needs, we'll be in touch to discuss the next steps in the process.",
+        "We\u2019ve received your application - If there\u2019s a potential fit, someone from our team will reach out with next steps.",
+        "We will review your application and get back to you if there are next steps.",
+        "What happens next? We'll review your application and get in touch to let you know if we\u2019d like to get to know you better through an interview.",
+        "We will review it. if you have not received a reply from us within 3 weeks, unfortunately your application has not been successful.\n"
+        "If your application is not selected, be advised that we keep your CV for 2 years.")),
     mail("Lumen Optics <no-reply@greenhouse.io>", "Thank you for applying", "We received your application. If selected, we will contact you to schedule an interview."),
     mail("Shop <deals@shop.example>", "Schedule your delivery", "Unfortunately one item is late. Join us on zoom.", bulk=True),
     mail("Career News <news@tips.example>", "How to ace your interview", "Schedule a call with our coach about any role.", bulk=True),
