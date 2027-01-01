@@ -79,6 +79,15 @@ class Decide(unittest.TestCase):
         for other in (job.replace("org-a", "org-b"), job.replace("1234567", "1234568")):
             self.assertFalse(ext.same_job(job, other + "/apply"), other)
 
+    def test_company_and_title_of_a_new_posting(self):
+        from jobsearch.agents.scout_fetch import _names
+        for url, title, want in (("https://jobs.smartrecruiters.com/OrgAlpha1/744-x", "Org-Alpha Vision Intern (m/f/d) | SmartRecruiters", ("Org-Alpha", "Vision Intern (m/f/d)")),
+                                 ("https://jobs.smartrecruiters.com/other/744", "Vision Intern | SmartRecruiters", ("Other", "Vision Intern")),
+                                 ("https://www.amazon.jobs/en/jobs/1/x", "SDE Intern - 2027 - Job ID: 1 | Amazon.jobs", ("Amazon", "SDE Intern - 2027")),
+                                 ("https://org-a.jobs.personio.de/job/1", "Vision Intern | Jobs at Org A", ("Org A", "Vision Intern")),
+                                 ("https://example.org/job", "Vision Intern", ("", "Vision Intern"))):
+            self.assertEqual(_names(url, title), want)
+
     def test_files(self):
         for label, want in (("Resume/CV", {"file": "cv"}), ("Cover Letter", {"file": "letter"}), ("Transcript", {"file": "transcript"}), ("Portfolio", None)):
             self.assertEqual(self.ask(q(label, "file")), want)
@@ -370,6 +379,10 @@ class OnThePage(unittest.TestCase):
         urls = page.evaluate("""async form => { for (const [url, posting] of [[form, "7440001"], [form, ""], [form, "../x"], ["https://jobs.lever.co/a/1/apply", "7440001"]])
           await new Promise(r => hear({type: "answers", posting}, {url}, r)); return urls }""", form)
         self.assertEqual(urls, ["https://jobs.smartrecruiters.com/OrgA/7440001/apply", form, form, "https://jobs.lever.co/a/1/apply"])
+        # From the list to a job without a new page: Chrome still says the list. Another site is never believed.
+        board, now = "https://jobs.ashbyhq.com/org-a", "https://jobs.ashbyhq.com/org-a/11111111-2222-3333-4444-555555555555"
+        self.assertEqual(page.evaluate("""async ([board, now]) => { urls.length = 0;
+          for (const at of [now, "https://evil.example/x"]) await new Promise(r => hear({type: "apply", at}, {url: board}, r)); return urls }""", [board, now]), [now, board])
         job = "https://jobs.smartrecruiters.com/orga/7440001"
         self.assertEqual([ext.same_job(job, u) for u in urls], [True, False, False, False])
 
@@ -548,10 +561,53 @@ class ApplyButton(unittest.TestCase):
         page.wait_for_selector("#jobsearch-apply[data-state=working]", state="attached", timeout=5000)
         self.assertEqual(asked[:2], ["job", "apply"])
 
+    def panel(self, url, body, answer):
+        """The button on this posting; answer(type) is what the app says. Shadow root open, so the test can press in it."""
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        asked = []
+        page.expose_function("pySend", lambda raw: asked.append(json.loads(raw)["type"]) or answer(asked[-1]))
+        page.route("**/*", lambda r: r.fulfill(body=f"<!doctype html><body>{body}</body>", content_type="text/html"))
+        page.goto(url)
+        page.evaluate("window.chrome = {runtime: {sendMessage: m => pySend(JSON.stringify(m))}}")
+        page.add_script_tag(content=(ROOT / "extension" / "apply.js").read_text(encoding="utf-8").replace('"closed"', '"open"'))
+        return page, asked
+
+    def test_apply_goes_on_to_the_form_when_the_letter_is_ready(self):
+        ready = {"state": "ready", "text": "Ready", "button": "Open the form", "form": True, "no": True}
+        uid = "11111111-2222-3333-4444-555555555555"
+        smart = f"https://jobs.smartrecruiters.com/oneclick-ui/company/OrgA/publication/{uid}"
+        for url, body, form in ((f"https://jobs.lever.co/org-a/{uid}", "Job", f"https://jobs.lever.co/org-a/{uid}/apply"),
+                                ("https://org-a.jobs.personio.de/job/1234567", "Job", "https://org-a.jobs.personio.de/job/1234567/apply"),
+                                (JOB, "Job", JOB + "/apply/applyManually"),
+                                ("https://jobs.smartrecruiters.com/orga/7440001-intern", f'<a href="{smart}">Bewerben</a>', smart),
+                                ("https://www.amazon.jobs/en/jobs/123/intern", '<a href="https://evil.example/x">Apply now</a><a href="https://account.amazon.jobs/jobs/123/apply">Apply now</a>',
+                                 "https://account.amazon.jobs/jobs/123/apply")):
+            page, asked = self.panel(url, body, lambda t: ready if t == "apply" else {"state": "new", "text": "", "button": "Apply", "no": True})
+            page.click("#jobsearch-apply button >> nth=0")
+            page.wait_for_url(form, timeout=5000)
+            self.assertEqual(asked[:2], ["job", "apply"], url)
+        page, _ = self.panel("https://jobs.ashbyhq.com/org-a", "Jobs", lambda t: {"state": "new", "button": "Apply", "no": True})
+        page.evaluate("window.sent = []; const f = chrome.runtime.sendMessage; chrome.runtime.sendMessage = m => { sent.push(m.at); return f(m) }; 0")
+        page.evaluate(f"history.pushState(null, '', '/org-a/{uid}')")                               # the list becomes a job
+        page.wait_for_selector("#jobsearch-apply", state="attached", timeout=5000)
+        self.assertEqual(page.evaluate("sent[0]"), f"https://jobs.ashbyhq.com/org-a/{uid}")
+        page, asked = self.panel(f"https://jobs.lever.co/org-a/{uid}", "Job", lambda t: ready)       # ready before: nothing opens by itself
+        page.wait_for_timeout(700)
+        self.assertEqual((page.url, asked), (f"https://jobs.lever.co/org-a/{uid}", ["job"]))
+
+    def test_not_interested(self):
+        page, asked = self.panel("https://jobs.lever.co/org-a/11111111-2222-3333-4444-555555555555", "Job", lambda t:
+                                 {"state": "skipped", "text": "Not interested", "button": "Apply after all"} if t == "skip" else {"state": "new", "button": "Apply", "no": True})
+        page.click("text=Not interested")
+        page.wait_for_selector("#jobsearch-apply[data-state=skipped]", state="attached", timeout=5000)
+        self.assertEqual(asked, ["job", "skip"])
+        self.assertFalse(page.locator("#jobsearch-apply button >> nth=1").is_visible())
+
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("2.3", "bba511529d1f")
+    RELEASED = ("2.5", "1bdba9a1eff4")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

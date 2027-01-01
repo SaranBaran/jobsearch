@@ -118,7 +118,7 @@
     if (codes.size === 1) localStorage.setItem("jobsearch-" + [...codes][0], location.pathname.split("/")[2].match(/^\d+/)[0]);
   }
   const posting = () => SMART && code(location.pathname) ? localStorage.getItem("jobsearch-" + code(location.pathname)) || "" : "";
-  const send = m => chrome.runtime.sendMessage({...m, posting: posting()});
+  const send = m => chrome.runtime.sendMessage({...m, at: location.href, posting: posting()});
   const ask = async fields => {
     const r = await send({type: "answers", text: (document.body.innerText || "").slice(0, 200000),
       fields: fields.map(f => ({label: f.label, kind: f.kind, hint: f.hint || "", max: f.max || 0, multi: !!f.multi, required: required(f), tel: !!f.tel, number: !!f.number, searched: !!f.searched, options: f.options}))});

@@ -318,6 +318,25 @@ def fetch_posting(url: str, fetcher: Fetcher) -> Posting:
     return p
 
 
+def _names(url: str, title: str) -> tuple[str, str]:
+    """(company, job title) from a page's title, on the sites the Chrome extension fills in; else ("", the title)."""
+    u = urlsplit(url)
+    host, path = (u.hostname or "").lower(), u.path.strip("/").split("/")
+    if host == "jobs.smartrecruiters.com":                 # "Org A Vision Intern | SmartRecruiters", at /OrgA/123
+        title = re.sub(r"\s*\| SmartRecruiters$", "", title)
+        slug, words = re.sub(r"\d+$", "", re.sub(r"[\W_]", "", path[0].lower())), title.split()
+        for n in range(1, len(words)):
+            if re.sub(r"[\W_]", "", "".join(words[:n]).lower()) == slug:
+                return " ".join(words[:n]), " ".join(words[n:])
+        return _slug_name(path[0]), title
+    if host.endswith("amazon.jobs"):                       # "Vision Intern - Job ID: 123 | Amazon.jobs"
+        return "Amazon", title.split(" - Job ID:")[0]
+    if re.search(r"\.jobs\.personio\.(com|de)$", host):    # "Vision Intern | Jobs at Org A"
+        name, _, org = title.partition(" | Jobs at")
+        return org.strip() or _slug_name(host.split(".")[0]), name
+    return "", title
+
+
 def _fetch_posting(url: str, fetcher: Fetcher) -> Posting:
     hit = detect_ats(url)
     if hit:
@@ -342,6 +361,6 @@ def _fetch_posting(url: str, fetcher: Fetcher) -> Posting:
     else:
         page = fetcher.get_text(url)
         title = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
-        p = Posting(org="", title=htmllib.unescape(title.group(1)).strip() if title else "",
-                    text=html_to_text(page), url=url, source="paste")
+        org, name = _names(url, " ".join(htmllib.unescape(title.group(1)).split()) if title else "")
+        p = Posting(org=org, title=name, text=html_to_text(page), url=url, source="paste")
     return p

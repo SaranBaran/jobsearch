@@ -58,13 +58,21 @@ class Auto(WebBase):
             self.more = more
             for j in jobs:
                 j["report"]({"filled": ["Name"], "left": [], "why": []})
+            self.reported = True
             self.hold and time.sleep(self.hold)
-        self.hold = 0
+        self.hold, self.reported = 0, False
         self.app = create_app(self.db_path, draft_kw=self.kw, people_cfg=CFG, today=lambda: DAY, prewrite=True,
                               allowed_hosts=("testserver",), packet_runner=runner, rundown_pick=lambda conn, d: [],
                               reply_scan=lambda w: set(), accept_check=lambda *a: [], chat_fn=chat, form_opener=opener,
                               notify=self.notes.append, postings_dir=self.out.name, open_tab=lambda url: self.tabs.append(url))
         return TestClient(self.app, follow_redirects=False)
+
+    def wait_open(self):
+        """Until the form window has opened and said what it filled in (a busy computer needs longer)."""
+        for _ in range(200):
+            if self.reported:
+                return
+            time.sleep(0.05)
 
     def finish_threads(self):
         for t in self.app.state.packet_threads:
@@ -107,6 +115,29 @@ class Auto(WebBase):
 
     def ext(self, c, path, url, **body):
         return c.post(f"/ext/{path}", json={"url": url, **body}, headers={"origin": extension.ORIGIN}).json()
+
+    def test_not_interested_on_a_posting(self):
+        item, oid = self.job()
+        url = "https://jobs.smartrecruiters.com/OrgA/7440001"
+        self.conn.execute("UPDATE opportunities SET url = ? WHERE id = ?", (url, oid))
+        self.conn.commit()
+        c = self.make_client()
+        page = url.replace("OrgA", "orga") + "-vision-intern?x=1"
+        copy = tracker.add_opportunity(self.conn, tracker.get_or_create_org(self.conn, "Org A"), "Vision Intern 2", lists="summer", url=url + "-vision?oga=true")
+        self.conn.commit()
+        self.assertTrue(self.ext(c, "job", page)["no"])
+        r = self.ext(c, "skip", page)
+        self.assertEqual((r["state"], self.status(item)), ("skipped", "skipped"))
+        self.assertEqual(self.conn.execute("SELECT status FROM rundown_items WHERE opportunity_id = ?", (copy,)).fetchone()[0], "skipped")      # its copy too
+        self.assertEqual(self.ext(c, "job", page.replace("7440001", "744000"))["state"], "new")      # another number
+        new = scout_fetch.Posting(org="Org Z", title="Robot Intern", location="Berlin", text="Build robots.", url=URL + "9", source="page")
+        with mock.patch.object(scout_fetch, "fetch_posting", return_value=new):
+            self.assertEqual(self.ext(c, "skip", "https://org-z.jobs.personio.de/job/77")["state"], "skipped")      # saved, so it stays away
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM events").fetchone()[0], 0)
+        self.assertEqual(self.ext(c, "apply", page)["state"], "working")                            # she changed her mind
+        self.finish_threads()
+        r = self.ext(c, "job", page)
+        self.assertEqual((r["state"], r["form"], self.status(item)), ("ready", True, "ready"))
 
     def test_apply_button_saves_a_new_posting_first(self):
         url = "https://jobs.ashbyhq.com/org-z/11111111-2222-3333-4444-555555555555"
@@ -241,7 +272,7 @@ class Auto(WebBase):
         c = self.make_client()
         self.hold = 2
         c.post("/today/fill-all")
-        time.sleep(0.2)
+        self.wait_open()
         self.assertIn("Filled in 1 answers", c.get("/today").text)
         c.post(f"/today/job/{item}/approve", data={"why": "My text."})
         page = c.get("/today").text
@@ -301,9 +332,9 @@ class Auto(WebBase):
         self.cant[oid] = ["Needs a work permit"]          # its own button still works; the shared one skips it
         c = self.make_client()
         self.assertIn("Apply to the next 5 of 6", c.get("/today").text)
-        self.hold = 0.5                                   # the Chrome window is still open
+        self.hold = 3                                   # the Chrome window is still open
         c.post("/today/fill-all")
-        time.sleep(0.2)
+        self.wait_open()
         self.assertEqual([len(self.opened), len(self.opened[0])], [1, 5])
         self.assertEqual(self.opened[0][0]["why"], "")
         self.hold = 0
@@ -329,9 +360,9 @@ class Auto(WebBase):
         for page in (c.get("/today").text, panel()):
             for text in ("4 jobs to send", "Apply to all 2", "Check first: Needs a work permit", "can&#39;t fill in this site", "extension hasn't connected yet"):
                 self.assertIn(text, page)
-        self.hold = 0.5
+        self.hold = 3
         c.post("/today/fill-all")
-        time.sleep(0.2)
+        self.wait_open()
         self.assertEqual(([j["url"] for j in self.opened[0]], self.tabs), ([URL], [url]))
         for text in ("Filled in. Check it and press Submit.", "Open in your Chrome: press Apply there", "data-live"):
             self.assertIn(text, panel())

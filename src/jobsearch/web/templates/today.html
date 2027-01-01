@@ -165,7 +165,7 @@
 {% if it.id in preparing %}
 <div class="pick busy" id="job-{{ it.id }}" data-title="{{ it.title }}" data-sub="{{ it.org }}, getting ready">{{ better_skip(it) }}{{ job_head(it) }}
   <div class="muted" data-wait="job-{{ it.id }}">Getting this ready for you: Why, CV + letter… (this page updates by itself)</div>
-  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Not interested</button></form>
 </div>
 {% else %}
 <div class="pick" id="job-{{ it.id }}" data-title="{{ it.title }}" data-sub="{{ it.org }}, decide">{{ better_skip(it) }}{{ job_head(it) }}
@@ -179,7 +179,7 @@
     <button class="go">Approve</button></form>
   <form class="inline" method="post" action="/today/job/{{ it.id }}/autofill">{% if it.why %}<input type="hidden" name="again" value="1">{% endif %}<button>Auto-fill</button></form>
   {% if it.why_source == 'llm' %}<div class="muted">Auto-filled by the local model: check it, and edit if it's off.</div>{% endif %}
-  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Not interested</button></form>
 </div>
 {% endif %}
 {% endfor %}
@@ -233,7 +233,7 @@
   <form method="post" action="/today/job/{{ it.id }}/applied">
     <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>
     <button{% if it.status == 'ready' and (filled or not can_fill(it.url)) %} class="go"{% endif %}>✓ I applied on their site</button></form>
-  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Skip</button></form>
+  <form class="inline" method="post" action="/today/job/{{ it.id }}/skip"><button>Not interested</button></form>
 </div>
 {% endfor %}
 {% endfor %}

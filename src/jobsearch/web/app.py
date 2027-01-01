@@ -1418,21 +1418,27 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
 
     applying: dict = {}         # opportunity -> what "Apply" is doing now, or why it stopped
 
-    def _find_job(c, url: str):
-        """The saved job of this posting's page, or None. The page's own form counts as the posting."""
+    def _find_jobs(c, url: str) -> list:
+        """The saved job of this posting's page, with its copies (two lists can link to it differently); one that was on
+        Today comes first. The page's own form counts as the posting."""
         from ..agents import scout_fetch
         page = re.sub(r"/(application|apply)$", "", scout_fetch.normalize_url(url))
         ats, key = scout_fetch.detect_ats(url) or (None, {})
+        find = lambda where, *a: c.execute(f"SELECT id, status, url FROM opportunities WHERE {where} ORDER BY id NOT IN "
+                                           "(SELECT opportunity_id FROM rundown_items), id", a).fetchall()
         if key.get("id"):
-            r = c.execute("SELECT id, status FROM opportunities WHERE ats = ? AND external_id = ?", (ats, key["id"])).fetchone()
-            if r:
-                return r
-        r = c.execute("SELECT id, status FROM opportunities WHERE source_url = ? OR url = ? ORDER BY id", (page, page)).fetchone()
-        if r or not key.get("id"):
-            return r
+            if rows := find("ats = ? AND external_id = ?", ats, key["id"]):
+                return rows
+        if m := re.match(r"https://(jobs\.smartrecruiters\.com)/[^/]+/(\d+)", page, re.I):     # some links have the title behind the number
+            return find("url LIKE ? OR url LIKE ? OR url LIKE ?", *(f"https://{m[1]}/%/{m[2]}{end}" for end in ("", "-%", "?%")))
+        rows = find("source_url = ? OR url = ?", page, page)
+        if rows or not key.get("id"):
+            return rows
         # Saved from a list, with other things in its link ("?embed=true").
-        return next((x for x in c.execute("SELECT id, status, url FROM opportunities WHERE url LIKE ? ORDER BY id", (f"%{key['id']}%",))
-                     if scout_fetch.detect_ats(x["url"]) == (ats, key)), None)
+        return [x for x in find("url LIKE ?", f"%{key['id']}%") if scout_fetch.detect_ats(x["url"]) == (ats, key)]
+
+    def _find_job(c, url: str):
+        return next(iter(_find_jobs(c, url)), None)
 
     def _apply_state(c, opp_id: int) -> dict:
         """What the Apply button shows for this job: {state, text, button}."""
@@ -1443,19 +1449,24 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             return {"state": "applied", "text": f"\u2713 Applied{' on ' + r['at'][:10] if r['at'] else ''}. It is in your tracker."}
         if now and now["busy"]:
             return {"state": "working", "text": now["text"]}
+        if r["made"] == "skipped":
+            return {"state": "skipped", "text": "Not interested: the app won't show this job again.", "button": "Apply after all"}
         form = form_state.get(r["item"], {})
         if form.get("busy"):
             return {"state": "working", "text": "Filling in the form in a new Chrome window\u2026"}
         if form.get("open"):
             return {"state": "open", "text": "The form is filled in, in the other Chrome window: check it and press Submit. The tracker then says applied."
                     + (f" Check first: {now['check']}." if now and now.get("check") else "")}
+        from ..agents import extension
+        if r["made"] == "ready" and extension.works_on(r["url"]):
+            return {"state": "ready", "text": "CV and letter are ready. The extension fills in the form, you press Submit.", "button": "Open the form", "form": True, "no": True}
         if now and now["text"]:
-            return {"state": "stopped", "text": now["text"], "button": "Apply"}
+            return {"state": "stopped", "text": now["text"], "button": "Apply", "no": True}
         if r["made"] == "making":
             return {"state": "working", "text": "Writing your CV and letter\u2026"}
         if r["made"] in ("needs_you", "failed"):
-            return {"state": "stopped", "text": f"Needs you on Today: {r['error'] or 'the CV or letter is not ready'}", "button": "Apply"}
-        return {"state": "new", "text": "", "button": "Apply"}
+            return {"state": "stopped", "text": f"Needs you on Today: {r['error'] or 'the CV or letter is not ready'}", "button": "Apply", "no": True}
+        return {"state": "new", "text": "", "button": "Apply", "no": True}
 
     def _apply(opp_id: int):
         """One click: on Today, Why, CV and letter, then the form opens filled in. She presses Submit (rule 1: the forms run
@@ -1541,37 +1552,58 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
         c = conn()
         try:
             r = _find_job(c, str(body.get("url") or ""))
-            return _apply_state(c, r["id"]) if r else {"state": "new", "text": "", "button": "Apply"}
+            return _apply_state(c, r["id"]) if r else {"state": "new", "text": "", "button": "Apply", "no": True}
         finally:
             c.close()
 
     @app.post("/ext/apply")
     def ext_apply(body: dict = Body(...)):
         """She pressed Apply on a posting: save the job when it is new, then _apply."""
-        from ..agents import extension, scout, scout_fetch
-        from ..config import ROOT, settings
-        url = str(body.get("url") or "")
-        stop = lambda text: {"state": "stopped", "text": text, "button": "Apply"}
         c = conn()
         try:
-            r = _find_job(c, url)
-            if not r:
-                if not (scout_fetch.detect_ats(url) or extension.works_on(url)):
-                    return stop("The app doesn't know this job site.")
-                try:
-                    p = scout_fetch.fetch_posting(re.sub(r"/(application|apply)/?$", "", url.split("?")[0]) if not re.search(r"gh_jid=", url) else url,
-                                                  fetcher or scout_fetch.Fetcher())
-                except (scout_fetch.FetchError, OSError):
-                    return stop("I couldn't read this posting. It may be closed.")
-                if not (p.org and p.title):
-                    return stop("I couldn't read the company or the job title here.")
-                r = {"id": scout.save_posting(c, p, postings_dir=Path(
-                    postings_dir or ROOT / settings.get("scout", {}).get("postings_dir", "data/postings"))).id}
+            r = _find_or_save(c, str(body.get("url") or ""))
+            if "state" in r:
+                return r
             if _apply_state(c, r["id"])["state"] not in ("applied", "open"):
                 _apply(r["id"])
             return _apply_state(c, r["id"])
         finally:
             c.close()
+
+    @app.post("/ext/skip")
+    def ext_skip(body: dict = Body(...)):
+        """She pressed Not interested on a posting: saved too, so that no later run brings it back."""
+        c = conn()
+        try:
+            r = _find_or_save(c, str(body.get("url") or ""))
+            if "state" in r:
+                return r
+            if _apply_state(c, r["id"])["state"] not in ("applied", "working", "open"):
+                for i in {r["id"], *(x["id"] for x in _find_jobs(c, str(body.get("url") or "")) if x["status"] != "applied")}:
+                    rundown.skip(c, rundown.add(c, i, _day()), _day())
+            return _apply_state(c, r["id"])
+        finally:
+            c.close()
+
+    def _find_or_save(c, url: str) -> dict:
+        """{"id"} of this posting's job, saved now when it is new; or what the button shows when that fails."""
+        from ..agents import extension, scout, scout_fetch
+        from ..config import ROOT, settings
+        stop = lambda text: {"state": "stopped", "text": text, "button": "Apply", "no": True}
+        r = _find_job(c, url)
+        if not r:
+            if not (scout_fetch.detect_ats(url) or extension.works_on(url)):
+                return stop("The app doesn't know this job site.")
+            try:
+                p = scout_fetch.fetch_posting(re.sub(r"/(application|apply)/?$", "", url.split("?")[0]) if not re.search(r"gh_jid=", url) else url,
+                                              fetcher or scout_fetch.Fetcher())
+            except (scout_fetch.FetchError, OSError):
+                return stop("I couldn't read this posting. It may be closed.")
+            if not (p.org and p.title):
+                return stop("I couldn't read the company or the job title here.")
+            r = {"id": scout.save_posting(c, p, postings_dir=Path(
+                postings_dir or ROOT / settings.get("scout", {}).get("postings_dir", "data/postings"))).id}
+        return {"id": r["id"]}
 
     @app.post("/ext/submitted")
     def ext_submitted(body: dict = Body(...)):
