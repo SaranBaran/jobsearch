@@ -355,6 +355,11 @@ class LayoutChoice(unittest.TestCase):
         self.cfg = {"base": str(self.default), "base_cs": str(self.cs)}
 
     def tearDown(self):
+        if hasattr(self, "conn"):
+            self.conn.close()            # Windows cannot delete an open file
+        for c in cli._OPENED:
+            c.close()
+        cli._OPENED.clear()
         self.tmp.cleanup()
 
     def test_is_cs_job(self):
@@ -433,7 +438,7 @@ class LayoutChoice(unittest.TestCase):
     def test_tailor_job_from_opp_text(self):
         from jobsearch import db
         dbf = self.dir / "app.db"
-        conn = db.connect(dbf)
+        conn = self.conn = db.connect(dbf)
         db.migrate(conn)
         conn.execute("INSERT INTO opportunities (title, kind, track, posting_text, status) "
                      "VALUES ('Graphics Intern', 'target', 'cv_robotics_research', 'Rendering with OpenGL.', 'new')")
@@ -476,7 +481,7 @@ class LayoutChoice(unittest.TestCase):
     def test_cli_opp_generic_gets_cs(self):
         from jobsearch import db
         dbf = self.dir / "app.db"
-        conn = db.connect(dbf)
+        conn = self.conn = db.connect(dbf)
         db.migrate(conn)
         conn.execute("INSERT INTO opportunities (title, kind, track, posting_text, status) "
                      "VALUES ('Software Engineer Intern', 'generic', 'other', 'Join our team.', 'new')")

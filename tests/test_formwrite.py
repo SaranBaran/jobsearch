@@ -2,8 +2,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from jobsearch.agents import formwrite as fw
+from jobsearch.agents import formwrite as fw, outreach
 
 FACTS = """facts:
 - {id: mesh-story, text: "I built a mesh tool. It repairs holes in scans.", source: x, allowed_uses: [cv], status: approved}
@@ -21,6 +22,9 @@ class Write(unittest.TestCase):
         self.path = Path(tmp.name) / "facts.yaml"
         self.path.write_text(FACTS, encoding="utf-8")
         self.seen = []
+        profile = mock.patch.object(outreach, "load_profile", return_value=mock.Mock(never_say=[]))     # not the owner's real one
+        profile.start()
+        self.addCleanup(profile.stop)
 
     def write(self, question, picks="0", say="", hint="", **kw):
         def ask(messages):

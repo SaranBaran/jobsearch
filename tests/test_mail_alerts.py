@@ -15,7 +15,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
-from jobsearch import cli, db
+from jobsearch import cli, db, keys
 from jobsearch.config import ROOT, settings
 from jobsearch.agents import mail_alerts, scout_fetch
 from jobsearch.agents.scout_fetch import FetchError
@@ -385,7 +385,7 @@ class PasswordTests(Base):
                                           stderr="security: SecKeychainSearchCopyNext: not found")
         with self.assertRaises(mail_alerts.NoPassword) as cm:
             mail_alerts.get_password(ACCOUNT, run=run)
-        self.assertIn("security add-generic-password -s jobsearch-gmail", str(cm.exception))
+        self.assertIn("jobsearch.keys gmail" if keys.WINDOWS else "security add-generic-password -s jobsearch-gmail", str(cm.exception))
         self.assertIn(ACCOUNT, str(cm.exception))
 
     def test_security_binary_missing(self):
@@ -489,7 +489,7 @@ class CliTests(Base):
     def test_cli_no_password(self):
         code, out = self.run_cli("scout", "alerts", no_password=True)
         self.assertEqual(code, 1)
-        self.assertIn("security add-generic-password -s jobsearch-gmail -a tester@example.org -w", out)
+        self.assertIn("jobsearch.keys gmail" if keys.WINDOWS else "security add-generic-password -s jobsearch-gmail -a tester@example.org -w", out)
         self.assertEqual(len(out.strip().splitlines()), 1)
 
     def test_cli_empty_address(self):
@@ -514,7 +514,7 @@ class CliTests(Base):
     def test_refresh_continues_without_password(self):
         code, out = self.run_cli("scout", "refresh", no_password=True)
         self.assertEqual(code, 0)
-        self.assertEqual(len([ln for ln in out.splitlines() if "jobsearch-gmail" in ln]), 1)
+        self.assertEqual(len([ln for ln in out.splitlines() if "No Gmail app password" in ln]), 1)
         self.assertIn("Posting text", out)
         self.assertIn("No pages watched yet", out)
 

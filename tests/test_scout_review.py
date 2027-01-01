@@ -43,6 +43,7 @@ class Base(unittest.TestCase):
         self.dir = Path(self.tmp.name)
 
     def tearDown(self):
+        self.conn.close()
         self.tmp.cleanup()
 
 
@@ -98,7 +99,7 @@ class CliTextTests(Base):
         f.write_text("<p>Hello <b>intern</b></p><p>Summer 2027 research.</p>")
         code, out = self.run_cli("scout", "add", "--text", str(f), "--org", "Lab", "--title", "Intern")
         self.assertEqual(code, 0)
-        c = db.connect(self.dir / "t.db")
+        self.conn = c = db.connect(self.dir / "t.db")
         text = c.execute("SELECT posting_text FROM opportunities").fetchone()[0]
         self.assertNotIn("<", text)
         self.assertIn("Hello intern", text)

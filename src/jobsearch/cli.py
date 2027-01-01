@@ -8,7 +8,24 @@ from .io.xlsx_export import export_xlsx
 from .io.xlsx_import import import_xlsx
 
 
+_OPENED = []
+
+
+def _open(path):
+    _OPENED.append(db.connect(path))
+    return _OPENED[-1]
+
+
 def main(argv=None) -> int:
+    try:
+        return _main(argv)
+    finally:                       # Windows cannot move or delete a database file that is still open
+        _CONN.clear()
+        while _OPENED:
+            _OPENED.pop().close()
+
+
+def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="jobsearch", description=__doc__)
     ap.add_argument("--db", help="override database path")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -161,7 +178,7 @@ def main(argv=None) -> int:
         return _facts(a)
     if a.cmd == "tailor":
         return _tailor(a)
-    conn = db.connect(a.db)
+    conn = _open(a.db)
     applied = db.migrate(conn)
 
     if a.cmd == "init":
@@ -326,7 +343,7 @@ def _tailor(a) -> int:
         else:
             print("1 page.")
         if a.tailor_cmd == "make":
-            conn = db.connect(a.db)
+            conn = _open(a.db)
             db.migrate(conn)
             _auto_review(conn, out, a.name)
     except (tailor.TailorError, facts.FactBankError) as e:
@@ -343,7 +360,7 @@ def _tailor_job(a) -> tuple[str, str | None, str | None]:
         if not a.job:
             raise tailor.TailorError("give --job <posting file> or --opp <posting id>")
         return a.job, None, None
-    conn = db.connect(a.db)
+    conn = _open(a.db)
     db.migrate(conn)
     r = conn.execute("SELECT id, kind, track, posting_text FROM opportunities WHERE id = ?", (a.opp,)).fetchone()
     if r is None:

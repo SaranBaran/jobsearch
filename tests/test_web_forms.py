@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from jobsearch import llm
-from jobsearch.agents import formfill, formwrite, packet, reviewer
+from jobsearch.agents import formfill, formwrite, outreach, packet, reviewer
 from tests.test_people_score import CFG
 from tests.test_web_c import DAY1, WebBase
 
@@ -96,6 +96,9 @@ class Forms(WebBase):
     def test_a_box_nothing_fits_is_written_and_kept(self):
         formfill.save_answers({"full_name": "Alex Example"})
         c = self.forms_client()
+        profile = mock.patch.object(outreach, "load_profile", return_value=mock.Mock(never_say=[]))     # not the owner's real one
+        profile.start()
+        self.addCleanup(profile.stop)
         with mock.patch.object(formwrite, "write", return_value=("I built a mesh tool.", True)) as write:
             box = {"label": "Which tools have you built?", "kind": "long", "hint": "", "max": 900}
             self.click(c)

@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from jobsearch.agents import pagecheck
 
@@ -22,7 +23,7 @@ class PageCounts(unittest.TestCase):
 
     def soffice(self, cmd, **kw):
         out = Path(cmd[cmd.index("--outdir") + 1])
-        profile = Path(unquote(urlparse(cmd[1].split("=", 1)[1]).path))
+        profile = Path(url2pathname(urlparse(cmd[1].split("=", 1)[1]).path))
         self.profiles.append((profile, (profile / "settings").exists()))
         profile.mkdir(exist_ok=True)
         (profile / "settings").write_text("made by LibreOffice")

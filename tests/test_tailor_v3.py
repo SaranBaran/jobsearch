@@ -35,6 +35,8 @@ class V3(unittest.TestCase):
         make_template(self.tpl)
 
     def tearDown(self):
+        if hasattr(self, "conn"):
+            self.conn.close()            # Windows cannot delete an open file
         self.tmp.cleanup()
 
     def plan(self, bullets=("lab-1",), drafts=False):
@@ -169,7 +171,7 @@ class V3(unittest.TestCase):
         self.assertIn("draft-1", changes)
         self.assertIn("Wrote a cache library in C", changes)
         self.assertIn("language guessed from the repo", changes)
-        conn = db.connect(self.dir / "app.db")
+        conn = self.conn = db.connect(self.dir / "app.db")
         db.migrate(conn)
         rep = reviewer.review(conn, out, check_pages=False, facts_path=self.facts)
         codes = [i.code for i in rep.blocking]
@@ -183,7 +185,7 @@ class V3(unittest.TestCase):
         p.sections[2].entries[0].line = "draft-skills"
         p = tailor.select(p, "We use OpenGL and Python daily.", self.facts)
         tailor.fit(p, out, self.facts, self.tpl, counter=lambda ps: [1] * len(ps))
-        conn = db.connect(self.dir / "app.db")
+        conn = self.conn = db.connect(self.dir / "app.db")
         db.migrate(conn)
         rep = reviewer.review(conn, out, check_pages=False, facts_path=self.facts)
         self.assertNotIn("draft-skills", [i.fact_id for i in rep.blocking if i.code == "fact_changed"])
