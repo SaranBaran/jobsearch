@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}In use on your {{ other }}{% endblock %}
+{% block content %}
+<h1>In use on your {{ other }}</h1>
+{% if error %}<p class="note">That did not work: {{ error }}. Check the internet and press the button again.</p>{% endif %}
+<div class="pick">
+  <p>The latest data was saved there {{ saved }}. Only one computer changes your tracker at a time, so nothing gets mixed up.</p>
+  <form method="post" action="/sync/here" onsubmit="this.querySelector('button').textContent = 'Bringing your data… (up to a minute)'">
+    <button class="go">Use it on this computer</button></form>
+  <p class="muted">First close any open application form on your {{ other }}. If you just changed something there, wait 2 minutes so it is saved.</p>
+</div>
+{% endblock %}

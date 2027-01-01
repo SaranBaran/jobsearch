@@ -1,16 +1,20 @@
-# Sets up the whole app on a Windows computer. Run by setup.cmd in the package made by scripts/pack_windows.py.
+# Sets up the whole app on a Windows computer. Paste this line in PowerShell (the blue window), then Enter:
+#   irm https://raw.githubusercontent.com/SaranBaran/jobsearch/itemC-dive-chain/scripts/setup_windows.ps1 | iex
+# Your data comes from your private repo (see src/jobsearch/datasync.py): GitHub opens a sign-in window once.
 # Safe to run again: finished steps are skipped. ASCII only (Windows PowerShell 5 reads it without a BOM).
 param(
     [string]$Dest = "$HOME\jobsearch",       # not the Desktop: OneDrive often syncs that one
+    [string]$Repo = "https://github.com/SaranBaran/jobsearch.git",
+    [string]$Branch = "itemC-dive-chain",
+    [string]$DataRepo = "https://github.com/SaranBaran/jobsearch-data.git",
     [string]$Model = "",                     # empty = the best Qwen4 for this computer's memory
     [switch]$NoWindows                       # automatic test: open no key window and no Chrome
 )
-$Package = $PSScriptRoot
-$Info = Get-Content "$Package\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-Start-Transcript "$Package\setup.log" -Append | Out-Null
+$Log = "$HOME\jobsearch-setup.log"
+Start-Transcript $Log -Append | Out-Null
 
 function Say($t) { Write-Host "`n== $t" -ForegroundColor Cyan }
-function Fail($t) { Write-Host "STOPPED: $t" -ForegroundColor Red; Write-Host "Run setup again after fixing it: finished steps are skipped."; Stop-Transcript | Out-Null; exit 1 }
+function Fail($t) { Write-Host "STOPPED: $t" -ForegroundColor Red; Write-Host "Run setup again after fixing it: finished steps are skipped."; Stop-Transcript | Out-Null; throw "setup stopped" }
 function Update-Path {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 }
@@ -45,10 +49,8 @@ $Git = Find-Git; $Python = Find-Python; $Ollama = Find-Ollama
 
 Say "2 of 7  Code from GitHub"
 if (-not (Test-Path "$Dest\.git")) {
-    & $Git clone --branch $Info.branch $Info.repo $Dest
+    & $Git clone --branch $Branch $Repo $Dest
     if ($LASTEXITCODE -ne 0) { Fail "the code could not be downloaded." }
-    if ($Info.git_name) { & $Git -C $Dest config user.name $Info.git_name }
-    if ($Info.git_email) { & $Git -C $Dest config user.email $Info.git_email }
 } else { Write-Host "Already in $Dest" }
 
 Say "3 of 7  Python packages"
@@ -57,11 +59,13 @@ if (-not (Test-Path $Py)) { & $Python -m venv "$Dest\.venv" }
 & $Py -m pip install --quiet --disable-pip-version-check -e $Dest -c "$Dest\scripts\constraints.txt"
 if ($LASTEXITCODE -ne 0) { Fail "the Python packages could not be installed." }
 
-Say "4 of 7  Your data"
+Say "4 of 7  Your data (sign in to GitHub if a window asks)"
 $env:PYTHONUTF8 = "1"; $env:PYTHONPATH = "$Dest\src"
-& $Py "$Dest\scripts\restore_data.py" "$Package\private" --old-root $Info.old_root
-if ($LASTEXITCODE -ne 0) { Fail "your data could not be copied." }
-if (Test-Path "$Package\after_restore.py") { & $Py "$Package\after_restore.py" $Dest }
+Push-Location $Dest
+& $Py -m jobsearch.datasync join $DataRepo
+$joined = $LASTEXITCODE
+Pop-Location
+if ($joined -ne 0) { Fail "your data could not be downloaded. Sign in to GitHub with the account that owns it." }
 
 Say "5 of 7  The local model"
 $Api = "http://127.0.0.1:11434"
@@ -119,8 +123,8 @@ B. In Chrome, open chrome://extensions (Chrome lets only you add an extension th
    1. Turn on Developer mode (top right)
    2. Press "Load unpacked"
    3. Paste $Dest\extension (already copied) and press Select Folder
+C. On the page that opens, press "Use it on this computer" when you want to work here.
 The project is in $Dest
 DONE
 "@
 Stop-Transcript | Out-Null
-exit 0

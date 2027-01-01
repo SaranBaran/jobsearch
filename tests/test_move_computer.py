@@ -1,53 +1,69 @@
-"""The move to a Windows computer: what is packed, and that saved paths point at the new place."""
-import json
-import sqlite3
+"""What differs between computers: this computer's own settings, its password store, its time zones, and the page shown
+while the other computer is in use."""
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from jobsearch import config, keys
-from scripts import pack_windows, restore_data
+from fastapi.testclient import TestClient
 
-OLD = "/Users/someone/work/jobsearch"
+from jobsearch import config, datasync, keys
+from jobsearch.agents.extension import ORIGIN
+from jobsearch.web.app import create_app
 
 
-class Move(unittest.TestCase):
+class FakeSync:
+    def __init__(self, mine):
+        self.is_mine, self.active = mine, {"name": "Mac", "saved": "2026-01-02T10:30+00:00"}
+        self.checked, self.ticks, self.fail = 0.0, 0, False
+
+    def tick(self):
+        import time
+        self.ticks, self.checked = self.ticks + 1, time.time()
+
+    def mine(self):
+        return self.is_mine
+
+    def take_over(self):
+        if self.fail:
+            raise datasync.SyncError("no internet")
+        self.is_mine = True
+
+    def run(self):
+        pass
+
+
+class OtherComputer(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name).resolve()
-        self.old, self.home, self.new = self.tmp / "old", self.tmp / "home", self.tmp / "new"
-        for p, text in (("data/facts.yaml", "a: ğ"), ("data/app.db.bak-before-x", "old"), ("scripts/setup_windows.ps1", "x"),
-                        ("data/cvs/a.facts.json", json.dumps({"base_path": f"{OLD}/data/cv_base.yaml", "job": "x"}))):
-            (self.old / p).parent.mkdir(parents=True, exist_ok=True)
-            (self.old / p).write_text(text, encoding="utf-8")
-        c = sqlite3.connect(self.old / "data/app.db")
-        c.execute("CREATE TABLE reviews (path TEXT, report TEXT, note TEXT, n INTEGER)")
-        c.execute("INSERT INTO reviews VALUES (?, ?, ?, 1)", (f"{OLD}/data/covers/é.docx", json.dumps({"path": f"{OLD}/data/x", "l": [1]}),
-                                                             f"see {OLD}/data"))
-        c.commit()
-        c.close()
+        self.tmp = Path(tmp.name)
 
-    def test_pack_and_restore(self):
-        z = pack_windows.pack(self.old, self.home, self.tmp / "p.zip", "main")
-        names = zipfile.ZipFile(z).namelist()
-        self.assertFalse([n for n in names if ".bak" in n])
-        self.assertTrue({f"jobsearch-windows/{n}" for n in ("setup.cmd", "setup.ps1", "package.json", "private/data/app.db")} <= set(names))
-        zipfile.ZipFile(z).extractall(self.tmp / "out")
-        private = self.tmp / "out/jobsearch-windows/private"
-        self.assertIn("in place", restore_data.restore(private, self.new, OLD))
-        c = sqlite3.connect(self.new / "data/app.db")
-        path, report, note, n = c.execute("SELECT * FROM reviews").fetchone()
-        c.close()
-        self.assertEqual(path, str(self.new / "data" / "covers" / "é.docx"))
-        self.assertEqual(json.loads(report), {"path": str(self.new / "data" / "x"), "l": [1]})
-        self.assertEqual((note, n), (f"see {OLD}/data", 1))                       # ordinary text is left alone
-        self.assertEqual((self.new / "data/facts.yaml").read_text(encoding="utf-8"), "a: ğ")
-        self.assertEqual(json.loads((self.new / "data/cvs/a.facts.json").read_text(encoding="utf-8"))["base_path"], str(self.new / "data" / "cv_base.yaml"))
-        self.assertIn("nothing copied", restore_data.restore(private, self.new, OLD))   # never over newer data
+    def client(self, sync):
+        return TestClient(create_app(self.tmp / "t.db", allowed_hosts=("testserver",), sync=sync), follow_redirects=False)
+
+    def test_pages_wait_until_she_switches(self):
+        sync = FakeSync(mine=False)
+        c = self.client(sync)
+        for path in ("/today", "/people"):
+            self.assertIn("In use on your Mac", c.get(path).text)
+        self.assertIn("In use on your Mac", c.post("/today/more").text)               # nothing happens here
+        r = c.post("/ext/job", json={"url": "https://x.example"}, headers={"origin": ORIGIN}).json()
+        self.assertIn("in use on your Mac", r["text"])
+        sync.fail = True
+        self.assertIn("no internet", c.post("/sync/here").text)
+        sync.fail = False
+        self.assertIn("/today", c.post("/sync/here").headers["location"])
+        self.assertNotIn("In use on your", c.get("/answers").text)
+
+    def test_asks_again_after_a_sleep(self):
+        sync = FakeSync(mine=True)
+        c = self.client(sync)
+        c.get("/answers")
+        self.assertEqual(sync.ticks, 1)
+        sync.checked, sync.is_mine = 0.0, False
+        self.assertIn("In use on your Mac", c.get("/answers").text)
 
     def test_this_computers_settings_win(self):
         (self.tmp / "config").mkdir()

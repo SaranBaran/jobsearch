@@ -166,12 +166,14 @@ python -m jobsearch people add-recruiter "Name" --org "Org" --url <profile you f
   search links. You open them, pick someone, and add them with `add-recruiter`.
 - Never: sending, fetching LinkedIn, guessing emails. OpenAlex requests carry no email or personal data.
 
-## Move to a Windows computer
-`python scripts/pack_windows.py` writes `jobsearch-windows.zip` with everything that is not on GitHub (push the code first).
-On Windows, unzip it and run `setup.cmd`: it installs Git, Python, Chrome, LibreOffice and Ollama, downloads the code, puts your
-data in place, downloads the largest Qwen4 that fits the memory, and starts the app now and at every login. By hand: the two keys
-(asked in a window, saved in Credential Manager) and the Chrome extension (Chrome allows "Load unpacked" only by hand).
-One computer's own settings go in `config/settings.local.toml`; restart with `scripts/windows_app.ps1 restart`.
+## Two computers, the same data
+The code is in this repo; your data goes through a **private** repo of your own (`src/jobsearch/datasync.py`). One computer at a time is
+in use and uploads its changes every 2 minutes; on the other, the app shows "Use it on this computer". If both changed the same
+file, the version that gives way is kept in `data/sync-backup/`. Each app start also brings new code, when nothing is changed there.
+- The computer that has the data: `python -m jobsearch.datasync start <private repo url>`, then restart the app.
+- A new Windows computer: the line at the top of `scripts/setup_windows.ps1`. It installs the programs, the code, your data and the largest
+  Qwen4 that fits, and starts the app at every login. By hand: the GitHub sign-in, the two keys, and "Load unpacked" in Chrome.
+- One computer's own settings: `config/settings.local.toml`. Restart on Windows: `scripts/windows_app.ps1 restart`.
 
 ## The local model
 `ollama create qwen4-small -f config/qwen4.Modelfile` makes the model named in `config/settings.toml` ([llm] `model`): Qwen4, small

@@ -1,5 +1,6 @@
 # Personal data and secrets never go in the repo
 data/*
+.datasync/
 !data/.gitkeep
 .env
 *.env

@@ -32,21 +32,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - name: Pack made-up data
+      - name: Made-up data in a made-up private repo
         shell: bash
         run: |
           pip install -q -e . -c scripts/constraints.txt
+          git config user.name "Alex Example" && git config user.email "alex@example.org"
           mkdir -p data && for n in scout people outreach; do cp config/$n.example.yaml data/$n.yaml; done
           python -m jobsearch init
-          python scripts/pack_windows.py --out "$RUNNER_TEMP/p.zip" --branch "${{ github.ref_name }}"
+          git init -q --bare -b main "$RUNNER_TEMP/private.git"
+          python -m jobsearch.datasync start "$RUNNER_TEMP/private.git"
       - name: Run the setup twice (the second time skips what is done)
         shell: powershell
         run: |
-          Expand-Archive "$env:RUNNER_TEMP\p.zip" "$env:RUNNER_TEMP\p"
           foreach ($i in 1..2) {
-            powershell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\p\jobsearch-windows\setup.ps1" -Dest "$HOME\jobsearch" -Model qwen3.5:4b -NoWindows
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Dest "$HOME\jobsearch" -Branch "${{ github.ref_name }}" -DataRepo "$env:RUNNER_TEMP\private.git" -Model qwen3.5:4b -NoWindows
             if ($LASTEXITCODE -ne 0) { Get-Content "$HOME\jobsearch\data\app.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
           }
+      - name: Switch to this computer
+        shell: powershell
+        run: |
+          if ((Invoke-WebRequest "http://127.0.0.1:8001/today" -UseBasicParsing).Content -notlike "*In use on your*") { "no switch page"; exit 1 }
+          $r = Invoke-WebRequest "http://127.0.0.1:8001/sync/here" -Method Post -UseBasicParsing
+          if ($r.Content -like "*In use on your*") { $r.Content; exit 1 }
+          git -C "$env:RUNNER_TEMP\private.git" log --oneline
       - name: Use it
         shell: powershell
         run: |

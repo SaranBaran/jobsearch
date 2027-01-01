@@ -245,11 +245,16 @@ def _main(argv=None) -> int:
     elif a.cmd == "serve":
         import uvicorn
         from .agents import boards, network_label, spotter, word_pdf
+        from . import datasync
         from .web.app import create_app
+        if datasync.update_code():
+            print("New code from your other computer: starting again with it.")
+            return 3                            # not 0, so the autostart (LaunchAgent, windows_app.ps1) starts it again
+        sync = datasync.Sync()
         # Bound to localhost only: this app holds personal data and has no login.
         uvicorn.run(create_app(a.db, prewrite=True, mail_scan=spotter.run, labeler=network_label.run,
                                board_check=boards.daily, morning_at=a.morning,
-                               to_pdf=word_pdf.make),
+                               to_pdf=word_pdf.make, sync=sync if sync.ready() and not a.db else None),
                     host="127.0.0.1", port=a.port)
     return 0
 

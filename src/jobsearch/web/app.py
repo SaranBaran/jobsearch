@@ -2,6 +2,7 @@
 The approval queue arrives in a later stage and will live on the same page structure."""
 import hashlib
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -9,11 +10,12 @@ from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
 from fastapi import Body, FastAPI, Form, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .. import db, tracker
+from .. import datasync, db, tracker
 from ..agents import status as _status
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -87,7 +89,7 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                people_search=None, people_lookup=None, company_about=None, more_jobs=None, discover=None, packet_runner=None, rundown_pick=None,
                reply_scan=None, chat_fn=None, prewrite=False, form_opener=None, mail_scan=None,
                labeler=None, board_check=None, postings_dir=None,
-               morning_at=None, notify=None, to_pdf=None) -> FastAPI:
+               morning_at=None, notify=None, to_pdf=None, sync=None) -> FastAPI:
     """draft_kw / people_cfg / today: test overrides (default: real profile, data/people.yaml, the date).
     send_kw: kwargs for mailer.approve_and_send (smtp_factory, password_fn, sender, signature, signature_html, reply_to, bcc).
     reply_check: chain reply check (default: mailer.check_replies, read-only IMAP).
@@ -121,6 +123,8 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     more_jobs: "5 more jobs", called as more_jobs(conn, day, n) -> new row ids (default: rundown.more).
     company_about: the Research button on a connection, called as company_about(company, role, ask) -> (phrase, page)
     (default: people_search.about_company; only on her click, rule 2 exception).
+    sync: the datasync.Sync of two computers with the same data (off by default). While the other computer is in use,
+    every page here is the "Use it on this computer" page and nothing runs in the background.
     allowed_hosts: extra Host header values to serve (tests: "testserver"); by default only
     127.0.0.1 / localhost on the server's own port."""
     app = FastAPI(title="Job search")
@@ -149,6 +153,10 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             from ..agents.extension import ORIGIN
             if request.headers.get("origin") != ORIGIN:
                 return PlainTextResponse("cross-site request refused", status_code=403)
+            if await run_in_threadpool(elsewhere) and request.url.path != "/ext/version":
+                other = sync.active.get("name")
+                return JSONResponse({"state": "error", "button": "Apply", "error": f"in use on your {other}",
+                                     "text": f"The app is in use on your {other}. Open 127.0.0.1:8001 here and press the button there."})
             return await call_next(request)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             site = request.headers.get("sec-fetch-site")
@@ -161,13 +169,56 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 ok = True
             if not ok:
                 return PlainTextResponse("cross-site request refused", status_code=403)
+        if not request.url.path.startswith(("/static/", "/sync/")) and await run_in_threadpool(elsewhere):
+            return sync_page(request)
         return await call_next(request)
+
+    def elsewhere() -> bool:
+        """Is the other computer in use? Asked again first when this one slept or the last look is old."""
+        if sync is None:
+            return False
+        if time.time() - sync.checked > 2 * datasync.EVERY:
+            sync.tick()
+        return not sync.mine()
+
+    def sync_page(request: Request, error: str = ""):
+        when = sync.active.get("saved") or ""
+        try:
+            t = datetime.fromisoformat(when).astimezone()
+            when = f"{'today' if t.date() == datetime.now().date() else 'on ' + t.date().isoformat()} at {t:%H:%M}"
+        except ValueError:
+            pass
+        return TEMPLATES.TemplateResponse(request, "sync.html", {"nav": "", "other": sync.active.get("name"), "saved": when, "error": error})
+
+    @app.post("/sync/here")
+    def sync_here(request: Request):
+        """Her click: bring the latest data and work on this computer from now on."""
+        if sync is None or sync.mine():
+            return _go("/today")
+        try:
+            kept = sync.take_over()
+        except (datasync.SyncError, OSError, sqlite3.Error, ValueError) as e:
+            sync.tick()
+            return sync_page(request, str(e) or type(e).__name__)
+        c = conn()
+        try:                        # CVs the other computer had not finished
+            left = [r["id"] for r in c.execute("SELECT id FROM rundown_items WHERE status = 'making' ORDER BY started_at")]
+        finally:
+            c.close()
+        for item_id in left:
+            start_packet(item_id)
+        return _go("/today", "", "Your data is here now." + (
+            f" Some files had changed on both computers: this computer's versions are kept in {kept}." if kept else ""))
+
+    if sync is not None:
+        sync.tick()                 # who is in use? Before anything below starts work
+        threading.Thread(target=sync.run, daemon=True).start()
     boot = db.connect(db_path)
     db.migrate(boot)
     from ..agents import rundown
     # A packet cut off by a server stop must not stay 'making': `serve` makes it again (below).
     unfinished = [r["id"] for r in boot.execute("SELECT id FROM rundown_items WHERE status = 'making' "
-                                                "ORDER BY started_at")] if prewrite else []
+                                                "ORDER BY started_at")] if prewrite and not (sync and not sync.mine()) else []
     if not prewrite:
         rundown.reset_stale(boot, datetime.now())
     boot.close()
@@ -2300,6 +2351,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     def _every_morning():
         last = None
         while True:
+            if elsewhere():                         # the other computer does all this now
+                time.sleep(30)
+                continue
             look_at_mail()                          # also with no page open (at most every 15 minutes)
             if morning_due(datetime.now(), morning_at, last):
                 last = datetime.now().date()
@@ -2313,6 +2367,6 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
     app.state.morning = _morning
     if morning_at:
         threading.Thread(target=_every_morning, daemon=True).start()
-    if prewrite:
+    if prewrite and not elsewhere():
         _write_ahead()          # boxes still empty from before (a stopped server, a posting that wouldn't download)
     return app
