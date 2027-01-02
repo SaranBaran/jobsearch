@@ -370,6 +370,46 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             "rows": [x for x in rows if not show or show in x["tags"]], "q": q, "show": show,
             "tabs": [(k, label, sum(1 for x in rows if not k or k in x["tags"])) for k, label in tabs]})
 
+    @app.get("/followups")
+    def followups_page(request: Request, msg: str = "", next: str = "", nextlabel: str = ""):
+        """Every planned follow-up, with a person or only a company, by date."""
+        c = conn()
+        try:
+            day = _day()
+            rows = [{**dict(r), "days": (datetime.fromisoformat(r["due_at"][:10]).date() - day).days}
+                    for r in tracker.followups_due(c, day, within_days=3650)]
+            orgs = [r["name"] for r in c.execute("SELECT name FROM organizations WHERE in_tracker = 1 ORDER BY name")]
+        finally:
+            c.close()
+        groups = [("Overdue", [r for r in rows if r["days"] < 0]), ("Next 7 days", [r for r in rows if 0 <= r["days"] <= 7]),
+                  ("Later", [r for r in rows if r["days"] > 7])]
+        return _page(request, "followups.html", "followups", msg, next, nextlabel, {"groups": groups, "total": len(rows), "orgs": orgs})
+
+    @app.post("/followups")
+    def followup_add(org: str = Form(""), date: str = Form(""), note: str = Form("")):
+        """A follow-up with a company, when there is no person to attach it to. Nothing is sent."""
+        if not org.strip() or not _when(date, ""):
+            return _go("/followups", msg="Not saved: give a company and a date.")
+        c = conn()
+        try:
+            tracker.add_followup(c, date, org_id=tracker.get_or_create_org(c, org), note=note.strip() or "date you chose")
+            c.commit()
+        finally:
+            c.close()
+        return _go("/followups", msg=f"Follow-up with {org.strip()} planned for {date}.")
+
+    @app.post("/followups/{followup_id}")
+    def followup_change(followup_id: int, date: str = Form(""), done: str = Form("")):
+        """Another date, or done."""
+        if not done and not _when(date, ""):
+            return _go("/followups", msg="Not saved: pick a date.")
+        c = conn()
+        try:
+            tracker.move_followup(c, followup_id, None if done else date)
+        finally:
+            c.close()
+        return _go("/followups")
+
     @app.post("/people/{person_id}/followup")
     def person_followup(person_id: int, date: str = Form(""), back: str = Form("")):
         """The next follow-up with someone: a new date, or none (empty). Nothing is sent."""

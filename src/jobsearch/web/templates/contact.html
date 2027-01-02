@@ -1,0 +1,2 @@
+{# How to reach a company; x has phone, phone_note and contact_email. #}
+{% macro contact(x) %}{% if x.phone %}<a href="tel:{{ x.phone|replace(' ', '') }}">{{ x.phone }}</a>{% if x.phone_note %}<br><span class="muted">{{ x.phone_note }}</span>{% endif %}{% endif %}{% if x.contact_email %}{% if x.phone %}<br>{% endif %}<a href="mailto:{{ x.contact_email }}">{{ x.contact_email }}</a>{% endif %}{% if not x.phone and not x.contact_email %}<span class="muted">none found</span>{% endif %}{% endmacro %}

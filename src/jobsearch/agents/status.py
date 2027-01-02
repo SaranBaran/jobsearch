@@ -52,7 +52,7 @@ def other_deadlines(conn: sqlite3.Connection, day: date) -> list[sqlite3.Row]:
 def applications(conn: sqlite3.Connection) -> list[dict]:
     """Every job she applied to, newest first, with its latest result and how many people she messaged there."""
     out = []
-    for r in conn.execute("""SELECT o.id, o.title, o.url, g.name AS org, min(e.at) AS applied_on,
+    for r in conn.execute("""SELECT o.id, o.title, o.url, g.name AS org, g.phone, g.phone_note, g.contact_email, min(e.at) AS applied_on,
                                 (SELECT count(DISTINCT s.person_id) FROM events s
                                   WHERE s.type = 'sent' AND s.org_id = o.org_id) AS contacted
                              FROM opportunities o JOIN events e ON e.opportunity_id = o.id AND e.type = 'applied'

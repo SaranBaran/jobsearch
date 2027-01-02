@@ -19,9 +19,9 @@ class NavAndRedirects(WebBase):
 
     def test_every_page_has_nav(self):
         c = self.client()
-        for path in ("/today", "/status", "/jobs", "/people?show=new"):
+        for path in ("/today", "/status", "/followups", "/jobs", "/people?show=new"):
             body = c.get(path).text
-            for href in ("/today", "/status", "/jobs", "/people?show=new"):
+            for href in ("/today", "/status", "/followups", "/jobs", "/people?show=new"):
                 self.assertIn(f'href="{href}"', body, (path, href))
 
     def test_applied_button_renamed(self):

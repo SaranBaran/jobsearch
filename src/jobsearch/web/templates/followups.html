@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Follow-ups{% endblock %}
+{% macro when(n) %}{{ 'today' if n == 0 else 'tomorrow' if n == 1 else 'in %d days' % n if n > 0 else 'overdue by %d day%s' % (-n, '' if n == -1 else 's') }}{% endmacro %}
+{% block content %}
+<h1>Follow-ups ({{ total }})</h1>
+<p class="muted">Everyone you plan to write to again, nearest date first. Nothing is sent from here.</p>
+{% for name, rows in groups if rows %}
+<section class="step"><h2>{{ name }} ({{ rows|length }})</h2>
+<table>
+  <tr><th>When</th><th>Who</th><th>Note</th><th>Change</th></tr>
+  {% for r in rows %}
+  <tr><td><b class="{{ 'warn' if r.days < 0 }}">{{ when(r.days) }}</b><br><span class="muted">{{ r.due_at }}</span></td>
+    <td>{% if r.person_id %}<a href="/people/{{ r.person_id }}">{{ r.person }}</a>{% if r.org %}<br><span class="muted">{{ r.org }}</span>{% endif %}{% else %}{{ r.org or '-' }}<br><span class="muted">no person saved</span>{% endif %}</td>
+    <td>{{ r.note or '' }}</td>
+    <td><form class="inline" method="post" action="/followups/{{ r.id }}"><input type="date" name="date" value="{{ r.due_at[:10] }}" aria-label="New date"> <button>Move</button> <button name="done" value="1">Done</button></form></td></tr>
+  {% endfor %}
+</table></section>
+{% endfor %}
+{% if not total %}<p class="empty">No follow-ups planned</p>{% endif %}
+<section class="step"><h2>Add a follow-up</h2>
+<form method="post" action="/followups">
+  <input name="org" list="orgs" required placeholder="Company" aria-label="Company"><datalist id="orgs">{% for o in orgs %}<option value="{{ o }}">{% endfor %}</datalist>
+  <input type="date" name="date" required aria-label="Date"> <input name="note" size="40" placeholder="Note (optional)" aria-label="Note"> <button>Add</button>
+</form></section>
+{% endblock %}

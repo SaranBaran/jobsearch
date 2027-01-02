@@ -22,7 +22,7 @@ EVENT_TYPES = STATUSES[1:]
 ENDS_FOLLOWUP = {"replied", "call booked", "applied", "rejected", "offer"}
 
 ORG_FIELDS = {"type", "country", "url", "notes", "hires_international", "sponsorship_notes", "extra_json",
-              "in_tracker"}
+              "in_tracker", "phone", "phone_note", "contact_email"}
 PERSON_FIELDS = {"org_id", "role", "relationship", "profile_url", "email", "pasted_text", "warm",
                  "status", "last_contacted", "source_sheet", "notes", "extra_json", "salutation", "tone",
                  # stage 5b (People finder pool)
@@ -92,8 +92,9 @@ def add_opportunity(conn, org_id: int | None, title: str, **fields) -> int:
 def add_followup(conn, due_at, person_id=None, org_id=None, note=None) -> None:
     due = iso(due_at)
     exists = conn.execute(
-        "SELECT 1 FROM follow_ups WHERE coalesce(person_id,0)=coalesce(?,0) AND due_at=? AND done=0",
-        (person_id, due)).fetchone()
+        "SELECT 1 FROM follow_ups WHERE coalesce(person_id,0)=coalesce(?,0) AND due_at=? AND done=0 "
+        "AND (person_id IS NOT NULL OR coalesce(org_id,0)=coalesce(?,0))",      # two companies can share a day
+        (person_id, due, org_id)).fetchone()
     if not exists:
         conn.execute("INSERT INTO follow_ups (person_id, org_id, due_at, note) VALUES (?,?,?,?)",
                      (person_id, org_id, due, note))
@@ -195,6 +196,15 @@ def set_followup(conn, person_id: int, due_at) -> None:
     if due_at:
         org = conn.execute("SELECT org_id FROM people WHERE id = ?", (person_id,)).fetchone()
         add_followup(conn, due_at, person_id, org["org_id"], "date you chose")
+    conn.commit()
+
+
+def move_followup(conn, followup_id: int, due_at) -> None:
+    """A new date for one planned follow-up (with a person or only a company); None = done, or not needed any more."""
+    if due_at:
+        conn.execute("UPDATE follow_ups SET due_at = ? WHERE id = ?", (iso(due_at), followup_id))
+    else:
+        conn.execute("UPDATE follow_ups SET done = 1 WHERE id = ?", (followup_id,))
     conn.commit()
 
 

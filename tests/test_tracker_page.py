@@ -69,6 +69,32 @@ class Tracker(C2Base):
         self.assertIn("Org N", c.get("/tracker?show=replied").text)
         self.assertEqual(self.company()["next"], "Answer Ana New")
 
+    def test_applications_show_how_to_reach_the_company(self):
+        page = self.client().get("/status").text
+        self.assertIn("none found", page)
+        tracker.get_or_create_org(self.conn, "Org N", phone="+1 555 010 0000", phone_note="from a directory", contact_email="hello@org-n.example")
+        self.conn.commit()
+        page = self.client().get("/status").text
+        for text in ('href="tel:+15550100000"', "from a directory", "mailto:hello@org-n.example"):
+            self.assertIn(text, page)
+
+    def test_follow_ups_page_lists_all_also_companies_without_a_person(self):
+        c = self.client()
+        open_rows = lambda: {(r["org"], r["person"]): (r["id"], r["due_at"]) for r in tracker.followups_due(self.conn, DAY1, 3650)}
+        soon, late = (DAY1 + timedelta(days=3)).isoformat(), (DAY1 + timedelta(days=200)).isoformat()
+        for org in ("Org Q", "Org R"):                                   # two companies on one day: both are kept
+            c.post("/followups", data={"org": org, "date": soon, "note": f"ask {org}"})
+        c.post("/followups", data={"org": "Org S", "date": "nonsense"})
+        rows = open_rows()
+        self.assertEqual(set(rows), {(None, "Lone Lee"), ("Org N", "Ana New"), ("Org Q", None), ("Org R", None)})
+        page = c.get("/followups").text
+        for text in ("Follow-ups (4)", "Overdue (1)", "Ana New", "ask Org Q", "ask Org R", "no person saved", "in 3 days", "Next 7 days (2)"):
+            self.assertIn(text, page)
+        c.post(f"/followups/{rows[('Org Q', None)][0]}", data={"date": late})
+        c.post(f"/followups/{rows[('Org R', None)][0]}", data={"date": soon, "done": "1"})
+        rows = open_rows()
+        self.assertEqual((rows[("Org Q", None)][1], ("Org R", None) in rows), (late, False))
+
     def test_five_more_adds_jobs_opens_no_form_that_is_not_ready_and_says_so(self):
         said = []
         def more(conn, day, n):

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "contact.html" import contact %}
 {% block title %}Status{% endblock %}
 {% macro when(n) %}{{ 'today' if n == 0 else 'tomorrow' if n == 1 else 'in %d days' % n if n > 0 else 'overdue by %d day%s' % (-n, '' if n == -1 else 's') }}{% endmacro %}
 {% macro waiting_row(r) %}
@@ -55,10 +56,11 @@
 {% set by = {} %}{% for a in apps %}{% set _ = by.update({a.state: by.get(a.state, 0) + 1}) %}{% endfor %}
 <p>{{ apps|length }} applied · {{ by.get('interview', 0) }} interviews · {{ by.get('offer', 0) }} offers · {{ by.get('rejected', 0) }} rejected · {{ by.get('waiting', 0) }} waiting</p>
 <table>
-  <tr><th>Job</th><th>Org</th><th>Applied</th><th>Result</th><th>People messaged there</th><th>Did they answer?</th></tr>
+  <tr><th>Job</th><th>Org</th><th>Applied</th><th>Result</th><th>Call or write</th><th>People messaged there</th><th>Did they answer?</th></tr>
   {% for a in apps %}
   <tr><td><a href="/jobs/{{ a.id }}">{{ a.title }}</a></td>
     <td>{{ a.org or '-' }}</td><td>{{ a.applied_on }}</td><td><span class="status">{{ a.state }}</span></td>
+    <td>{{ contact(a) }}</td>
     <td>{{ a.contacted }}</td>
     <td>{% for e, label in (('call booked', 'Interview'), ('offer', 'Offer'), ('rejected', 'Rejected')) %}<form class="inline" method="post" action="/jobs/{{ a.id }}/result"><input type="hidden" name="etype" value="{{ e }}"><button>{{ label }}</button></form>{% endfor %}</td></tr>
   {% endfor %}

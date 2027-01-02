@@ -136,6 +136,10 @@ class Auto(WebBase):
         page = url.replace("OrgA", "orga") + "-vision-intern?x=1"
         copy = tracker.add_opportunity(self.conn, tracker.get_or_create_org(self.conn, "Org A"), "Vision Intern 2", lists="summer", url=url + "-vision?oga=true")
         self.conn.commit()
+        for _ in range(200):                                    # the app writes its CV and letter when it starts
+            if self.status(item) == "ready" and self.ext(c, "job", page)["state"] == "ready":
+                break
+            time.sleep(0.05)
         self.assertTrue(self.ext(c, "job", page)["no"])
         r = self.ext(c, "skip", page)
         self.assertEqual((r["state"], self.status(item)), ("skipped", "skipped"))
