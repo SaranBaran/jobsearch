@@ -646,7 +646,7 @@ def _write_one(page, f: dict, write) -> bool:
 
 def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: str = "", learned: dict | None = None,
          org: str = "", write=None) -> dict:
-    """Fill what is certain on the open page. {'filled', 'left', 'why' (long texts to read): [labels]}. project: a story for
+    """Fill what is certain on the open page. {'filled', 'left' (empty), 'must' (empty and required: orange), 'why' (long texts to read): [labels]}. project: a story for
     "your biggest achievement" questions; learned: load_learned(); write: see _write_one. Only what the page still holds a moment later counts as filled (the page's own scripts can reset boxes while it loads)."""
     page.wait_for_selector("input[type=file]", state="attached", timeout=30_000)
     page.wait_for_timeout(1500)
@@ -675,12 +675,13 @@ def fill(page, answers: dict, files: dict[str, Path], why: str = "", project: st
     wrote = [f for f in todo if write and _write_one(page, f, write)]
     held |= {f["n"] for f in wrote}
     todo = [f for f in todo if f["n"] not in held]
-    for f in todo:
+    must = [f for f in todo if f["required"]]             # an empty box the form does not ask for may stay empty
+    for f in must:
         page.evaluate("""f => { const b = document.querySelector(`[data-js-box="${f.n}"]`); if (!b) return;
                                 b.style.outline = "3px solid orange"; }""", f)
     page.evaluate(_MARK, [f for f in fields if f["kind"] != "file"])
     name = lambda f: f["label"] or "(no label)"
-    return {"no_ai": no_ai, "filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo],
+    return {"no_ai": no_ai, "filled": [name(f) for f in fields if f["n"] in held], "left": [name(f) for f in todo], "must": [name(f) for f in must],
             "why": [name(f) for f in fields if f["n"] in held and (f["kind"] == "long" or f in wrote or (why and f["kind"] == "text" and asks_why(f["label"])))]}
 
 

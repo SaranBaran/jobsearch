@@ -16,7 +16,15 @@ SITES = ("myworkdayjobs.com", "myworkdaysite.com", "amazon.jobs", "lever.co", "j
 
 def _site(url: str) -> str | None:
     host = (urlparse(url or "").hostname or "").lower()
+    if host in ("atoz.amazon", "atoz.amazon.work"):      # where amazon.jobs moved: the postings, and the form after signing in
+        return "amazon.jobs"
     return next((s for s in SITES if host == s or host.endswith("." + s)), None)
+
+
+def amazon_id(url: str) -> str:
+    """The job's number in any Amazon address: /en/jobs/123/title, /jobs/123/apply, /jobs/job/123, /applications/123/apply."""
+    m = re.search(r"/(?:jobs|job|applications)/(\d+)(?=/|$)", urlparse(url).path)
+    return m[1] if m else ""
 
 
 def works_on(url: str | None) -> bool:
@@ -35,6 +43,8 @@ def same_job(stored: str | None, page: str) -> bool:
         return False
     if re.search("workday|personio", _site(stored)) and urlparse(stored).hostname.lower() != (urlparse(page).hostname or "").lower():
         return False                                     # two companies can use the same number
+    if _site(stored) == "amazon.jobs":
+        return bool(amazon_id(stored)) and amazon_id(stored) == amazon_id(page)
     parts = lambda u: [unquote(p) for p in urlparse(u).path.split("/") if p]
     ids = [p for p in parts(stored) if p not in ("apply", "application") and re.search(r"\d", p)]
     return bool(ids) and ids[-1] in parts(page)

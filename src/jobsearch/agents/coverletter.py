@@ -181,7 +181,7 @@ def project_story(job_text: str, why: str = "", *, facts_path: Path | None = Non
     the job best. Without one, an approved role story, if possible not the one the Why already tells and never work that
     is still planned. "" without any."""
     text = {f.id: f.text for f in factbank.approved_facts("cv", facts_path)}
-    hits = {k: tailor.keyword_count(job_text, words) for k, words in _PROJECT_KINDS.items() if f"project-story-{k}" in text}
+    hits = {k: tailor.topic_count(job_text, words) for k, words in _PROJECT_KINDS.items() if f"project-story-{k}" in text}
     kind = max(hits, key=hits.get, default=None)
     if kind and (hits[kind] or kind == "learning"):          # a job that names none of them gets the deep learning one
         # The lab sentence only where the job is about graphics, 3D, vision or robots.
@@ -209,7 +209,7 @@ def _topic_story(job_text: str, text: dict[str, str], path: Path | None = None) 
         stories = {k: [(s["fact"], s.get("lead")) for s in v or []] for k, v in stories.items()}
     except (yaml.YAMLError, KeyError, TypeError, AttributeError) as e:
         raise CoverError(f"{p.name} has a mistake in it ({type(e).__name__}): each line needs a fact, like - {{fact: some-id}}") from e
-    hits = {k: tailor.keyword_count(job_text, words) for k, words in _PROJECT_KINDS.items()}
+    hits = {k: tailor.topic_count(job_text, words) for k, words in _PROJECT_KINDS.items()}
     kind = max(hits, key=hits.get)
     if hits[kind] < 2:
         return []

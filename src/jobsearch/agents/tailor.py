@@ -249,6 +249,16 @@ def keyword_count(job_text: str, keywords: list[str]) -> int:
     return sum(1 for k in keywords if re.search(r"\b" + re.escape(k.casefold()), low))
 
 
+def topic_count(job_text: str, keywords: list[str]) -> int:
+    """Like keyword_count, but a word inside a longer match is not counted again: "game development", named once in a
+    list of areas, is one hit for "game develop" and none for "game"."""
+    low, hits = job_text.casefold(), 0
+    for k in sorted(keywords, key=len, reverse=True):
+        low, n = re.subn(r"\b" + re.escape(k.casefold()), "\0", low)
+        hits += n > 0
+    return hits
+
+
 def _entry_key(e: "Entry") -> str:
     """Key for an entry's score in Plan.scores: its head fact, else its first bullet."""
     return "entry:" + (e.role or e.edu or e.line or (e.bullets[0] if e.bullets else ""))
@@ -373,7 +383,7 @@ def select(base: Plan, job_text: str, facts_path: Path | None = None) -> Plan:
     # Either/or: drop the side we are not using.
     drop: list[str] = []
     for g in plan.either_or:
-        drop += g.otherwise if keyword_count(job_text, g.when_job_matches) >= g.min_hits else g.use
+        drop += g.otherwise if topic_count(job_text, g.when_job_matches) >= g.min_hits else g.use
 
     for s in plan.sections:
         kept = []

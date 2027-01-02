@@ -1471,6 +1471,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
                 return rows
         if m := re.match(r"https://(jobs\.smartrecruiters\.com)/[^/]+/(\d+)", page, re.I):     # some links have the title behind the number
             return find("url LIKE ? OR url LIKE ? OR url LIKE ?", *(f"https://{m[1]}/%/{m[2]}{end}" for end in ("", "-%", "?%")))
+        from ..agents import extension
+        if extension._site(page) == "amazon.jobs" and (n := extension.amazon_id(page)):       # its links have several forms
+            return [x for x in find("url LIKE ?", f"%amazon%/{n}%") if extension.same_job(x["url"], page)]
         rows = find("source_url = ? OR url = ?", page, page)
         if rows or not key.get("id"):
             return rows
@@ -1814,8 +1817,9 @@ def create_app(db_path=None, *, draft_kw=None, people_cfg=None, today=None, send
             elif form.get("busy"):
                 state, text = "busy", "Filling in the form\u2026"
             elif form.get("open"):
-                left = len(form.get("left") or [])
-                state, text = "check", f"Filled in, {left} left for you (orange). Check it and press Submit." if left else "Filled in. Check it and press Submit."
+                left, empty = len(form.get("must", form.get("left") or [])), len(form.get("left") or [])
+                state, text = "check", f"Filled in, {left} left for you (orange). Check it and press Submit." if left else \
+                    "Filled in. " + (f"{empty} empty, not marked as required. " if empty else "") + "Check it and press Submit."
             elif tab.get("open"):
                 state, again = "check", it.url
                 text = "The extension is filling it in, in your Chrome. Check each page." if tab.get("filling") else \

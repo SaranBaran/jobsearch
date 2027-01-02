@@ -127,6 +127,14 @@ class Auto(WebBase):
         self.assertEqual((r["state"], r.get("form"), r.get("button"), self.opened, self.tabs), ("ready", None, None, [], []))
         self.assertIn("sign in", r["text"])
 
+    def test_an_amazon_job_is_found_from_its_new_address(self):
+        _, oid = self.job(status="skipped")
+        self.conn.execute("UPDATE opportunities SET url = 'https://www.amazon.jobs/jobs/10000001/apply' WHERE id = ?", (oid,))
+        self.conn.commit()
+        c = self.make_client()
+        self.assertEqual(self.ext(c, "job", "https://atoz.amazon/en-us/jobs/job/10000001")["state"], "skipped")
+        self.assertEqual(self.ext(c, "job", "https://atoz.amazon/en-us/jobs/job/1000000")["state"], "new")
+
     def test_not_interested_on_a_posting(self):
         item, oid = self.job()
         url = "https://jobs.smartrecruiters.com/OrgA/7440001"

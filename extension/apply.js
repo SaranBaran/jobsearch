@@ -2,7 +2,7 @@
 // letter and opens the form filled in. The owner checks it and presses Submit. "Not interested": the job is never shown again. Nothing is sent to the app before the
 // click except the page's address (to show "applied" on a job she already did).
 (() => {
-  const JOB = /greenhouse\.io\/[^/]+\/jobs\/\d+|ashbyhq\.com\/[^/]+\/[0-9a-f-]{36}|lever\.co\/[^/]+\/[0-9a-f-]{36}|myworkday(jobs|site)\.com\/.*\/job\/|amazon\.jobs\/.*\/jobs\/\d+|\.jobs\.personio\.(com|de)\/job\/\d+|jobs\.smartrecruiters\.com\/[^/]+\/\d+|ycombinator\.com\/companies\/[^/]+\/jobs\/\w+/i;
+  const JOB = /greenhouse\.io\/[^/]+\/jobs\/\d+|ashbyhq\.com\/[^/]+\/[0-9a-f-]{36}|lever\.co\/[^/]+\/[0-9a-f-]{36}|myworkday(jobs|site)\.com\/.*\/job\/|amazon\.jobs\/.*\/jobs\/\d+|atoz\.amazon\/.*\/job\/\d+|\.jobs\.personio\.(com|de)\/job\/\d+|jobs\.smartrecruiters\.com\/[^/]+\/\d+|ycombinator\.com\/companies\/[^/]+\/jobs\/\w+/i;
   // On Workday, Lever, Amazon and Personio the form itself belongs to content.js, with its own panel.
   const formPage = () => /\/(apply|application)(\/|$)/i.test(location.pathname) && !/greenhouse\.io|ashbyhq\.com/.test(location.hostname);
   const send = m => chrome.runtime.sendMessage({...m, at: location.href});
@@ -23,7 +23,10 @@
   function openForm() {
     wanted = "";
     const to = formLink();
+    // Amazon's own "Apply now" is a button without a link: it goes to the sign-in, then to the form.
+    const own = location.hostname === "atoz.amazon" ? [...document.querySelectorAll("button")].filter(b => /^apply now$/i.test(b.textContent.trim())) : [];
     if (to) location.href = to;
+    else if (own.length) own[0].click();
     else line.textContent = "CV and letter are ready. Press Apply on this page: the extension fills in the form.";
   }
 

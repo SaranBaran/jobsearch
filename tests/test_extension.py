@@ -18,6 +18,18 @@ def q(label, kind="text", **kw):
     return {"label": label, "kind": kind, **kw}
 
 
+class Amazon(unittest.TestCase):
+    def test_old_and_new_addresses_are_one_job(self):
+        old, new = "https://www.amazon.jobs/en/jobs/10000001/2027-intern-uk", "https://atoz.amazon/en-us/jobs/job/10000001"
+        form = "https://atoz.amazon.work/en-us/jobs-new/applications/10000001/apply?x=1"
+        for a in (old, "https://www.amazon.jobs/jobs/10000001/apply", new):
+            for b in (old, new, form):
+                self.assertTrue(ext.works_on(b) and ext.same_job(a, b), (a, b))
+            self.assertFalse(ext.same_job(a, form.replace("10000001", "1000000")))
+        self.assertFalse(ext.works_on("https://atoz-login.amazon.work/authenticate"))               # signing in is the owner's
+        self.assertFalse(ext.works_on("https://atoz.amazon.evil.example/en-us/jobs/job/10000001"))
+
+
 class Decide(unittest.TestCase):
     def ask(self, f, **kw):
         return ext.reply(f, ANSWERS, **{"learned": {"favourite editor": "Vim"}, "why": "I like meshes.", "project": "I built a renderer.", "org": "Org A", **kw})
@@ -84,6 +96,7 @@ class Decide(unittest.TestCase):
         for url, title, want in (("https://jobs.smartrecruiters.com/OrgAlpha1/744-x", "Org-Alpha Vision Intern (m/f/d) | SmartRecruiters", ("Org-Alpha", "Vision Intern (m/f/d)")),
                                  ("https://jobs.smartrecruiters.com/other/744", "Vision Intern | SmartRecruiters", ("Other", "Vision Intern")),
                                  ("https://www.amazon.jobs/en/jobs/1/x", "SDE Intern - 2027 - Job ID: 1 | Amazon.jobs", ("Amazon", "SDE Intern - 2027")),
+                                 ("https://atoz.amazon/en-us/jobs/job/1", "SDE Intern - 2027 - Job ID: 1 | AtoZ Amazon", ("Amazon", "SDE Intern - 2027")),
                                  ("https://org-a.jobs.personio.de/job/1", "Vision Intern | Jobs at Org A", ("Org A", "Vision Intern")),
                                  ("https://www.ycombinator.com/companies/org-a/jobs/x1-y", "Intern at Large at Org A | Y Combinator", ("Org A", "Intern at Large")),
                                  ("https://example.org/job", "Vision Intern", ("", "Vision Intern"))):
@@ -204,7 +217,7 @@ WORKDAY = """<h2>My Information</h2><input type="file" id="hidden" style="displa
 <div data-automation-id="formField-mail"><label for="b">Email Address</label><input id="b" value="mine@example.org"></div>
 <div data-automation-id="formField-visa"><label for="v">Will you require sponsorship to work in the United States?</label>
   <button id="v" type="button" aria-haspopup="listbox">Select One</button></div>
-<div data-automation-id="formField-odd"><label for="o">Mother's maiden name</label><input id="o"></div>
+<div data-automation-id="formField-odd"><label for="o">Mother's maiden name*</label><input id="o"></div>
 <div data-automation-id="formField-date"><label>Earliest start date</label><input data-automation-id="dateSectionMonth-input">
   <input data-automation-id="dateSectionDay-input"><input data-automation-id="dateSectionYear-input"></div>
 <fieldset data-automation-id="formField-g"><legend>Gender</legend><input type="radio" name="g" id="g1"><label for="g1">Male</label>
@@ -347,7 +360,7 @@ class OnThePage(unittest.TestCase):
                          ["Alex", "Example", "May 15, 2027", ""])
         self.assertEqual([page.evaluate(f"document.querySelector('#{i}').files.length") for i in ("cv", "letter", "other")], [1, 1, 0])
         self.assertEqual([a["which"] for a in self.asked if a["type"] == "file"], ["cv", "letter"])
-        self.assertIn("orange", page.evaluate("document.querySelector('#odd').style.outline"))       # that box, not the whole form
+        self.assertEqual(page.evaluate("document.querySelector('#odd').style.outline"), "")          # empty, but not required
         self.assertEqual(page.evaluate("[document.querySelector('fieldset').style.outline, window.sent || 0]"), ["", 0])
 
     def test_smartrecruiters_page(self):
@@ -360,7 +373,7 @@ class OnThePage(unittest.TestCase):
                          ["Alex", "Example", "alex@example.org", "alex@example.org", "Springfield, RI, United States", "+1 (000) 555-0100", "", "I like meshes."])
         self.assertEqual([page.locator(s).evaluate("e => e.files.length") for s in ("#auto", "#cv")], [0, 1])
         orange = page.locator("spl-input, spl-textarea, spl-dropzone").evaluate_all("all => all.filter(e => e.style.outline).map(e => e.id)")
-        self.assertEqual(orange, ["t", "facebook-input"])                       # the phone: she checks the country next to it
+        self.assertEqual(orange, ["t"])          # the phone: she checks the country next to it (Facebook is not required)
         self.assertIsNone(page.evaluate("window.nexts || null"))
 
     def test_smartrecruiters_form_knows_its_posting(self):
@@ -480,8 +493,8 @@ class OnThePage(unittest.TestCase):
 
     def test_a_type_to_search_box_is_left_to_her(self):
         """Typed text there chooses nothing, so it must not count as filled in."""
-        page = self.open("""<div data-automation-id="formField-h"><label for="h">Github</label><div data-automation-id="multiSelectContainer">
-          <input id="h" data-automation-id="searchBox"></div></div><div data-automation-id="formField-c"><label for="c">First name</label>
+        page = self.open("""<div data-automation-id="formField-h"><label for="h">Github*</label><div data-automation-id="multiSelectContainer">
+          <input id="h" data-automation-id="searchBox"></div></div><div data-automation-id="formField-c"><label for="c">First name*</label>
           <input id="c" role="combobox"></div>""")
         self.done(page)
         self.assertEqual((page.input_value("#h"), page.input_value("#c")), ("", ""))
@@ -587,7 +600,9 @@ class ApplyButton(unittest.TestCase):
                                 (JOB, "Job", JOB + "/apply/applyManually"),
                                 ("https://jobs.smartrecruiters.com/orga/7440001-intern", f'<a href="{smart}">Bewerben</a>', smart),
                                 ("https://www.amazon.jobs/en/jobs/123/intern", '<a href="https://evil.example/x">Apply now</a><a href="https://account.amazon.jobs/jobs/123/apply">Apply now</a>',
-                                 "https://account.amazon.jobs/jobs/123/apply")):
+                                 "https://account.amazon.jobs/jobs/123/apply"),
+                                ("https://atoz.amazon/en-us/jobs/job/123", "<button onclick=\"location.href='https://atoz.amazon.work/en-us/jobs-new/applications/123/apply'\">Apply now</button>",
+                                 "https://atoz.amazon.work/en-us/jobs-new/applications/123/apply")):
             page, asked = self.panel(url, body, lambda t: ready if t == "apply" else {"state": "new", "text": "", "button": "Apply", "no": True})
             page.click("#jobsearch-apply button >> nth=0")
             page.wait_for_url(form, timeout=5000)
@@ -612,7 +627,7 @@ class ApplyButton(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     # Chrome only takes a change to these files when "version" goes up: after a change, raise it and copy the new pair here.
-    RELEASED = ("2.6", "f82b4297c87f")
+    RELEASED = ("2.7", "6de790cb8602")
 
     def test_every_change_has_a_new_version(self):
         import hashlib

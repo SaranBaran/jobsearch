@@ -35,7 +35,7 @@
   const NEXT = /^(next|continue|save (and|&) continue)$/i;       // the whole text of the button, nothing else
   const SECONDS = 6;
   let onPage = [], countdown = null;               // this page's questions; the timer that ends in Next
-  let filled = 0, left = 0, working = false, paused = false;
+  let filled = 0, left = 0, empty = 0, working = false, paused = false;
 
   const byIds = ids => (ids || "").split(/\s+/).map(i => text(document.getElementById(i))).filter(Boolean).join(" ");
   function question(el, box, group) {
@@ -221,7 +221,8 @@
   // ---- Next
   const buttons = () => [...document.querySelectorAll("button, input[type=submit], a[role=button]")]
     .filter(b => shown(b) && !b.disabled).map(b => ({b, name: (text(b) || b.value || "").trim()}));
-  const required = f => (f.all || [f.el]).some(e => e.required || e.getAttribute("aria-required") === "true") || /[*✱]/.test(f.label || "");
+  const required = f => (f.all || [f.el]).some(e => e.required || e.getAttribute("aria-required") === "true") || /[*✱]|\(required\)/i.test(f.label || "")
+    || !!f.box && f.box.getAttribute("aria-required") === "true";
   function nextButton() {
     onPage = onPage.filter(f => f.el.isConnected);
     if (onPage.some(f => required(f) && !f.sent && !holds(f))) return null;
@@ -312,17 +313,19 @@
       await wait(800);
       for (const f of put_in) {
         if ((f.sent || holds(f)) && !f.check) filled++;
-        else if (f.box) { left++; f.box.style.outline = "3px solid orange"; }
+        else if (f.box && (required(f) || f.check)) { left++; f.box.style.outline = "3px solid orange"; }
+        else if (f.box) empty++;                                              // not required: it may stay empty
       }
       for (const f of fields) f.was = f.el === active() ? "" : value(f);
       onPage.push(...fields);
       // Boxes the app is still writing an answer for: look at them again in a while.
       const later = (r.writing || []).map(i => fields[i]).filter(f => f && !holds(f));
       if (later.length) setTimeout(() => {
-        for (const f of later) if (!holds(f)) { left--; if (f.box) f.box.style.outline = ""; onPage.splice(onPage.indexOf(f), 1); for (const e of f.all || [f.el]) seen.delete(e); }
+        for (const f of later) if (!holds(f)) { if (required(f) || f.check) left--; else empty--; if (f.box) f.box.style.outline = ""; onPage.splice(onPage.indexOf(f), 1); for (const e of f.all || [f.el]) seen.delete(e); }
         look();
       }, 20000);
-      const summary = (r.note ? r.note + " " : "") + (r.job ? r.job + ": " : "") + `${filled} filled in, ${left} left for you (orange).`;
+      const summary = (r.note ? r.note + " " : "") + (r.job ? r.job + ": " : "") + `${filled} filled in, ` + (left ? `${left} left for you (orange).` : "nothing required is empty.")
+        + (empty ? ` ${empty} empty, not marked as required: you can go on without them.` : "");
       say("done", summary + " Check the page, then press Next yourself.");
       if (!r.note) startCountdown(summary);        // a note (no AI, job not ready) means she should look
     } catch (e) {

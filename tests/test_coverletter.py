@@ -246,6 +246,8 @@ class Cover(unittest.TestCase):
         tell = lambda job: self.auto_why(self.REPLY, job, org="Org A", stories_path=stories)
         self.assertIn("In game jams, I built a web store in React.", tell("Junior game developer: Unity and C#, mobile games."))
         self.assertIn("find the parts", tell("Robotics simulation and rendering in C++, some Unity."))
+        self.assertNotIn("In game jams", tell("Teams: Databases, Mobile Development, Game Development."))      # one area of many
+        self.assertIn("In game jams", tell("We make games. You help with game development."))
 
     def test_a_broken_why_stories_file_is_named(self):
         stories = Path(self.tmp.name) / "why.yaml"

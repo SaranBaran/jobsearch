@@ -285,6 +285,8 @@ class Fill(unittest.TestCase):
                                        "Do you possess valid work authorization in the United Kingdom?*"])
         self.assertEqual(r["left"], ["Please upload a writing sample*", "Can you come to the office?*",
                                      "Give three references*"])
+        self.assertEqual(r["must"], r["left"])                         # all three are required
+        self.assertEqual(self.js("document.querySelectorAll('[style*=orange]').length"), 3)
         self.assertEqual(self.js("question_2.dataset.chosen"), "No")
         self.assertEqual(self.js("[resume, cover_letter].map(e => e.files[0].name)"), ["cv.docx", "letter.docx"])
         self.assertEqual(self.js("question_1.files.length"), 0)
@@ -296,10 +298,11 @@ class Fill(unittest.TestCase):
                                        "authorization in the United States?", "Resume", "Cover Letter", "Available Date"])
         self.assertEqual(r["left"], ["Are you able to work in the office four days per week?", "Technical Achievement",
                                      "What gender do you identify as?", "Which locations?"])
+        self.assertLessEqual(set(r["must"]), set(r["left"]))
+        self.assertEqual(self.js("document.querySelectorAll('[style*=orange]').length"), len(r["must"]))      # only these are orange
         self.assertEqual(self.js("[...document.querySelectorAll('button[aria-pressed=true]')].map(b => b.dataset.option)"),
                          ["yes"])
         self.assertEqual(self.js("date.value"), "06/01/2027")
-        self.assertIn("orange", self.js("essay.closest('div').style.outline"))
         self.assertIsNone(self.js("window.sent || null"))
 
     def test_motivation_gets_the_approved_why(self):

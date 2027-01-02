@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job search: fill in this form",
-  "version": "2.6",
+  "version": "2.7",
   "description": "Adds an Apply button to job postings and fills in the saved answers from the job search app on this computer. Presses Next when a page is complete, never Submit.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1Mui98PL0tSGq0cQ61KfqDvw3+evYNsSGGz9AYYXHamYIIXFXHmiv9s8zZigsP+35ejSZX7kKJmvBH+arYc0wqBwSZl8cTCF7Pt6OWSWf1n+nkSohq/mNgHC6DR2laEnFxC4KZt/giuI6JnYC2iHewR11NDqocDmwl3xdukdDsBEbjbBSiZaVaRVmRBZkafqAbio0Ozy0PNYJJmso5Gv+tYqleMyIuoACwa2kabXVJkyUORaQi5DDfPeRDovpcccFY/a4QH4qaV96gddlYLyntY1VtRH+sKslwFhviLGd/eGC+San+1QL8xNTMza5ljeNfI7YfBsx51lCE/3YG4DvwIDAQAB",
   "host_permissions": [
@@ -25,6 +25,8 @@
         "https://*.myworkdayjobs.com/*",
         "https://*.myworkdaysite.com/*",
         "https://*.amazon.jobs/*",
+        "https://atoz.amazon/*",
+        "https://atoz.amazon.work/*",
         "https://jobs.lever.co/*",
         "https://jobs.eu.lever.co/*",
         "https://*.jobs.personio.com/*",
@@ -43,6 +45,8 @@
         "https://*.myworkdayjobs.com/*",
         "https://*.myworkdaysite.com/*",
         "https://*.amazon.jobs/*",
+        "https://atoz.amazon/*",
+        "https://atoz.amazon.work/*",
         "https://jobs.lever.co/*",
         "https://jobs.eu.lever.co/*",
         "https://*.jobs.personio.com/*",

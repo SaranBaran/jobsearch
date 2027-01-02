@@ -227,8 +227,11 @@
     {% if form.error %}<p class="warn">{{ form.error }}</p>{% endif %}
     {% if form.filled is defined %}<div class="ok">Filled in {{ form.filled|length }} answers. Check them in the Chrome window.</div>
       {% if form.why %}<div>The app wrote these from your Why and your approved facts: {{ form.why|join(', ') }}. Read them there before you submit (blue = new, saved for next time).</div>{% endif %}
-      {% if form.left %}<details open><summary>Left for you ({{ form.left|length }}, outlined in orange)</summary>
-        <ul>{% for q in form.left %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}{% endif %}
+      {% set must = form.must if form.must is defined else form.left %}{% set may = form.left|reject('in', must)|list %}
+      {% if must %}<details open><summary>Left for you ({{ must|length }}, outlined in orange)</summary>
+        <ul>{% for q in must %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}
+      {% if may %}<details><summary>Empty, not marked as required ({{ may|length }}): you can submit without them</summary>
+        <ul>{% for q in may %}<li>{{ q }}</li>{% endfor %}</ul></details>{% endif %}{% endif %}
   {% endif %}
   <form method="post" action="/today/job/{{ it.id }}/applied">
     <label><input type="checkbox" name="dive" value="1"> Dive deeper</label>

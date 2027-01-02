@@ -329,7 +329,7 @@ def _names(url: str, title: str) -> tuple[str, str]:
             if re.sub(r"[\W_]", "", "".join(words[:n]).lower()) == slug:
                 return " ".join(words[:n]), " ".join(words[n:])
         return _slug_name(path[0]), title
-    if host.endswith("amazon.jobs"):                       # "Vision Intern - Job ID: 123 | Amazon.jobs"
+    if host.endswith("amazon.jobs") or host == "atoz.amazon":                       # "Vision Intern - Job ID: 123 | Amazon.jobs"
         return "Amazon", title.split(" - Job ID:")[0]
     if re.search(r"\.jobs\.personio\.(com|de)$", host):    # "Vision Intern | Jobs at Org A"
         name, _, org = title.partition(" | Jobs at")
